@@ -1105,6 +1105,8 @@ def test_download_script_gated_model_without_token(
     assert "license" in err
     assert "not set" in err
     assert "--env-file .env" in err
+    assert "refused or could not serve the request" in err
+    assert "offline" in err
 
 
 @pytest.mark.parametrize(
@@ -1147,6 +1149,9 @@ def test_download_script_refused_download_that_returns_a_directory_without_weigh
     assert "Downloaded" not in out
     assert "google/gemma-3-1b-it" in err
     assert "HF_TOKEN" in err
+    # The Hub being down gives the same result, so the message must not claim a refusal only.
+    assert "refused or could not serve the request" in err
+    assert "offline" in err
 
 
 def test_download_script_gated_model_with_token_never_prints_it(
@@ -1158,7 +1163,7 @@ def test_download_script_gated_model_with_token_never_prints_it(
     assert download_script.main(argv) == 1
     out, err = capfd.readouterr()
     assert SENTINEL_TOKEN not in out + err
-    assert str(len(SENTINEL_TOKEN)) not in err
+    assert not any(word in err.lower() for word in ("length", "chars", "characters"))
     assert "HF_TOKEN" in err
     assert "is set" in err and "not set" not in err
     assert "license" in err

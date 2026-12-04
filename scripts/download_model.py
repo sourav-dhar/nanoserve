@@ -5,8 +5,8 @@
 The model and directory default to the ``MODEL_ID`` and ``MODEL_DIR`` environment variables
 when they are non-empty, and otherwise to the ``EngineConfig`` defaults. A gated model needs
 ``HF_TOKEN`` in the environment first. The token is read from the environment only, passed
-to the Hub, and never printed or written to disk by this script. When the Hub refuses the
-download the script exits 1 and says what to do.
+to the Hub, and never printed or written to disk by this script. When the Hub refuses or
+cannot serve the download, the script exits 1 and says what to do.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ def _default(env_name: str, field_name: str) -> str:
 
 def _refusal_message(model: str, token_set: bool) -> str:
     return (
-        f"Could not download {model}: the Hub refused the request (the repository is gated, "
-        "private, or not found).\n"
+        f"Could not download {model}: the Hub refused or could not serve the request (gated, "
+        "private, not found, offline, or an invalid token).\n"
         f"Accept the license on https://huggingface.co/{model}, create an access token on "
         "huggingface.co, and put it in HF_TOKEN in the environment, for example\n"
         f"  uv run --env-file .env python scripts/download_model.py --model {model}\n"
