@@ -54,7 +54,9 @@ assert TINY_DIMS["head_dim"] != TINY_DIMS["hidden_size"] // TINY_DIMS["num_atten
 MATRIX_STD = 0.2
 """Std of the re-drawn matrices (embedding, projections, MLP, head)."""
 NORM_JITTER = 0.25
-"""Norm weights are drawn as ``1 + NORM_JITTER * N(0, 1)``."""
+"""Spread of the norm weights. Qwen3 norms multiply by ``w``, so they are drawn as
+``1 + NORM_JITTER * N(0, 1)``. Gemma norms multiply by ``1 + w``, so they are drawn as
+``NORM_JITTER * N(0, 1)``, centred on 0."""
 
 CONFIG_EOS_TOKEN_ID = 11
 GENERATION_EOS_TOKEN_IDS = [11, 13]
@@ -148,14 +150,13 @@ _GEMMA_DISTINCT = [
         "query_pre_attn_scalar",
     )
 ] + [
+    TINY_GEMMA_DIMS["hidden_size"] // TINY_GEMMA_DIMS["num_attention_heads"],
     _GROUP_SIZE,
     TINY_GEMMA_DIMS["num_attention_heads"] * TINY_GEMMA_DIMS["head_dim"],
     TINY_GEMMA_DIMS["num_key_value_heads"] * TINY_GEMMA_DIMS["head_dim"],
 ]
 assert len(set(_GEMMA_DISTINCT)) == len(_GEMMA_DISTINCT), _GEMMA_DISTINCT
-assert TINY_GEMMA_DIMS["query_pre_attn_scalar"] != (
-    TINY_GEMMA_DIMS["hidden_size"] // TINY_GEMMA_DIMS["num_attention_heads"]
-)
+assert TINY_GEMMA_DIMS["sliding_window"] % 4 != 0, "the pool block size in tests is 4"
 assert TINY_GEMMA_DIMS["rope_theta"] != TINY_GEMMA_DIMS["rope_local_theta"]
 assert len(TINY_GEMMA_DIMS["layer_types"]) == TINY_GEMMA_DIMS["num_hidden_layers"]
 
@@ -178,7 +179,10 @@ def write_tiny_gemma_checkpoint(
     format of ``google/gemma-3-1b-it``: flat ``rope_theta`` (global) and ``rope_local_base_freq``
     (local), ``rope_scaling: null``, ``sliding_window_pattern: 2``, no ``layer_types``, and no
     ``tie_word_embeddings`` key when tied (the key's absence means tied). The weights depend
-    only on ``seed`` and ``tie_word_embeddings``. Returns ``path``.
+    only on ``seed`` and ``tie_word_embeddings``, so the tensors of the two styles are
+    identical. HF, however, derives different ``layer_types`` from the pattern (sliding, full,
+    sliding, full, sliding) than the ``parameters`` style lists (sliding, sliding, full,
+    sliding, full), so do not compare logits across the two styles. Returns ``path``.
     """
     dims = TINY_GEMMA_DIMS
     config = Gemma3TextConfig(

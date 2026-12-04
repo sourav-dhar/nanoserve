@@ -130,13 +130,13 @@ def test_gemma_dims_are_distinct_and_extend_the_qwen_dims() -> None:
         )
     ]
     scalars += [
+        dims["hidden_size"] // dims["num_attention_heads"],
         dims["num_attention_heads"] // dims["num_key_value_heads"],
         dims["num_attention_heads"] * dims["head_dim"],
         dims["num_key_value_heads"] * dims["head_dim"],
     ]
     assert len(set(scalars)) == len(scalars), scalars
-    assert dims["query_pre_attn_scalar"] != dims["head_dim"]
-    assert dims["query_pre_attn_scalar"] != dims["hidden_size"] // dims["num_attention_heads"]
+    assert dims["sliding_window"] % 4 != 0  # not a multiple of the pool block size used in tests
     assert dims["rope_theta"] != dims["rope_local_theta"]
 
 
@@ -187,6 +187,8 @@ def test_gemma_published_style_config(tmp_path: pathlib.Path, tie: bool) -> None
         "full_attention",
         "sliding_attention",
     ]
+    assert model.config.rope_parameters["full_attention"]["rope_theta"] == 54321.0
+    assert model.config.rope_parameters["sliding_attention"]["rope_theta"] == 1234.0
     assert model.config.tie_word_embeddings is tie
 
 
@@ -237,6 +239,8 @@ def test_gemma_norm_weights_are_centered_on_zero(tmp_path: pathlib.Path) -> None
     assert len(norms) == 4 * 5 + 2 * 5 + 1
     assert all(v.ndim == 1 for v in norms)
     flat = torch.cat(norms)
+    # Measured (seed 0, 1168 norm values): norm mean 0.0042, norm std 0.2515 (NORM_JITTER is
+    # 0.25); q_proj std 0.2025 (MATRIX_STD is 0.2). A Qwen-style draw would centre on 1.
     assert abs(flat.mean().item()) < 0.1
     assert flat.std().item() > 0.1
     matrix = saved["model.layers.0.self_attn.q_proj.weight"]
