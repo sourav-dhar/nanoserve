@@ -443,7 +443,7 @@ def test_env_stamp_without_cuda_is_quiet(monkeypatch, capfd):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple chip name comes from sysctl")
-def test_env_stamp_names_the_apple_chip():
+def test_env_stamp_names_the_chip():
     assert env_stamp()["chip"].startswith("Apple")
 
 
@@ -483,7 +483,7 @@ Follow the Interfaces block. Rewrite the docstrings in the `STYLE.md` voice; the
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `uv run pytest -m "not mps and not cuda and not parity" tests/test_utils.py tests/test_imports.py -v`
-Expected: all pass. `test_env_stamp_names_the_apple_chip` passes on the Mac and is skipped on Linux CI.
+Expected: all pass. `test_env_stamp_names_the_chip` passes on the Mac and is skipped on Linux CI.
 
 - [ ] **Step 5: Commit**
 
@@ -501,8 +501,8 @@ git commit -m "feat: add logging (debug-level step log, env stamp) and timing ut
 **Interfaces:**
 - Consumes: `env_stamp() -> dict[str, Any]` (Task 3).
 - Produces:
-  - `PINNED_BANDWIDTH_GBPS: dict[str, int] = {"A100-SXM4-40GB": 1555, "H100 80GB HBM3": 3350, "RTX 4090": 1008}`. These are the `FACTS.md` §3 rows only, keyed by a substring of `torch.cuda.get_device_name()`. S11 confirms the A100 string on Modal.
-  - `match_bandwidth(gpu_name: str | None) -> int | None`: case-insensitive substring match; None otherwise.
+  - `PINNED_BANDWIDTH_GBPS: dict[str, int] = {"A100-SXM4-40GB": 1555, "H100 80GB HBM3": 3350, "RTX 4090": 1008}`. These are the `FACTS.md` §3 rows only, keyed by the whole device name that `torch.cuda.get_device_name()` reports, minus its `NVIDIA ` and `GeForce ` prefix. S11 confirms the A100 string on Modal.
+  - `match_bandwidth(gpu_name: str | None) -> int | None`: case-insensitive match of the whole pinned device name (minus the `NVIDIA ` and `GeForce ` prefix); MIG slices, laptop parts, `RTX 4090 D` and other sibling SKUs return None, and so does anything else.
   - `roofline(weight_gb: float, bandwidth_gbps: float, bandwidth_source: str) -> dict[str, float | str]` returns the keys `weight_gb`, `bandwidth_gbps`, `bandwidth_source` (the argument, copied through), `per_token_floor_ms` (rounded to 4 places), `single_stream_ceiling_tok_s` (rounded to 1 place), and `note = "arithmetic from the bandwidth named in bandwidth_source, not a measurement"`. Either input that is not finite or is `<= 0` raises `ValueError`.
   - `CREDENTIAL_VARS: tuple[str, ...] = ("HF_TOKEN", "KAGGLE_API_TOKEN")`.
   - `credential_status(names: Iterable[str] = CREDENTIAL_VARS) -> dict[str, str]` maps each name to `"set"` or `"not set"` and never includes a value or length.
