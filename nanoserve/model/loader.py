@@ -3,9 +3,9 @@
 ``load_config`` turns ``config.json`` (and ``generation_config.json``, when present) into a
 ``ModelConfig``, and refuses anything the engine's layers do not implement (Qwen3, and Gemma 3
 with ``model_type`` ``gemma3_text``), so a checkpoint with a different shape of model fails
-here, naming the field, and not later as a wrong answer. ``load_weights`` streams the safetensors shards into one flat
-``dict[str, Tensor]`` on the target device and dtype, with the checkpoint's own key names.
-Nothing here builds an ``nn.Module``.
+here, naming the field, and not later as a wrong answer. ``load_weights`` streams the
+safetensors shards into one flat ``dict[str, Tensor]`` on the target device and dtype, with
+the checkpoint's own key names. Nothing here builds an ``nn.Module``.
 
 ``build_model`` calls ``resolve_model_path``, ``load_config``, and ``load_weights`` in that
 order, so the config check comes before any weight is read. For a Hub id the files may
@@ -104,17 +104,27 @@ def _positive_int(raw: dict[str, Any], name: str) -> int:
     return operator.index(value)
 
 
-def _theta(value: object, where: str, name: str = "rope_theta") -> float:
-    message = f"{name} in {where} must be a positive finite number, got {value!r}"
+def _positive_finite(value: object, label: str) -> float:
+    """``value`` as a float, which must be a positive finite number (bool and str are refused)."""
+    message = f"{label} must be a positive finite number, got {value!r}"
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(message)  # noqa: TRY004
     try:
-        theta = float(value)  # an int beyond the float range raises OverflowError
+        number = float(value)  # an int beyond the float range raises OverflowError
     except OverflowError:
         raise ValueError(message) from None
-    if not math.isfinite(theta) or theta <= 0:
+    if not math.isfinite(number) or number <= 0:
         raise ValueError(message)
-    return theta
+    return number
+
+
+def _collect_thetas(places: list[tuple[str, str, Any]]) -> dict[str, float]:
+    """The thetas present among ``(key, where, value)`` places, by ``where``; ``None`` is absent."""
+    return {
+        where: _positive_finite(value, f"{key} in {where}")
+        for key, where, value in places
+        if value is not None
+    }
 
 
 def _rope_object(raw: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -140,15 +150,16 @@ def _read_rope_theta(raw: dict[str, Any]) -> float:
             "rope_scaling and rope_parameters are both set; transformers would silently "
             "discard one of them, so set only one"
         )
-    found: dict[str, float] = {}
-    for where, holder in (
-        ("config.json", raw),
-        ("rope_parameters", parameters),
-        ("rope_scaling", scaling),
-    ):
-        value = None if holder is None else holder.get("rope_theta")
-        if value is not None:
-            found[where] = _theta(value, where)
+    found = _collect_thetas(
+        [
+            ("rope_theta", where, None if holder is None else holder.get("rope_theta"))
+            for where, holder in (
+                ("config.json", raw),
+                ("rope_parameters", parameters),
+                ("rope_scaling", scaling),
+            )
+        ]
+    )
     return _agreed_theta(
         found,
         "rope_theta",
@@ -167,6 +178,15 @@ def _agreed_theta(found: dict[str, float], name: str, missing: str) -> float:
     return next(iter(found.values()))
 
 
+def _check_default_rope_type(holder: dict[str, Any], where: str) -> None:
+    for key in ("rope_type", "type"):
+        if holder.get(key, "default") != "default":
+            raise ValueError(
+                f"{where}[{key!r}] is {holder[key]!r}; only the default rope (no scaling) is "
+                "supported"
+            )
+
+
 def _check_default_rope(raw: dict[str, Any]) -> None:
     """Refuse any rope scaling: only plain (``default``) rotary embeddings are implemented."""
     for field_name in ("rope_scaling", "rope_parameters"):
@@ -179,25 +199,11 @@ def _check_default_rope(raw: dict[str, Any]) -> None:
                     f"{field_name}[{key!r}] is an object: nested per-layer rope parameters "
                     "are not supported for this model type (only gemma3_text reads them)"
                 )
-        for key in ("rope_type", "type"):
-            if value.get(key, "default") != "default":
-                raise ValueError(
-                    f"{field_name}[{key!r}] is {value[key]!r}; only the default rope "
-                    "(no scaling) is supported"
-                )
+        _check_default_rope_type(value, field_name)
 
 
 _RAW_LAYER_TYPES = ("full_attention", "sliding_attention")
 _SUPPORTED_TYPES = "gemma3_text, qwen3"
-
-
-def _check_default_rope_type(holder: dict[str, Any], where: str) -> None:
-    for key in ("rope_type", "type"):
-        if holder.get(key, "default") != "default":
-            raise ValueError(
-                f"{where}[{key!r}] is {holder[key]!r}; only the default rope (no scaling) is "
-                "supported"
-            )
 
 
 def _read_gemma_rope(raw: dict[str, Any]) -> tuple[float, float]:
@@ -233,33 +239,28 @@ def _read_gemma_rope(raw: dict[str, Any]) -> tuple[float, float]:
     if scaling:
         _check_default_rope_type(scaling, "rope_scaling")
 
-    def collect(name: str, places: list[tuple[str, Any]]) -> dict[str, float]:
-        found: dict[str, float] = {}
-        for where, value in places:
-            if value is not None:
-                found[where] = _theta(value, where, name)
-        return found
-
     global_theta = _agreed_theta(
-        collect(
-            "rope_theta",
+        _collect_thetas(
             [
-                ("config.json", raw.get("rope_theta")),
-                ("rope_parameters['full_attention']", (full or {}).get("rope_theta")),
-                ("rope_scaling", (scaling or {}).get("rope_theta")),
-            ],
+                ("rope_theta", "config.json", raw.get("rope_theta")),
+                ("rope_theta", "rope_parameters['full_attention']", (full or {}).get("rope_theta")),
+                ("rope_theta", "rope_scaling", (scaling or {}).get("rope_theta")),
+            ]
         ),
         "rope_theta",
         "config.json has no global rope_theta: expected it at the top level, in "
         "rope_parameters['full_attention'] or in rope_scaling",
     )
     local_theta = _agreed_theta(
-        collect(
-            "rope_local_base_freq",
+        _collect_thetas(
             [
-                ("config.json", raw.get("rope_local_base_freq")),
-                ("rope_parameters['sliding_attention']", (sliding or {}).get("rope_theta")),
-            ],
+                ("rope_local_base_freq", "config.json", raw.get("rope_local_base_freq")),
+                (
+                    "rope_theta",
+                    "rope_parameters['sliding_attention']",
+                    (sliding or {}).get("rope_theta"),
+                ),
+            ]
         ),
         "rope_local_base_freq",
         "config.json has no local rope theta: expected rope_local_base_freq at the top level "
@@ -302,10 +303,14 @@ def _read_gemma_layer_types(raw: dict[str, Any], num_layers: int) -> list[str]:
     return list(layer_types)
 
 
-def _check_gemma_variant(raw: dict[str, Any]) -> float:
-    """Refuse Gemma 3 variants the engine does not implement; return ``query_pre_attn_scalar``."""
+def _check_attention_bias(raw: dict[str, Any]) -> None:
+    """Refuse ``attention_bias`` true, for both models: the engine's projections have no bias."""
     if raw.get("attention_bias"):
         raise ValueError(f"attention_bias is {raw['attention_bias']!r}; only no bias is supported")
+
+
+def _check_gemma_variant(raw: dict[str, Any]) -> None:
+    """Refuse Gemma 3 variants the engine does not implement (``attention_bias`` aside)."""
     for name in ("attn_logit_softcapping", "final_logit_softcapping"):
         if raw.get(name) is not None:
             raise ValueError(
@@ -318,18 +323,10 @@ def _check_gemma_variant(raw: dict[str, Any]) -> float:
         raise ValueError(
             f"hidden_activation is {activation!r}; only 'gelu_pytorch_tanh' is supported"
         )
-    scalar = _require_key(raw, "query_pre_attn_scalar")
-    if isinstance(scalar, bool) or not isinstance(scalar, int | float):
-        raise ValueError(  # noqa: TRY004
-            f"query_pre_attn_scalar must be a positive finite number, got {scalar!r}"
-        )
-    try:
-        value = float(scalar)  # an int beyond the float range raises OverflowError
-    except OverflowError:
-        value = math.inf
-    if not 0 < value < math.inf:
-        raise ValueError(f"query_pre_attn_scalar must be a positive finite number, got {scalar!r}")
-    return value
+
+
+def _read_query_pre_attn_scalar(raw: dict[str, Any]) -> float:
+    return _positive_finite(_require_key(raw, "query_pre_attn_scalar"), "query_pre_attn_scalar")
 
 
 def _eos_ids(source: str, value: object) -> list[int]:
@@ -443,6 +440,7 @@ def load_config(path: str | os.PathLike[str]) -> ModelConfig:
     if not isinstance(tie, bool):
         raise ValueError(f"tie_word_embeddings must be a bool, got {tie!r}")  # noqa: TRY004
 
+    _check_attention_bias(raw)
     if is_gemma:
         variant: dict[str, Any] = _read_gemma_variant(raw, sizes["num_hidden_layers"])
     else:
@@ -463,8 +461,6 @@ def _read_qwen3_variant(raw: dict[str, Any], num_layers: int) -> dict[str, Any]:
     """The Qwen3 rules: the rope theta, and the fields that must be absent or plain."""
     _check_default_rope(raw)  # first: scaling without a theta should report the scaling
     rope_theta = _read_rope_theta(raw)
-    if raw.get("attention_bias"):
-        raise ValueError(f"attention_bias is {raw['attention_bias']!r}; only no bias is supported")
     if raw.get("hidden_act", "silu") != "silu":
         raise ValueError(f"hidden_act is {raw['hidden_act']!r}; only 'silu' is supported")
     if raw.get("use_sliding_window"):
@@ -484,7 +480,8 @@ def _read_qwen3_variant(raw: dict[str, Any], num_layers: int) -> dict[str, Any]:
 
 def _read_gemma_variant(raw: dict[str, Any], num_layers: int) -> dict[str, Any]:
     """The Gemma 3 rules: thetas, window, scalar and layer types, and what must be absent."""
-    scalar = _check_gemma_variant(raw)
+    _check_gemma_variant(raw)
+    scalar = _read_query_pre_attn_scalar(raw)
     rope_theta, rope_local_theta = _read_gemma_rope(raw)
     window = _positive_int(raw, "sliding_window")
     return {

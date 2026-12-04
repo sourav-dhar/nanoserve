@@ -659,6 +659,33 @@ def test_gemma3_rope_locations(write_gemma_config: Callable[..., pathlib.Path]) 
         ("published", {"rope_theta": True}, r"rope_theta"),
         ("published", {"rope_local_base_freq": -1.0}, r"rope_local_base_freq"),
         ("published", {"rope_local_base_freq": "10000"}, r"rope_local_base_freq"),
+        # The label names the key that is really there: rope_theta inside rope_parameters, and
+        # rope_local_base_freq only at the top level.
+        (
+            "parameters",
+            {
+                "rope_parameters": {
+                    "full_attention": {"rope_type": "default", "rope_theta": 54321.0},
+                    "sliding_attention": {"rope_type": "default", "rope_theta": -1.0},
+                }
+            },
+            r"^rope_theta in rope_parameters\['sliding_attention'\] must be a positive finite.*-1\.0$",
+        ),
+        (
+            "parameters",
+            {
+                "rope_parameters": {
+                    "full_attention": {"rope_type": "default", "rope_theta": "54321"},
+                    "sliding_attention": {"rope_type": "default", "rope_theta": 1234.0},
+                }
+            },
+            r"^rope_theta in rope_parameters\['full_attention'\] must be a positive finite.*'54321'$",
+        ),
+        (
+            "published",
+            {"rope_local_base_freq": -1.0},
+            r"^rope_local_base_freq in config\.json must be a positive finite number, got -1\.0$",
+        ),
     ],
 )
 def test_gemma3_rope_locations_reject(
@@ -685,10 +712,12 @@ def test_gemma3_rope_locations_reject(
         ({"sliding_window": 0}, "sliding_window"),
         ({"sliding_window": None}, "sliding_window"),
         ({"sliding_window": 7.0}, "sliding_window"),
+        ({"sliding_window": True}, "sliding_window"),
         ({"query_pre_attn_scalar": _DROP}, "query_pre_attn_scalar"),
         ({"query_pre_attn_scalar": 0}, "query_pre_attn_scalar"),
         ({"query_pre_attn_scalar": True}, "query_pre_attn_scalar"),
         ({"query_pre_attn_scalar": float("inf")}, "query_pre_attn_scalar"),
+        ({"query_pre_attn_scalar": float("nan")}, "query_pre_attn_scalar"),  # NaN round-trips
         ({"query_pre_attn_scalar": "24"}, "query_pre_attn_scalar"),
         ({"model_type": "gemma3"}, r"multimodal.*supported: gemma3_text, qwen3"),
         ({"text_config": {"hidden_size": 48}}, r"text_config.*multimodal"),
@@ -798,9 +827,8 @@ def test_qwen3_config_has_full_attention_layers_and_no_gemma_fields(
 
 def test_qwen3_still_rejects_gemma_features(write_config: Callable[..., pathlib.Path]) -> None:
     # The Gemma relaxation must not leak into the Qwen3 rules.
-    sliding = ["full_attention", "sliding_attention", "full_attention", "full_attention"] + [
-        "full_attention"
-    ]
+    sliding = ["full_attention", "sliding_attention", "full_attention", "full_attention"]
+    sliding.append("full_attention")  # five entries, one of them sliding
     with pytest.raises(ValueError, match="layer_types"):
         load_config(write_config(layer_types=sliding))
     gemma_rope = {
