@@ -33,7 +33,8 @@ class RequestTiming:
     - ``finish``: when the request completed (EOS, stop string, or the token limit).
     """
 
-    arrival: float = field(default_factory=now)
+    # The lambda looks `now` up at call time, so a patched clock reaches the default.
+    arrival: float = field(default_factory=lambda: now())
     first_token: float | None = None
     token_times: list[float] = field(default_factory=list)
     finish: float | None = None

@@ -95,3 +95,13 @@ def test_step_timer_records_elapsed_even_when_body_raises(monkeypatch):
     with pytest.raises(RuntimeError), timer:
         raise RuntimeError("step failed")
     assert timer.elapsed == 0.25
+
+
+def test_request_timing_arrival_uses_patched_clock(monkeypatch):
+    monkeypatch.setattr(timing, "now", lambda: 100.0)
+    t = RequestTiming()
+    assert t.arrival == 100.0
+    monkeypatch.setattr(timing, "now", lambda: 101.5)
+    t.record_token()
+    assert t.ttft == 1.5
+    assert t.ttft >= 0
