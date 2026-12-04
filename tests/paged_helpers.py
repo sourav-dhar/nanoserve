@@ -64,8 +64,12 @@ def build_batch(
 
     ``ctx_len`` tokens are already in the pool, and ``q_len`` tokens are new this
     step. With ``interleave`` the tables grow one block at a time in round-robin
-    order, so physical blocks of different sequences alternate. The free list is
-    shuffled first, so even a single sequence does not get consecutive blocks.
+    order, so physical blocks of different sequences alternate. Without it, each
+    sequence takes all of its blocks in turn. Before any table grows, every block is
+    allocated and then freed in an order drawn from a generator seeded with
+    ``seed + 1``, so the free list is a random permutation of the pool. A single
+    sequence therefore gets its blocks in a scrambled order, and four extra blocks
+    stay unused.
     """
     gen = torch.Generator().manual_seed(seed)
 
@@ -77,16 +81,18 @@ def build_batch(
     k_full = [rounded(total, hkv, d) for total in totals]
     v_full = [rounded(total, hkv, d) for total in totals]
 
-    spare = 4
-    num_blocks = sum(-(-total // block_size) for total in totals) + spare
+    extra_blocks = 4  # never needed by any sequence, so some slots stay untouched
+    num_blocks = sum(-(-total // block_size) for total in totals) + extra_blocks
     kv = KVCache(1, num_blocks, block_size, hkv, d, dtype, device)
     allocator = BlockAllocator(num_blocks)
 
-    # Allocate a few blocks and free them in another order, so the free list is no
-    # longer in ascending block order.
-    scratch = [allocator.allocate() for _ in range(spare)]
-    for index in (1, 3, 0, 2):
-        allocator.free(scratch[index])
+    # The allocator hands out blocks in the order they were freed. Allocate all of them
+    # and free them in a seeded random order. A separate generator keeps the random
+    # q/k/v data independent of this order.
+    order = torch.randperm(num_blocks, generator=torch.Generator().manual_seed(seed + 1))
+    blocks = [allocator.allocate() for _ in range(num_blocks)]
+    for index in order.tolist():
+        allocator.free(blocks[index])
 
     tables = [BlockTable(allocator, block_size) for _ in specs]
     if interleave:

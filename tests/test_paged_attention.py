@@ -68,6 +68,30 @@ def test_gqa_uses_kv_head_count_not_head_dim():
     check_against_oracle(MIXED_SPECS, hq=8, hkv=2, d=4)
 
 
+def test_build_batch_scrambles_physical_blocks():
+    """The helper must hand out blocks out of order, or paging would go untested.
+
+    A sequence of three blocks must not sit in ascending, consecutive blocks, which is
+    what an unshuffled free list produces. This is checked for seeds 0 (the default), 1
+    and 2.
+    """
+    block_size = 4
+    for seed in (0, 1, 2):
+        batch = build_batch(
+            [(0, 12)],
+            hq=4,
+            hkv=2,
+            d=8,
+            dtype=torch.float32,
+            device="cpu",
+            block_size=block_size,
+            seed=seed,
+        )
+        blocks = (batch.meta.context_slots[0][::block_size] // block_size).tolist()
+        assert len(blocks) == 3
+        assert blocks != sorted(blocks), f"seed {seed}: blocks {blocks} are ascending"
+
+
 def test_output_does_not_depend_on_block_layout():
     outputs = []
     for interleave in (True, False):
