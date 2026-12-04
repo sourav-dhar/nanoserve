@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from huggingface_hub.errors import (
     GatedRepoError,
     HfHubHTTPError,
-    IncompleteSnapshotError,
+    LocalEntryNotFoundError,
     RepositoryNotFoundError,
 )
 
@@ -47,7 +47,9 @@ def _refusal_message(model: str, token_set: bool) -> str:
 
 
 def _refused(error: Exception) -> bool:
-    if isinstance(error, GatedRepoError | RepositoryNotFoundError | IncompleteSnapshotError):
+    # LocalEntryNotFoundError is what a first download raises while offline (an empty
+    # local_dir and no connection); IncompleteSnapshotError is its subclass.
+    if isinstance(error, GatedRepoError | RepositoryNotFoundError | LocalEntryNotFoundError):
         return True
     return isinstance(error, HfHubHTTPError) and error.response.status_code in (401, 403)
 
@@ -61,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     token = hf_token_from_env()
     try:
         path = download_model(args.model, args.model_dir, token)
-    except (HfHubHTTPError, IncompleteSnapshotError) as error:
+    except (HfHubHTTPError, LocalEntryNotFoundError) as error:
         if not _refused(error):
             raise
         print(_refusal_message(args.model, token is not None), file=sys.stderr)

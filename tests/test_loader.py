@@ -16,6 +16,7 @@ from huggingface_hub.errors import (
     GatedRepoError,
     HfHubHTTPError,
     IncompleteSnapshotError,
+    LocalEntryNotFoundError,
     RepositoryNotFoundError,
 )
 from safetensors.torch import save_file
@@ -1138,8 +1139,11 @@ def test_download_script_gated_model_without_token(
         _http_error(HfHubHTTPError, 401),
         _http_error(HfHubHTTPError, 403),
         IncompleteSnapshotError("incomplete", "/snapshot"),
+        # A first download while offline: an empty local_dir and no connection raise the parent
+        # class (_snapshot_download.py), not IncompleteSnapshotError.
+        LocalEntryNotFoundError("Cannot find the requested files and outgoing traffic is off"),
     ],
-    ids=["not-found", "http-401", "http-403", "incomplete-snapshot"],
+    ids=["not-found", "http-401", "http-403", "incomplete-snapshot", "offline-first-download"],
 )
 def test_download_script_every_refusal_exits_1(
     monkeypatch: pytest.MonkeyPatch,
@@ -1195,7 +1199,11 @@ def test_download_script_other_errors_propagate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    for error in (OSError("disk full"), _http_error(HfHubHTTPError, 500)):
+    for error in (
+        OSError("disk full"),
+        FileNotFoundError("gone"),
+        _http_error(HfHubHTTPError, 500),
+    ):
         monkeypatch.setattr(loader, "snapshot_download", _refuse(error))
         with pytest.raises(OSError) as raised:
             download_script.main(["--model", "a/b", "--model-dir", str(tmp_path)])
