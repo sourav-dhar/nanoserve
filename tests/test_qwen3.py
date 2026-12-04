@@ -13,6 +13,7 @@ at least ten times larger. A measured difference of exactly 0 is asserted with
 deviation of 1.5 and a range of 7.3.
 """
 
+import dataclasses
 import json
 import math
 import re
@@ -73,14 +74,16 @@ def make_model(path, device, dtype=torch.float32, weights=None, **kwargs):
 # ---------------------------------------------------------------------------------------
 # logits against HF
 
-# Measured maximum absolute difference against HF (tied / untied; tiny eps 1e-5, re-measured
-# per R11 after the eps change): on CPU 0 / 0 for 1 token (a one-token softmax is exact),
-# 3.0e-7 / 4.8e-7 for 5, 9.5e-7 / 3.9e-7 for 17; on MPS 2.4e-6 / 2.2e-6 for 1, 1.7e-6 /
-# 2.4e-6 for 5, 2.9e-6 / 3.1e-6 for 17.
+# Measured maximum absolute difference against HF (tied / untied; tiny eps 1e-5): on CPU
+# exactly 0 / 0 for 1, 5 and 17 tokens, so torch.equal (tolerance 0); measured on Apple M6,
+# torch 2.15.0, transformers 5.22.2, the default 2 torch threads. Exact on Apple M6; the Linux
+# CI runner is checked by the PR's test job. The earlier 3.0e-7 / 4.8e-7 for 5 and 9.5e-7 /
+# 3.9e-7 for 17 predate ``logits_to_keep=1`` in ``hf_last_logits``. On MPS (re-measured, same
+# versions) 2.4e-6 / 2.2e-6 for 1, 1.7e-6 / 2.3e-6 for 5, 3.0e-6 / 3.1e-6 for 17.
 PREFILL_TOL = {
     ("cpu", 1): 0,
-    ("cpu", 5): 5e-6,
-    ("cpu", 17): 1e-5,
+    ("cpu", 5): 0,
+    ("cpu", 17): 0,
     ("mps", 1): 3e-5,
     ("mps", 5): 3e-5,
     ("mps", 17): 4e-5,
@@ -204,6 +207,36 @@ def test_compute_logits_selects_rows(tie, device, checkpoints, hf_models):
 
 
 # ---------------------------------------------------------------------------------------
+# the constructor refuses a config that is not Qwen3's
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        pytest.param(
+            {"layer_types": ["full_attention"] * 4 + ["sliding_attention"]},
+            "layer_types",
+            id="one-sliding-layer",
+        ),
+        pytest.param({"layer_types": ["linear_attention"]}, "layer_types", id="unknown-type"),
+        pytest.param({"sliding_window": 7}, "sliding_window", id="sliding-window"),
+    ],
+)
+def test_qwen3_rejects_sliding_layer_config(changes, field, checkpoints):
+    config = dataclasses.replace(load_config(checkpoints[True]), **changes)
+    weights = load_weights(checkpoints[True], "cpu", torch.float32)
+    with pytest.raises(ValueError, match=field):
+        Qwen3ForCausalLM(weights, config, "cpu", torch.float32)
+
+
+@pytest.mark.parametrize("layer_types", [[], ["full_attention"] * LAYERS])
+def test_qwen3_accepts_empty_or_all_full_layer_types(layer_types, checkpoints):
+    config = dataclasses.replace(load_config(checkpoints[True]), layer_types=layer_types)
+    weights = load_weights(checkpoints[True], "cpu", torch.float32)
+    assert Qwen3ForCausalLM(weights, config, "cpu", torch.float32).num_layers == LAYERS
+
+
+# ---------------------------------------------------------------------------------------
 # the language-model head and the weight dict
 
 
@@ -214,8 +247,10 @@ def test_untied_without_lm_head_raises(checkpoints):
         make_model(checkpoints[False], "cpu", weights=weights)
 
 
-# Measured maximum absolute difference against HF: 4.8e-7.
-EQUAL_HEAD_TOL = 5e-6
+# Measured maximum absolute difference against HF: exactly 0 (torch.equal; Apple M6, torch
+# 2.15.0, transformers 5.22.2, 2 threads; exact on Apple M6, the Linux CI runner is checked by
+# the PR's test job; the earlier 4.8e-7 predates ``logits_to_keep=1`` in ``hf_last_logits``).
+EQUAL_HEAD_TOL = 0
 
 
 def test_tied_checkpoint_with_equal_lm_head_matches_hf(checkpoints, hf_models):
@@ -467,8 +502,10 @@ def test_forward_rejects_other_device_type(checkpoints):
 # build_model
 
 
-# Measured maximum absolute difference against HF: 7.2e-7.
-BUILD_MODEL_TOL = 8e-6
+# Measured maximum absolute difference against HF: exactly 0 (torch.equal; Apple M6, torch
+# 2.15.0, transformers 5.22.2, 2 threads; exact on Apple M6, the Linux CI runner is checked by
+# the PR's test job; the earlier 7.2e-7 predates ``logits_to_keep=1`` in ``hf_last_logits``).
+BUILD_MODEL_TOL = 0
 
 
 def test_build_model_from_checkpoint_dir(checkpoints, hf_models):

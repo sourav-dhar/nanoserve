@@ -14,6 +14,11 @@ it lets many sequences share the pool with little wasted space. This version exi
 that the math is easy to read and so that a faster kernel has something exact to be
 checked against.
 
+A layer can also be a sliding-window layer: each query then attends to only the last
+``sliding_window`` keys up to and including its own, instead of the whole causal prefix.
+This version still gathers the whole context and masks the keys outside the window, so
+the window changes the result and not the cost.
+
 The function handles a mixed batch. Some sequences contribute a whole prompt in this
 step (prefill, ``query_len`` equal to the prompt length) and others contribute one token
 (decode, ``query_len`` equal to 1). Continuous batching relies on that mix.
@@ -63,6 +68,7 @@ def _validate(
     kv_cache: KVCache,
     layer: int,
     meta: AttentionMetadata,
+    sliding_window: int | None = None,
 ) -> None:
     """Raise ``ValueError`` for a malformed call, before anything is written.
 
@@ -70,6 +76,10 @@ def _validate(
     no check needs a device sync. The values inside ``slot_mapping`` and
     ``context_slots`` are not checked.
     """
+    if sliding_window is not None and (not _is_int(sliding_window) or sliding_window < 1):
+        raise ValueError(
+            f"sliding_window must be None or an integer of at least 1, got {sliding_window!r}"
+        )
     for name, tensor in (("query", query), ("key", key), ("value", value)):
         if tensor.ndim != 3:
             raise ValueError(
@@ -159,6 +169,8 @@ def paged_attention_reference(
     layer: int,
     meta: AttentionMetadata,
     scale: float,
+    *,
+    sliding_window: int | None = None,
 ) -> torch.Tensor:
     """Paged causal attention for one decoder layer.
 
@@ -170,20 +182,26 @@ def paged_attention_reference(
         layer: which layer's pool to use.
         meta: the per-step attention metadata.
         scale: the softmax scale, usually ``1 / sqrt(head_dim)``.
+        sliding_window: ``None`` for full causal attention. An integer ``w >= 1`` limits
+            each query, at absolute position ``p``, to the keys ``c`` with
+            ``p - w < c <= p``: its own key and the ``w - 1`` before it. ``w == 1`` is
+            the query alone, and a ``w`` at least as long as the context is the same as
+            ``None``. Keyword-only.
 
     Returns:
         ``(num_tokens, num_query_heads, head_dim)`` attention output, in the dtype of
         ``query``.
 
     Raises:
-        ValueError: if the shapes, dtypes, devices, layer or metadata are inconsistent.
+        ValueError: if the shapes, dtypes, devices, layer, metadata or ``sliding_window``
+            are inconsistent or invalid.
             These checks read tensor metadata only and run before the pool is written,
             so a call rejected for them leaves the pool unchanged. The slot values are
             not checked, because that would force a device sync on every layer. A slot
             that is out of range can fail during the write or the gather, and the pool
             may then be partly written.
     """
-    _validate(query, key, value, kv_cache, layer, meta)
+    _validate(query, key, value, kv_cache, layer, meta, sliding_window)
 
     # 1. Write the new K/V into the pool at their physical slots.
     kv_cache.write(layer, meta.slot_mapping, key, value)
@@ -206,7 +224,9 @@ def paged_attention_reference(
             k_i = k_i.repeat_interleave(group, dim=1)  # (s_i, Hq, D)
             v_i = v_i.repeat_interleave(group, dim=1)
 
-        outputs.append(_sdpa_causal(q_i, k_i, v_i, q_len, s_i, scale))  # (q_len, Hq, D)
+        outputs.append(
+            _sdpa_causal(q_i, k_i, v_i, q_len, s_i, scale, sliding_window)
+        )  # (q_len, Hq, D)
         q_start += q_len
 
     return torch.cat(outputs, dim=0)
@@ -219,6 +239,7 @@ def _sdpa_causal(
     q_len: int,
     s_len: int,
     scale: float,
+    sliding_window: int | None = None,
 ) -> torch.Tensor:
     """Scaled dot-product attention for one sequence, with the right causal mask.
 
@@ -227,6 +248,11 @@ def _sdpa_causal(
     keys ``0`` through that position. For a decode step (``q_len == 1``) this is the
     whole context. For a fresh prefill (``q_len == s_len``) it is the ordinary
     lower-triangular mask.
+
+    With ``sliding_window`` set, row ``j`` may attend only to the keys at positions
+    ``c`` with ``position - sliding_window < c <= position``, so the keys further back
+    are masked as well. The window is applied to absolute positions, not to the key
+    axis, because for ``q_len > 1`` each row ends at a different key.
 
     The softmax runs in float32 for stability, and the result is cast back to the input
     dtype.
@@ -243,6 +269,8 @@ def _sdpa_causal(
     row_pos = torch.arange(q_len, device=q.device).unsqueeze(1) + (s_len - q_len)
     col_pos = torch.arange(s_len, device=q.device).unsqueeze(0)
     mask = col_pos > row_pos  # True where attention is forbidden
+    if sliding_window is not None:
+        mask = mask | (col_pos <= row_pos - sliding_window)  # too far back for the window
     scores = scores.masked_fill(mask.unsqueeze(0), float("-inf"))
 
     probs = torch.softmax(scores, dim=-1)

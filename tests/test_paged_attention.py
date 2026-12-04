@@ -333,3 +333,128 @@ def test_mps_mixed_batch_matches_dense(hq, hkv, d, dtype):
     torch.testing.assert_close(
         out.float().cpu(), dense_oracle(batch), atol=tolerance[0], rtol=tolerance[1]
     )
+
+
+# --- Sliding window -----------------------------------------------------------------------
+#
+# A query at absolute position p attends to the keys c with p - window < c <= p: its own key
+# and the window - 1 before it (the rule transformers' Gemma 3 uses). Window 1 is the query
+# alone, and a window at least as long as the context is ordinary causal attention.
+
+# Tolerance against the oracle, set from a measurement (S05 R11). The maximum absolute
+# difference over every case of the boundary test (4 windows x 9 specs x 3 head cases,
+# float32) was 4.77e-07 on the CPU and 4.77e-07 on MPS, so the tolerance is the smallest
+# one-digit number at least 10x larger, 5e-6, with no relative term. Window 1 is exact: the
+# measured difference was 0 on both devices, so that test uses ``torch.equal``.
+SW_CPU_ATOL = 5e-6
+SW_MPS_ATOL = 5e-6
+
+# One group size of each kind: 1 (plain MHA), 2 (Qwen3's), 8 (large). All have
+# head_dim != num_kv_heads.
+WINDOW_HEAD_CASES = [(4, 4, 8), (4, 2, 8), (16, 2, 8)]
+WINDOW_HEAD_IDS = ["hq4-hkv4-d8-g1", "hq4-hkv2-d8-g2", "hq16-hkv2-d8-g8"]
+
+DEVICES = [
+    pytest.param("cpu", id="cpu"),
+    pytest.param("mps", marks=pytest.mark.mps, id="mps"),
+]
+
+
+def window_specs(window):
+    """``(ctx_len, q_len)`` specs that cross a window of ``window`` keys.
+
+    The last four specs have a total context of exactly ``window`` and ``window + 1``, for
+    decode (``(window - 1, 1)`` and ``(window, 1)``) and for prefill (``(0, window)`` and
+    ``(0, window + 1)``), so the off-by-one in both directions is covered.
+    """
+    return {
+        "prefill-12": [(0, 12)],
+        "decode-at-11": [(11, 1)],
+        "decode-at-30": [(30, 1)],
+        "chunk-9-7": [(9, 7)],
+        "mixed-three": [(0, 10), (13, 1), (6, 5)],
+        "decode-total-w": [(window - 1, 1)],
+        "decode-total-w+1": [(window, 1)],
+        "prefill-total-w": [(0, window)],
+        "prefill-total-w+1": [(0, window + 1)],
+    }
+
+
+WINDOW_CASES = [(w, name) for w in (2, 3, 5, 8) for name in window_specs(w)]
+
+
+def run_windowed(batch, sliding_window, layer=0):
+    return paged_attention_reference(
+        batch.query,
+        batch.key,
+        batch.value,
+        batch.kv,
+        layer,
+        batch.meta,
+        batch.scale,
+        sliding_window=sliding_window,
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("hq, hkv, d", [(4, 2, 8), (16, 2, 8)], ids=["group2", "group8"])
+def test_sliding_window_one_attends_only_to_itself(hq, hkv, d, device):
+    specs = [(0, 12), (11, 1), (9, 7), (30, 1)]
+    batch = build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device=device)
+    out = run_windowed(batch, 1)
+    assert out.device.type == device
+
+    group = hq // hkv
+    expected = torch.cat(
+        [
+            v[-q_len:].repeat_interleave(group, dim=1)
+            for v, q_len in zip(batch.v_full, batch.meta.query_lens)
+        ]
+    )
+    assert torch.equal(out.cpu(), expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("hq, hkv, d", WINDOW_HEAD_CASES, ids=WINDOW_HEAD_IDS)
+@pytest.mark.parametrize("window, name", WINDOW_CASES, ids=[f"w{w}-{n}" for w, n in WINDOW_CASES])
+def test_sliding_window_boundary_matches_dense_oracle(window, name, hq, hkv, d, device):
+    specs = window_specs(window)[name]
+    batch = build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device=device)
+    out = run_windowed(batch, window)
+    assert out.device.type == device
+    assert out.dtype is torch.float32
+    atol = SW_CPU_ATOL if device == "cpu" else SW_MPS_ATOL
+    torch.testing.assert_close(
+        out.cpu(), dense_oracle(batch, sliding_window=window), atol=atol, rtol=0
+    )
+
+
+@pytest.mark.parametrize("hq, hkv, d", WINDOW_HEAD_CASES, ids=WINDOW_HEAD_IDS)
+@pytest.mark.parametrize(
+    "specs",
+    [[(0, 12), (11, 1), (9, 7), (30, 1)], [(0, 12)]],
+    ids=["mixed_batch", "prefill_window_is_s_len"],
+)
+def test_sliding_window_at_least_context_equals_full_attention(specs, hq, hkv, d):
+    # The longest context is s_len for the last query, so the first window is exactly
+    # s_len (12 for the lone prefill: the last query's window just reaches key 0).
+    longest = max(ctx + q for ctx, q in specs)
+    full = run(build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device="cpu"))
+    for window in (longest, longest + 1, 4 * longest):
+        batch = build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device="cpu")
+        assert torch.equal(run_windowed(batch, window), full), f"window {window}"
+
+
+@pytest.mark.parametrize(
+    "bad", [0, -1, True, 2.0, "3"], ids=["zero", "negative", "bool", "float", "str"]
+)
+def test_sliding_window_rejects_bad_values_before_writing(bad):
+    batch = build_batch([(5, 1), (0, 4)], hq=4, hkv=2, d=8, dtype=torch.float32, device="cpu")
+    k_before = batch.kv.k_cache[0].clone()
+    v_before = batch.kv.v_cache[0].clone()
+
+    with pytest.raises(ValueError, match="sliding_window"):
+        run_windowed(batch, bad)
+
+    assert torch.equal(batch.kv.k_cache[0], k_before)
+    assert torch.equal(batch.kv.v_cache[0], v_before)

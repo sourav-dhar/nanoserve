@@ -117,5 +117,7 @@ def hf_last_logits(hf, ids: list[int]) -> torch.Tensor:
     """
     device = next(hf.parameters()).device
     with torch.inference_mode():
-        logits = hf(input_ids=torch.tensor([ids], device=device)).logits
+        # logits_to_keep=1: only the last position's row, not (len(ids), vocab) FP32 logits (671 MB
+        # for 640 tokens over Gemma's 262144-entry vocabulary)
+        logits = hf(input_ids=torch.tensor([ids], device=device), logits_to_keep=1).logits
     return logits[0, -1].float().cpu()

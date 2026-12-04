@@ -153,22 +153,45 @@ def build_batch(
     )
 
 
-def dense_oracle(batch: Batch) -> torch.Tensor:
+def dense_oracle(batch: Batch, sliding_window: int | None = None) -> torch.Tensor:
     """Dense causal attention for the batch, independent of paging.
 
     Each sequence runs through ``scaled_dot_product_attention`` on the CPU in float32
     over its whole context plus new tokens, and only the last ``q_len`` rows are kept.
     Returns a float32 CPU tensor of shape ``(num_tokens, hq, d)``.
+
+    With ``sliding_window`` set, the query at position ``p`` attends only to the keys
+    ``max(0, p - window + 1)`` through ``p`` (its own key and the ``window - 1`` before
+    it). This is written as one softmax per query row over an explicit slice of the keys,
+    with the grouped KV heads expanded by ``repeat_interleave``, not as a mask, so it
+    shares no formulation with the code under test.
     """
     outputs = []
     for q, k, v, q_len in zip(batch.q_full, batch.k_full, batch.v_full, batch.meta.query_lens):
-        out = F.scaled_dot_product_attention(
-            q.transpose(0, 1),
-            k.transpose(0, 1),
-            v.transpose(0, 1),
-            is_causal=True,
-            scale=batch.scale,
-            enable_gqa=True,
-        )
-        outputs.append(out.transpose(0, 1)[-q_len:])
+        if sliding_window is None:
+            out = F.scaled_dot_product_attention(
+                q.transpose(0, 1),
+                k.transpose(0, 1),
+                v.transpose(0, 1),
+                is_causal=True,
+                scale=batch.scale,
+                enable_gqa=True,
+            )
+            outputs.append(out.transpose(0, 1)[-q_len:])
+            continue
+        total = q.shape[0]
+        group = q.shape[1] // k.shape[1]
+        rows = []
+        for pos in range(total - q_len, total):
+            lo = max(0, pos - sliding_window + 1)
+            k_win = k[lo : pos + 1].repeat_interleave(group, dim=1)  # (n, hq, d)
+            v_win = v[lo : pos + 1].repeat_interleave(group, dim=1)
+            row = F.scaled_dot_product_attention(
+                q[pos].unsqueeze(1),  # (hq, 1, d)
+                k_win.transpose(0, 1),  # (hq, n, d)
+                v_win.transpose(0, 1),
+                scale=batch.scale,
+            )
+            rows.append(row.squeeze(1))  # (hq, d)
+        outputs.append(torch.stack(rows))
     return torch.cat(outputs)

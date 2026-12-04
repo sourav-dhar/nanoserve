@@ -39,6 +39,25 @@ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
     return weight * x.to(dtype)
 
 
+def rms_norm_gemma(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """Gemma's root-mean-square norm over the last dimension (HF ``Gemma3RMSNorm``).
+
+    ``x`` has any leading shape and ``weight`` is ``(x.shape[-1],)``. Everything runs in
+    float32: ``x * rsqrt(mean(x^2) + eps) * (1 + weight)``, and the result is cast back to
+    the input dtype only at the very end. That differs from ``rms_norm`` (Qwen3), which
+    casts first and multiplies by a bare ``weight`` in the input dtype; in bfloat16 the
+    two roundings differ, so the order matters for parity.
+
+    Gemma uses this on the hidden state, per head as its QK-Norm, and for its four
+    per-layer norms (input, post-attention, pre-feedforward, post-feedforward).
+    """
+    dtype = x.dtype
+    x = x.float()
+    variance = x.pow(2).mean(dim=-1, keepdim=True)
+    x = x * torch.rsqrt(variance + eps)
+    return (x * (1.0 + weight.float())).to(dtype)
+
+
 def _is_integer_dtype(dtype: torch.dtype) -> bool:
     """True for every integer dtype (signed or unsigned); false for bool, float and complex."""
     return not (dtype is torch.bool or dtype.is_floating_point or dtype.is_complex)
@@ -117,6 +136,36 @@ def swiglu_mlp(
     gate = torch.nn.functional.linear(x, gate_weight)
     up = torch.nn.functional.linear(x, up_weight)
     return torch.nn.functional.linear(torch.nn.functional.silu(gate) * up, down_weight)
+
+
+def geglu_mlp(
+    x: torch.Tensor,
+    gate_weight: torch.Tensor,
+    up_weight: torch.Tensor,
+    down_weight: torch.Tensor,
+) -> torch.Tensor:
+    """Gemma's gated MLP (HF ``Gemma3MLP``): ``down(gelu_tanh(gate(x)) * up(x))``.
+
+    The activation is the tanh approximation of GELU (``hidden_activation`` is
+    ``gelu_pytorch_tanh``), not the exact erf form: the two differ by far more than
+    rounding. Weights are ``(out_features, in_features)``, as Hugging Face stores them.
+    """
+    gate = torch.nn.functional.linear(x, gate_weight)
+    up = torch.nn.functional.linear(x, up_weight)
+    activated = torch.nn.functional.gelu(gate, approximate="tanh")
+    return torch.nn.functional.linear(activated * up, down_weight)
+
+
+def scaled_embedding(input_ids: torch.Tensor, weight: torch.Tensor, scale: float) -> torch.Tensor:
+    """Embedding lookup times ``scale`` (HF ``Gemma3TextScaledWordEmbedding``).
+
+    ``weight`` is ``(vocab_size, hidden_size)`` and ``scale`` is ``hidden_size ** 0.5``.
+    HF builds the scalar as a float32 tensor and casts it to the weight dtype before the
+    multiply, so in bfloat16 the scale itself is rounded first (``sqrt(48)`` is not
+    representable). Multiplying by the float32 scalar would round differently.
+    """
+    scale_tensor = torch.tensor(scale, dtype=torch.float32, device=weight.device)
+    return torch.nn.functional.embedding(input_ids, weight) * scale_tensor.to(weight.dtype)
 
 
 def linear(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:

@@ -24,8 +24,8 @@ milestones:
         prs: [42, 43]
       - id: S05
         title: Gemma 3 1B with real sliding window
-        status: todo
-        prs: []
+        status: done
+        prs: [44]
       - id: S06
         title: Scheduler and sampler
         status: todo
