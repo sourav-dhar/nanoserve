@@ -1,8 +1,84 @@
+"""The device-skip hook in tests/conftest.py must key off real markers only."""
+
+import pathlib
+
 import pytest
+import torch
+
+pytest_plugins = ["pytester"]
+
+CONFTEST = (pathlib.Path(__file__).parent / "conftest.py").read_text()
+
+INI = """
+[pytest]
+addopts = --strict-markers
+asyncio_default_fixture_loop_scope = function
+markers =
+    mps: needs an Apple MPS device
+    cuda: needs a CUDA device
+"""
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda", "mps"])
-def test_parametrize_id_does_not_trigger_device_skip(device):
-    # The ids "cuda" and "mps" appear in item.keywords, but only real markers
-    # may cause a skip. This must run (not skip) on machines without that device.
-    assert device in {"cpu", "cuda", "mps"}
+@pytest.fixture
+def no_devices(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+
+
+@pytest.fixture
+def inner(pytester):
+    pytester.makeini(INI)
+    pytester.makeconftest(CONFTEST)
+    return pytester
+
+
+def test_parametrize_ids_named_after_devices_are_not_skipped(inner, no_devices):
+    inner.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.parametrize("device", ["cpu", "cuda", "mps"])
+        def test_id_only(device):
+            assert isinstance(device, str)
+        """
+    )
+    inner.runpytest().assert_outcomes(passed=3)
+
+
+def test_marked_tests_are_skipped_when_device_is_unavailable(inner, no_devices):
+    inner.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.cuda
+        def test_needs_cuda():
+            raise AssertionError("must be skipped")
+
+        @pytest.mark.mps
+        def test_needs_mps():
+            raise AssertionError("must be skipped")
+
+        def test_plain():
+            pass
+        """
+    )
+    inner.runpytest().assert_outcomes(passed=1, skipped=2)
+
+
+def test_marked_tests_run_when_device_is_available(inner, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    inner.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.cuda
+        def test_needs_cuda():
+            pass
+
+        @pytest.mark.mps
+        def test_needs_mps():
+            pass
+        """
+    )
+    inner.runpytest().assert_outcomes(passed=2)
