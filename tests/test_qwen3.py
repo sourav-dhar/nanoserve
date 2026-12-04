@@ -151,6 +151,31 @@ def test_mixed_batch_matches_hf(tie, device, checkpoints, hf_models):
         assert_close(actual[seq_id], hf_last_logits(hf_models[tie], ids), MIXED_TOL[device])
 
 
+# Measured maximum over the three sequences, tied / untied: CPU 8.6e-6 / 7.3e-6; MPS 4.5e-6 /
+# 3.9e-6.
+MID_BLOCK_TOL = {"cpu": 9e-5, "mps": 5e-5}
+
+
+def test_mixed_batch_with_a_chunk_resuming_mid_block_matches_hf(
+    tie, device, checkpoints, hf_models
+):
+    """The chunk's context holds 6 tokens (a block holds 4), so its 3 new tokens start in the
+    middle of a block, between a decode and a fresh prefill."""
+    model = make_model(checkpoints[tie], device)
+    seqs = {
+        0: random_token_ids(9, seed=13),  # decoding
+        2: random_token_ids(9, seed=14),  # chunk: 6 tokens, then 3 more
+        1: random_token_ids(5, seed=15),  # fresh prefill
+    }
+    runner = PagedRunner(model, num_blocks=blocks_for(9, 5, 9), block_size=BLOCK, seed=6)
+    runner.step({0: seqs[0][:8], 2: seqs[2][:6]})
+    assert runner.tables[2].num_tokens % BLOCK == 2  # the next token lands mid-block
+    actual = runner.step({0: seqs[0][8:], 2: seqs[2][6:], 1: seqs[1]})
+    assert set(actual) == {0, 1, 2}
+    for seq_id, ids in seqs.items():
+        assert_close(actual[seq_id], hf_last_logits(hf_models[tie], ids), MID_BLOCK_TOL[device])
+
+
 # Measured maximum over the prefill and the decode step, tied / untied: CPU 4.1e-6 / 3.9e-6;
 # MPS 3.3e-6 / 4.1e-6.
 INDEPENDENCE_TOL = {"cpu": 5e-5, "mps": 5e-5}
@@ -164,9 +189,10 @@ def test_logits_do_not_depend_on_batch_composition(tie, device, checkpoints):
     alone = PagedRunner(model, num_blocks=blocks_for(12), block_size=BLOCK, seed=1)
     beside = PagedRunner(model, num_blocks=blocks_for(12, 6, 13) + 2, block_size=BLOCK, seed=2)
     prefill_alone = alone.step({0: ids})[0]
-    prefill_beside = beside.step({0: ids, **others})[0]
+    # Sequence 0 sits between the others, so its rows start at a non-zero offset in the batch.
+    prefill_beside = beside.step({1: others[1], 0: ids, 2: others[2]})[0]
     decode_alone = alone.step({0: [5]})[0]
-    decode_beside = beside.step({0: [5], 1: [8]})[0]
+    decode_beside = beside.step({1: [8], 0: [5], 2: [9]})[0]
     assert_close(prefill_beside, prefill_alone, INDEPENDENCE_TOL[device])
     assert_close(decode_beside, decode_alone, INDEPENDENCE_TOL[device])
 
@@ -226,6 +252,25 @@ def test_tied_checkpoint_with_different_lm_head_raises(checkpoints):
     weights["lm_head.weight"] = weights["model.embed_tokens.weight"] + 1.0
     with pytest.raises(ValueError, match=r"tie_word_embeddings.*lm_head\.weight"):
         make_model(path, "cpu", weights=weights)
+
+
+def test_tied_lm_head_of_the_wrong_shape_or_dtype_raises_a_value_error(checkpoints):
+    path = checkpoints[True]
+    weights = load_weights(path, "cpu", torch.float32)
+    embedding = weights["model.embed_tokens.weight"]
+    for head in (embedding[:-1].clone(), embedding.t().contiguous(), embedding.to(torch.float64)):
+        bad = {**weights, "lm_head.weight": head}
+        with pytest.raises(ValueError, match=r"tie_word_embeddings.*lm_head\.weight"):
+            make_model(path, "cpu", weights=bad)
+
+
+@pytest.mark.mps
+def test_tied_lm_head_on_another_device_type_raises_a_value_error(checkpoints):
+    path = checkpoints[True]
+    weights = load_weights(path, "mps", torch.float32)
+    weights["lm_head.weight"] = weights["model.embed_tokens.weight"].cpu()
+    with pytest.raises(ValueError, match=r"lm_head\.weight.*cpu.*mps"):
+        make_model(path, "mps", weights=weights)
 
 
 def _swap_k_norm(weights):
@@ -290,6 +335,25 @@ def test_attention_backend_selection(checkpoints):
         make_model(path, "cpu", attention_backend="triton")
     with pytest.raises(ValueError, match="flash"):
         make_model(path, "cpu", attention_backend="flash")
+
+
+def test_build_model_rejects_an_unsupported_backend_before_resolving_or_loading(
+    checkpoints, monkeypatch
+):
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("the checkpoint was located or loaded")
+
+    monkeypatch.setattr(model_package, "resolve_model_path", forbidden)
+    monkeypatch.setattr(model_package, "load_weights", forbidden)
+    path = str(checkpoints[True])
+    with pytest.raises(NotImplementedError, match="S10"):
+        build_model(path, device="cpu", dtype=torch.float32, attention_backend="triton")
+    with pytest.raises(ValueError, match="flash"):
+        build_model(path, device="cpu", dtype=torch.float32, attention_backend="flash")
+    assert calls == []
 
 
 def test_model_exposes_dimensions(checkpoints):
@@ -361,7 +425,7 @@ def test_forward_rejects_bad_inputs(device, checkpoints):
         "input_ids must be 1-D": (ids.reshape(1, 5), positions),
         "positions must be 1-D": (ids, positions.reshape(1, 5)),
         "same length": (ids, positions[:4]),
-        "input_ids must be an integer tensor": (ids.float(), positions),
+        "input_ids must be an int32 or int64 tensor": (ids.float(), positions),
         "positions must be an integer tensor": (ids, positions.float()),
         "at least one token": (ids[:0], positions[:0]),
     }
@@ -369,6 +433,29 @@ def test_forward_rejects_bad_inputs(device, checkpoints):
         with pytest.raises(ValueError, match=message):
             model.forward(bad_ids, bad_positions, kv, simple_meta(5, device))
     assert_untouched(kv)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.int8, torch.int16], ids=str)
+def test_forward_rejects_input_ids_the_embedding_cannot_take(dtype, device, checkpoints):
+    model = make_model(checkpoints[True], device)
+    kv = KVCache(LAYERS, 4, BLOCK, HKV, HEAD_DIM, torch.float32, device)
+    ids = torch.tensor(random_token_ids(5, seed=62), dtype=dtype, device=device)
+    with pytest.raises(ValueError, match="input_ids must be an int32 or int64 tensor"):
+        model.forward(ids, torch.arange(5, device=device), kv, simple_meta(5, device))
+    assert_untouched(kv)
+
+
+def test_forward_accepts_int32_input_ids(device, checkpoints):
+    model = make_model(checkpoints[True], device)
+    kv = KVCache(LAYERS, 4, BLOCK, HKV, HEAD_DIM, torch.float32, device)
+    ids = random_token_ids(5, seed=63)
+    out = model.forward(
+        torch.tensor(ids, dtype=torch.int32, device=device),
+        torch.arange(5, device=device),
+        kv,
+        simple_meta(5, device),
+    )
+    assert out.shape == (5, HIDDEN)
 
 
 @pytest.mark.mps

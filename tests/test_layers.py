@@ -8,6 +8,8 @@ is in the comment next to it, and the tolerance is the smallest round number at 
 times larger. A measured difference of exactly 0 is asserted with ``torch.equal``.
 """
 
+import math
+
 import pytest
 import torch
 from transformers import Qwen3Config
@@ -116,7 +118,8 @@ ROPE_THETAS = [1_000_000.0, 10000.0]
 #   decode-7-3-100  theta 1e6      6.0e-8 / 4.8e-7
 #   decode-7-3-100  theta 1e4      7.2e-7 / 1.5e-6
 #   far-30000       theta 1e6      6.0e-8 / 4.8e-7
-#   far-30000       theta 1e4      2.4e-4 / 4.7e-4  (the worst case: float32 position * frequency)
+#   far-30000       theta 1e4      2.4e-4 / 4.7e-4  (the worst case: MPS's inv_freq differs from
+#                                  CPU's by about 1 ulp, and position 30000 amplifies it)
 ROPE_TOL = {
     (device, name, theta): {"cache": 0, "rotate": 0}
     for device in ("cpu",)
@@ -147,8 +150,9 @@ def hf_rope(positions: list[int], theta: float, q: torch.Tensor, k: torch.Tensor
 
 
 @pytest.mark.parametrize("theta", ROPE_THETAS)
-@pytest.mark.parametrize("positions", ROPE_POSITIONS.values(), ids=ROPE_POSITIONS.keys())
-def test_rope_matches_hf(positions, theta, device):
+@pytest.mark.parametrize("name", ROPE_POSITIONS)
+def test_rope_matches_hf(name, theta, device):
+    positions = ROPE_POSITIONS[name]
     steps = len(positions)
     q = randn(steps, HQ, HEAD_DIM, seed=3)
     k = randn(steps, HKV, HEAD_DIM, seed=4)
@@ -159,7 +163,6 @@ def test_rope_matches_hf(positions, theta, device):
     assert cos.shape == sin.shape == (steps, HEAD_DIM)
     q_rot, k_rot = apply_rope(q.to(device), k.to(device), cos, sin)
 
-    name = next(n for n, p in ROPE_POSITIONS.items() if p == positions)
     tol = ROPE_TOL[device, name, theta]
     assert q_rot.shape == q.shape and k_rot.shape == k.shape
     assert_close(cos, expected_cos, tol["cache"])
@@ -195,8 +198,13 @@ def test_rope_cache_casts_to_dtype():
         (torch.arange(6).reshape(2, 3), 16, 10000.0, "positions"),
         (torch.arange(3.0), 16, 10000.0, "positions"),
         (torch.tensor([True, False]), 16, 10000.0, "positions"),
+        (torch.arange(3, dtype=torch.float16), 16, 10000.0, "positions"),
+        (torch.zeros(3, dtype=torch.complex64), 16, 10000.0, "positions"),
         (torch.arange(3), 16, 0, "theta"),
         (torch.arange(3), 16, -1.0, "theta"),
+        (torch.arange(3), 16, math.inf, "theta"),
+        (torch.arange(3), 16, -math.inf, "theta"),
+        (torch.arange(3), 16, math.nan, "theta"),
     ],
     ids=[
         "odd-head-dim",
@@ -206,13 +214,42 @@ def test_rope_cache_casts_to_dtype():
         "2d-positions",
         "float-positions",
         "bool-positions",
+        "half-positions",
+        "complex-positions",
         "zero-theta",
         "negative-theta",
+        "inf-theta",
+        "negative-inf-theta",
+        "nan-theta",
     ],
 )
 def test_rope_cache_rejects_bad_input(positions, head_dim, theta, match):
     with pytest.raises(ValueError, match=match):
         build_rope_cache(positions, head_dim, theta, torch.float32)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.uint8,
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+        torch.uint16,
+        torch.uint32,
+        torch.uint64,
+    ],
+    ids=str,
+)
+def test_rope_cache_accepts_every_integer_dtype(dtype):
+    values = [0, 3, 100]
+    expected = build_rope_cache(
+        torch.tensor(values, dtype=torch.int64), HEAD_DIM, 10000.0, torch.float32
+    )
+    actual = build_rope_cache(torch.tensor(values, dtype=dtype), HEAD_DIM, 10000.0, torch.float32)
+    assert torch.equal(actual[0], expected[0])
+    assert torch.equal(actual[1], expected[1])
 
 
 # ---------------------------------------------------------------------------------------

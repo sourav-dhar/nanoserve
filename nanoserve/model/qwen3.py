@@ -23,7 +23,8 @@ import torch
 from nanoserve.attention import AttentionMetadata, paged_attention_reference
 from nanoserve.kv import KVCache
 from nanoserve.model.layers import (
-    _INTEGER_DTYPES,
+    _ACCEPTED_INTEGER_DTYPES,
+    _is_integer_dtype,
     apply_rope,
     build_rope_cache,
     linear,
@@ -48,6 +49,16 @@ _LAYER_KEYS = (
     "mlp.up_proj.weight",
     "mlp.down_proj.weight",
 )
+
+
+def _check_attention_backend(attention_backend: str) -> None:
+    """Raise for any backend but ``"reference"``; ``build_model`` calls it before loading."""
+    if attention_backend == "triton":
+        raise NotImplementedError(
+            "the Triton attention backend arrives in S10; use attention_backend='reference'"
+        )
+    if attention_backend not in _BACKENDS:
+        raise ValueError(f"unknown attention_backend {attention_backend!r}; expected 'reference'")
 
 
 def _expected_shapes(config: ModelConfig) -> dict[str, tuple[int, ...]]:
@@ -114,14 +125,7 @@ class Qwen3ForCausalLM:
         dtype: torch.dtype,
         attention_backend: str = "reference",
     ) -> None:
-        if attention_backend == "triton":
-            raise NotImplementedError(
-                "the Triton attention backend arrives in S10; use attention_backend='reference'"
-            )
-        if attention_backend not in _BACKENDS:
-            raise ValueError(
-                f"unknown attention_backend {attention_backend!r}; expected 'reference'"
-            )
+        _check_attention_backend(attention_backend)
         self.config = config
         self.device = device
         self.dtype = dtype
@@ -163,7 +167,21 @@ class Qwen3ForCausalLM:
         checked = dict(weights)
         if config.tie_word_embeddings and "lm_head.weight" in checked:
             head = checked.pop("lm_head.weight")
-            if not torch.equal(head, checked["model.embed_tokens.weight"]):
+            embedding = checked["model.embed_tokens.weight"]
+            # torch.equal raises RuntimeError on mismatched devices, so compare metadata first.
+            if (
+                head.device.type != embedding.device.type
+                or head.dtype != embedding.dtype
+                or head.shape != embedding.shape
+            ):
+                raise ValueError(
+                    "tie_word_embeddings is true and lm_head.weight is present, but it is "
+                    f"{tuple(head.shape)} {head.dtype} on {head.device.type} while the embedding "
+                    f"matrix is {tuple(embedding.shape)} {embedding.dtype} on "
+                    f"{embedding.device.type}: the config and the checkpoint disagree about "
+                    "the head"
+                )
+            if not torch.equal(head, embedding):
                 raise ValueError(
                     "tie_word_embeddings is true but lm_head.weight differs from the embedding "
                     "matrix: the config and the checkpoint disagree about the head"
@@ -194,8 +212,16 @@ class Qwen3ForCausalLM:
         for name, tensor in (("input_ids", input_ids), ("positions", positions)):
             if tensor.ndim != 1:
                 raise ValueError(f"{name} must be 1-D, got shape {tuple(tensor.shape)}")
-            if tensor.dtype not in _INTEGER_DTYPES:
-                raise ValueError(f"{name} must be an integer tensor, got dtype {tensor.dtype}")
+            if name == "input_ids" and tensor.dtype not in (torch.int32, torch.int64):
+                raise ValueError(
+                    f"input_ids must be an int32 or int64 tensor (the embedding lookup takes "
+                    f"no other), got dtype {tensor.dtype}"
+                )
+            if not _is_integer_dtype(tensor.dtype):
+                raise ValueError(
+                    f"{name} must be an integer tensor ({_ACCEPTED_INTEGER_DTYPES}), "
+                    f"got dtype {tensor.dtype}"
+                )
             if tensor.device.type != device_type:
                 raise ValueError(
                     f"{name} are on {tensor.device.type} but model is on {device_type}"
@@ -238,7 +264,7 @@ class Qwen3ForCausalLM:
     ) -> torch.Tensor:
         """Run every layer over a flat batch and return the last layer's hidden states.
 
-        ``input_ids`` and ``positions`` are 1-D integer tensors of the same non-zero length
+        ``input_ids`` (int32 or int64) and ``positions`` (any integer dtype) are 1-D tensors of the same non-zero length
         ``T`` on the model's device type, ``T`` being the sum of ``meta.query_lens``. Each
         token's key and value are written into ``kv_cache`` at ``meta.slot_mapping`` and
         attention reads each sequence's whole context through ``meta.context_slots`` (see
@@ -249,7 +275,7 @@ class Qwen3ForCausalLM:
         reference backend ignores them.
 
         Raises ``ValueError``, before anything is written, for ids or positions that are
-        not 1-D integer tensors of equal non-zero length on the model's device type, and
+        not 1-D integer tensors (ids: int32 or int64) of equal non-zero length on the model's device type, and
         for a pool whose layer count differs from the model's (too many fails as well as
         too few), or whose KV head count, ``head_dim``, dtype, or device type differs. Only
         tensor metadata and Python values are read, so no check synchronizes with the

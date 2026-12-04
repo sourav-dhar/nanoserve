@@ -18,7 +18,7 @@ from nanoserve.model.loader import (
     load_weights,
     resolve_model_path,
 )
-from nanoserve.model.qwen3 import Qwen3ForCausalLM
+from nanoserve.model.qwen3 import Qwen3ForCausalLM, _check_attention_backend
 
 _REGISTRY = {"qwen3": Qwen3ForCausalLM}
 
@@ -37,8 +37,10 @@ def build_model(
     dtype (``nanoserve.config``). An explicit ``device`` must be one of ``DEVICES`` and be
     available (``resolve_device`` raises ``ValueError`` otherwise), and an explicit ``dtype``
     one of float32, float16 and bfloat16. A ``model_type`` with no entry in the registry
-    raises ``ValueError`` listing the supported ones, before any weight is read.
+    raises ``ValueError`` listing the supported ones, before any weight is read. An unsupported
+    ``attention_backend`` raises before the checkpoint is even located.
     """
+    _check_attention_backend(attention_backend)  # before any path resolution or weight loading
     device = resolve_device(device)
     if dtype is None:
         dtype = default_dtype(device)

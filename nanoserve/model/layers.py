@@ -12,13 +12,14 @@ RMSNorm weight multiply), we copy Hugging Face's order, not the textbook one.
 
 from __future__ import annotations
 
+import math
 import numbers
 
 import torch
 
 from nanoserve.kv.block_allocator import _is_int
 
-_INTEGER_DTYPES = (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+_ACCEPTED_INTEGER_DTYPES = "int8, int16, int32, int64, uint8, uint16, uint32 or uint64"
 
 
 def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
@@ -38,15 +39,28 @@ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
     return weight * x.to(dtype)
 
 
+def _is_integer_dtype(dtype: torch.dtype) -> bool:
+    """True for every integer dtype (signed or unsigned); false for bool, float and complex."""
+    return not (dtype is torch.bool or dtype.is_floating_point or dtype.is_complex)
+
+
 def _check_rope_args(positions: torch.Tensor, head_dim: object, theta: object) -> None:
     if not _is_int(head_dim) or head_dim < 2 or head_dim % 2 != 0:
         raise ValueError(f"head_dim must be a positive even integer, got {head_dim!r}")
     if positions.ndim != 1:
         raise ValueError(f"positions must be 1-D, got shape {tuple(positions.shape)}")
-    if positions.dtype not in _INTEGER_DTYPES:
-        raise ValueError(f"positions must be an integer tensor, got dtype {positions.dtype}")
-    if isinstance(theta, bool) or not isinstance(theta, numbers.Real) or not theta > 0:
-        raise ValueError(f"theta must be a positive number, got {theta!r}")
+    if positions.dtype is torch.bool or positions.is_floating_point() or positions.is_complex():
+        raise ValueError(
+            f"positions must be an integer tensor ({_ACCEPTED_INTEGER_DTYPES}), got dtype {positions.dtype}"
+        )
+    if isinstance(theta, bool) or not isinstance(theta, numbers.Real):
+        raise ValueError(f"theta must be a positive finite number, got {theta!r}")  # noqa: TRY004
+    try:
+        finite_positive = math.isfinite(theta) and theta > 0
+    except OverflowError:  # an int beyond the float range
+        finite_positive = False
+    if not finite_positive:
+        raise ValueError(f"theta must be a positive finite number, got {theta!r}")
 
 
 def build_rope_cache(
