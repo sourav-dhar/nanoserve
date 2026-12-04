@@ -58,9 +58,11 @@ PARAGRAPH = (
 # result is bit-identical (the same on 1, 2 and 8 threads), so those are asserted with
 # ``torch.equal`` now. The one-token prompt is bit-identical on both devices (a one-token softmax
 # is exact).
-# Exact 0 was measured on this Mac (Apple Silicon; torch 2.15.0, transformers 5.22.2; the same
-# result on 1, 2 and 8 threads). On another machine or torch/transformers version a nonzero
-# difference means re-measure and record it per R11; do not loosen a tolerance by guess.
+# The CPU numbers, including every exact 0, were measured on this Mac (Apple M6; torch 2.15.0,
+# transformers 5.22.2) with OMP_NUM_THREADS 1, 2 and 8 for the six first-token cases and the
+# per-step maxima of both greedy-decode runs: the same on all three. On another machine or
+# torch/transformers version a nonzero difference means re-measure and record it per R11; do not
+# loosen a tolerance by guess.
 MODELS = {
     "qwen3": {
         "id": "Qwen/Qwen3-0.6B",
@@ -107,11 +109,10 @@ MODELS = {
         "decode_tol": {"cpu": 8e-4, "mps": 5e-4},
     },
 }
-HINTS = {
+GATED_HINTS = {
     "gemma3": (
-        " Gemma is gated: accept the license on https://huggingface.co/google/gemma-3-1b-it, "
-        "then run it with HF_TOKEN in .env: uv run --env-file .env python "
-        "scripts/download_model.py --model google/gemma-3-1b-it"
+        " Gemma is gated: accept the license on https://huggingface.co/google/gemma-3-1b-it "
+        "and put HF_TOKEN in .env first."
     ),
 }
 
@@ -135,10 +136,12 @@ def checkpoint(name: str) -> str:
     model_dir = os.environ.get("MODEL_DIR") or str(REPO_ROOT / "models")
     path = os.path.join(model_dir, model_id.replace("/", "__"))
     if not os.path.isfile(os.path.join(path, "model.safetensors")):
+        gated = name in GATED_HINTS
+        command = "uv run --env-file .env python" if gated else "uv run python"
         pytest.fail(
             f"the real {model_id} weights are missing: expected {path}/model.safetensors. "
-            f"Download them with: uv run python scripts/download_model.py --model {model_id}"
-            f" --model-dir {model_dir}." + HINTS.get(name, ""),
+            f"Download them with: {command} scripts/download_model.py --model {model_id} "
+            f"--model-dir {model_dir}." + GATED_HINTS.get(name, ""),
             pytrace=False,
         )
     return path
@@ -214,7 +217,7 @@ def test_first_token_logits_match_hf(prompt, model_name, device, model_path):
     ids = prompt_ids(model_name, load_tokenizer(model_path), spec["prompts"][prompt])
     if prompt == "paragraph":
         assert len(ids) >= 40
-    elif model_name == "gemma3":
+    if model_name == "gemma3":
         assert ids[0] == load_tokenizer(model_path).bos_token_id
     if prompt in spec["lengths"]:
         assert len(ids) == spec["lengths"][prompt]
@@ -270,9 +273,11 @@ def test_greedy_decode_steps_match_hf(model_name, device, model_path):
 # past the window.
 # Measured maximum absolute difference against HF (float32, eager, same device) at 512 / 513 / 640
 # tokens: CPU 0 / 0 / 0 (bit-identical); MPS 1.2e-4 / 4.7e-5 / 3.3e-5.
-# Exact 0 was measured on this Mac (Apple Silicon; torch 2.15.0, transformers 5.22.2; the same
-# result on 1, 2 and 8 threads). On another machine or torch/transformers version a nonzero
-# difference means re-measure and record it per R11; do not loosen a tolerance by guess.
+# The CPU exact 0 of these three prefills was measured on this Mac (Apple M6; torch 2.15.0,
+# transformers 5.22.2) with OMP_NUM_THREADS 1, 2 and 8: bit-identical on each. (The decode steps
+# below are not exact on CPU; their numbers were the same on the three thread counts too.) On
+# another machine or torch/transformers version a nonzero difference means re-measure and record
+# it per R11; do not loosen a tolerance by guess.
 WINDOW_TOL = {
     ("cpu", 512): 0,
     ("cpu", 513): 0,
@@ -301,15 +306,14 @@ def window_prompt(path: str, length: int) -> list[int]:
 
 @pytest.mark.parametrize("length", [GEMMA_WINDOW, GEMMA_WINDOW + 1, 640])
 def test_window_boundary_prefill_matches_hf(length, device, gemma_path):
-    path = gemma_path
-    ids = window_prompt(path, length)
-    model, _, _ = build_model(path, device=device, dtype=torch.float32)
+    ids = window_prompt(gemma_path, length)
+    model, _, _ = build_model(gemma_path, device=device, dtype=torch.float32)
     assert model.config.sliding_window == GEMMA_WINDOW
     runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, length), block_size=BLOCK, seed=3)
     ours = runner.step({0: ids})[0]
     del runner, model
     free(device)
-    hf = load_hf(path, device)
+    hf = load_hf(gemma_path, device)
     expected = hf_last_logits(hf, ids)
     del hf  # before the asserts: a failing test must not keep a second FP32 copy alive
     free(device)
@@ -321,10 +325,9 @@ def test_window_boundary_prefill_matches_hf(length, device, gemma_path):
 def test_long_prompt_decode_matches_hf(device, gemma_path):
     """A 640-token prefill, then 3 single-token decode steps that feed our own argmax: every
     step's context (640 to 643 tokens) is longer than the window."""
-    path = gemma_path
-    ids = window_prompt(path, 640)
+    ids = window_prompt(gemma_path, 640)
     steps = 3
-    model, _, _ = build_model(path, device=device, dtype=torch.float32)
+    model, _, _ = build_model(gemma_path, device=device, dtype=torch.float32)
     runner = PagedRunner(
         model, num_blocks=blocks_for(BLOCK, len(ids) + steps), block_size=BLOCK, seed=4
     )
@@ -338,7 +341,7 @@ def test_long_prompt_decode_matches_hf(device, gemma_path):
         sequence.append(work[0])
     del runner, model
     free(device)
-    hf = load_hf(path, device)
+    hf = load_hf(gemma_path, device)
     expected = [hf_last_logits(hf, sequence[: len(ids) + step]) for step in range(len(ours))]
     del hf  # before the asserts: a failing test must not keep a second FP32 copy alive
     free(device)
