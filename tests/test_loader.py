@@ -134,6 +134,11 @@ def test_rope_theta_missing_or_conflicting_raises(
             load_config(write_config(rope_theta=bad))
     with pytest.raises(ValueError, match="rope_theta"):
         load_config(write_config(rope_theta=_DROP, rope_parameters={"rope_theta": True}))
+    # An integer too big for a float is a ValueError, not an OverflowError.
+    with pytest.raises(ValueError, match="rope_theta"):
+        load_config(write_config(rope_theta=10**400))
+    with pytest.raises(ValueError, match="rope_theta"):
+        load_config(write_config(rope_theta=_DROP, rope_parameters={"rope_theta": -(10**400)}))
 
 
 @pytest.mark.parametrize(
@@ -192,7 +197,15 @@ def test_eos_ids_reject_bad_entries(
 def test_rejects_unsupported_rope_scaling(
     write_config: Callable[..., pathlib.Path], changes: dict[str, Any]
 ) -> None:
-    with pytest.raises(ValueError, match="rope"):
+    with pytest.raises(ValueError, match=r"rope_type|'type'"):
+        load_config(write_config(**changes))
+
+
+def test_unsupported_rope_scaling_is_reported_before_a_missing_theta(
+    write_config: Callable[..., pathlib.Path],
+) -> None:
+    changes = {"rope_theta": _DROP, "rope_parameters": {"rope_type": "yarn", "factor": 4.0}}
+    with pytest.raises(ValueError, match=r"rope_type.*yarn"):
         load_config(write_config(**changes))
 
 
@@ -235,6 +248,14 @@ def test_rejects_sliding_window(write_config: Callable[..., pathlib.Path]) -> No
         load_config(write_config(layer_types="full_attention"))
     ok = load_config(write_config(layer_types=["full_attention"] * 5))
     assert ok.num_hidden_layers == 5
+
+
+@pytest.mark.parametrize("count", [0, 4, 6])
+def test_rejects_layer_types_of_the_wrong_length(
+    write_config: Callable[..., pathlib.Path], count: int
+) -> None:
+    with pytest.raises(ValueError, match=r"layer_types.*num_hidden_layers"):
+        load_config(write_config(layer_types=["full_attention"] * count))
 
 
 def test_rejects_missing_and_invalid_sizes(write_config: Callable[..., pathlib.Path]) -> None:
@@ -309,6 +330,13 @@ def test_load_weights_casts_and_merges_shards(tmp_path: pathlib.Path) -> None:
     # dtype is honoured both ways: keep bf16 when asked.
     kept = load_weights(str(tmp_path), "cpu", torch.bfloat16)
     assert all(torch.equal(kept[n], originals[n]) for n in names)
+
+
+def test_load_weights_in_a_directory_named_with_glob_characters(tmp_path: pathlib.Path) -> None:
+    directory = tmp_path / "m[1]*"
+    directory.mkdir()
+    save_file({"a": torch.ones(2)}, str(directory / "m.safetensors"))
+    assert load_weights(directory, "cpu", torch.float32).keys() == {"a"}
 
 
 def test_load_weights_duplicate_key_across_shards_raises(tmp_path: pathlib.Path) -> None:
@@ -418,6 +446,17 @@ def test_resolve_model_path(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.P
     resolve_model_path("New/Model", str(models))
     assert [c["repo_id"] for c in fake.calls] == ["New/Model"]
     assert fake.calls[0]["token"] is None
+
+
+def test_resolve_model_path_in_a_cache_directory_named_with_glob_characters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    models = tmp_path / "m[1]"
+    cached = models / "Qwen__Qwen3-0.6B"
+    cached.mkdir(parents=True)
+    (cached / "model.safetensors").write_bytes(b"")
+    monkeypatch.setattr(loader, "snapshot_download", _forbid_download)
+    assert resolve_model_path("Qwen/Qwen3-0.6B", str(models)) == str(cached)
 
 
 def test_hf_token_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:

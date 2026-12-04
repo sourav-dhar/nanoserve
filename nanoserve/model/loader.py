@@ -89,14 +89,16 @@ def _positive_int(raw: dict[str, Any], name: str) -> int:
 
 
 def _theta(value: object, where: str) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int | float)
-        or not math.isfinite(value)
-        or value <= 0
-    ):
-        raise ValueError(f"rope_theta in {where} must be a positive finite number, got {value!r}")
-    return float(value)
+    message = f"rope_theta in {where} must be a positive finite number, got {value!r}"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(message)  # noqa: TRY004
+    try:
+        theta = float(value)  # an int beyond the float range raises OverflowError
+    except OverflowError:
+        raise ValueError(message) from None
+    if not math.isfinite(theta) or theta <= 0:
+        raise ValueError(message)
+    return theta
 
 
 def _read_rope_theta(raw: dict[str, Any]) -> float:
@@ -163,7 +165,9 @@ def _read_eos_ids(path: str | os.PathLike[str], raw: dict[str, Any]) -> list[int
     for source, value in sources:
         if value is None:
             continue
-        merged.extend(i for i in _eos_ids(source, value) if i not in merged)
+        for eos_id in _eos_ids(source, value):
+            if eos_id not in merged:
+                merged.append(eos_id)
     return merged
 
 
@@ -218,8 +222,8 @@ def load_config(path: str | os.PathLike[str]) -> ModelConfig:
     if not isinstance(tie, bool):
         raise ValueError(f"tie_word_embeddings must be a bool, got {tie!r}")  # noqa: TRY004
 
+    _check_default_rope(raw)  # first: scaling without a theta should report the scaling
     rope_theta = _read_rope_theta(raw)
-    _check_default_rope(raw)
     if raw.get("attention_bias"):
         raise ValueError(f"attention_bias is {raw['attention_bias']!r}; only no bias is supported")
     if raw.get("hidden_act", "silu") != "silu":
@@ -227,12 +231,16 @@ def load_config(path: str | os.PathLike[str]) -> ModelConfig:
     if raw.get("use_sliding_window"):
         raise ValueError("use_sliding_window is true; sliding-window attention is not supported")
     layer_types = raw.get("layer_types")
-    if layer_types is not None and (
-        not isinstance(layer_types, list) or any(t != "full_attention" for t in layer_types)
-    ):
-        raise ValueError(
-            f"layer_types must be a list of 'full_attention' entries, got {layer_types!r}"
-        )
+    if layer_types is not None:
+        if not isinstance(layer_types, list) or any(t != "full_attention" for t in layer_types):
+            raise ValueError(
+                f"layer_types must be a list of 'full_attention' entries, got {layer_types!r}"
+            )
+        if len(layer_types) != sizes["num_hidden_layers"]:
+            raise ValueError(
+                f"layer_types has {len(layer_types)} entries but num_hidden_layers is "
+                f"{sizes['num_hidden_layers']}"
+            )
 
     return ModelConfig(
         model_type=model_type,
@@ -252,10 +260,11 @@ def load_weights(
 
     Shards are read in sorted order, one tensor at a time with ``safe_open`` (not
     ``load_file``, which holds a whole shard in memory), and each tensor is moved and cast
-    as it is read, so peak host memory is one tensor. No shard raises ``FileNotFoundError``,
+    as it is read, so the staging overhead beyond the returned dict is about one tensor at a
+    time (the dict itself holds every weight). No shard raises ``FileNotFoundError``,
     and a key that appears in two shards raises ``ValueError``.
     """
-    shards = sorted(glob.glob(os.path.join(path, "*.safetensors")))
+    shards = sorted(glob.glob(os.path.join(glob.escape(path), "*.safetensors")))
     if not shards:
         raise FileNotFoundError(f"no .safetensors weights found in {os.fspath(path)}")
 
@@ -297,7 +306,7 @@ def resolve_model_path(model: str, model_dir: str, token: str | None = None) -> 
     if os.path.isdir(model):
         return model
     cached = _local_dir(model, model_dir)
-    if glob.glob(os.path.join(cached, "*.safetensors")):
+    if glob.glob(os.path.join(glob.escape(cached), "*.safetensors")):
         return cached
     return download_model(model, model_dir, token)
 
