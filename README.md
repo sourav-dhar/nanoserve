@@ -164,8 +164,9 @@ Each unit of work follows the same path:
 1. Open or pick a GitHub issue, then branch from `main` as `feat/<issue#>-<slug>` (or `fix/`,
    `perf/`, `ci/`, `docs/`).
 2. Write the tests first, then the code, for that unit only.
-3. Run `make lint test` locally, plus the tests the change touches (`make test-mps`).
-   Units that need CUDA also run on Kaggle (T4) or Modal, and the log goes in the PR.
+3. Run `make check` (lint, tests, and the README check) locally, plus the tests the change
+   touches (`make test-mps`). Units that need CUDA also run on Kaggle (T4) or Modal, and the log
+   goes in the PR.
 4. Open a pull request using the template: the linked issue, what changed, how it was tested,
    and the benchmark delta for performance changes.
 5. CI must pass. A fresh reviewer then reads the diff without the author's conclusions, and the

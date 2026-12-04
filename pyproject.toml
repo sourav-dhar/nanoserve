@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nanoserve"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "A small LLM inference engine."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -37,6 +37,9 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
 ]
+
+[tool.hatch.version]
+path = "nanoserve/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["nanoserve"]

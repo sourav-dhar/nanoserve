@@ -1,3 +1,5 @@
+from importlib.metadata import version
+
 import pytest
 import torch
 
@@ -5,7 +7,8 @@ import nanoserve
 
 
 def test_version():
-    assert nanoserve.__version__ == "0.1.0.dev0"
+    # The version lives in nanoserve/__init__.py only; hatch reads it into the package metadata.
+    assert nanoserve.__version__ == version("nanoserve")
 
 
 @pytest.mark.mps
