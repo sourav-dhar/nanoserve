@@ -178,3 +178,19 @@ def test_tiny_config_defaults_and_overrides(tmp_path):
     assert (config.seed, config.num_kv_blocks) == (1234, 40)
     override = tiny_config(tmp_path, block_size=5, num_kv_blocks=9, seed=1)
     assert (override.block_size, override.num_kv_blocks, override.seed) == (5, 9, 1)
+
+
+@pytest.mark.parametrize("arch", ["qwen3", "gemma3"])
+def test_tie_word_embeddings_override(arch, tmp_path):
+    from safetensors import safe_open
+
+    def keys(path):
+        with safe_open(path / "model.safetensors", "pt") as f:
+            return set(f.keys())
+
+    default = write_tiny_engine_checkpoint(tmp_path / "default", arch=arch)
+    untied = write_tiny_engine_checkpoint(tmp_path / "untied", arch=arch, tie_word_embeddings=False)
+    tied = write_tiny_engine_checkpoint(tmp_path / "tied", arch=arch, tie_word_embeddings=True)
+    assert "lm_head.weight" not in keys(default)  # None keeps the writer default: tied
+    assert "lm_head.weight" not in keys(tied)
+    assert "lm_head.weight" in keys(untied)

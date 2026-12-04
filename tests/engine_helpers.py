@@ -88,8 +88,13 @@ def write_tiny_engine_checkpoint(
     arch: Literal["qwen3", "gemma3"] = "qwen3",
     seed: int = 0,
     eos_ids: list[int] | None = None,
+    tie_word_embeddings: bool | None = None,
 ) -> pathlib.Path:
     """Write a tiny model and its tokenizer to ``path`` and return ``path``.
+
+    ``tie_word_embeddings=None`` keeps each architecture's writer default (tied). A tied tiny
+    Gemma greedily repeats one token (its logits are dominated by the input embedding), so tests
+    that need varied greedy output pass ``False`` for it.
 
     ``eos_ids`` rewrites ``eos_token_id`` in both ``generation_config.json`` and ``config.json``
     (the loader merges the two, so rewriting one would leave the other's ids in the list), and
@@ -97,10 +102,11 @@ def write_tiny_engine_checkpoint(
     """
     if eos_ids is not None:
         _check_ids("eos_ids", eos_ids)
+    tie = {} if tie_word_embeddings is None else {"tie_word_embeddings": tie_word_embeddings}
     if arch == "qwen3":
-        write_tiny_checkpoint(path, seed=seed)
+        write_tiny_checkpoint(path, seed=seed, **tie)
     elif arch == "gemma3":
-        write_tiny_gemma_checkpoint(path, seed=seed)
+        write_tiny_gemma_checkpoint(path, seed=seed, **tie)
     else:
         raise ValueError(f"arch must be 'qwen3' or 'gemma3', got {arch!r}")
     if eos_ids is not None:

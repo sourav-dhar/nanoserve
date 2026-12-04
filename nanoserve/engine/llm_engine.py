@@ -2,8 +2,9 @@
 
 ``LLMEngine(config)`` loads the model once, sizes the KV pool from what the device has left,
 and wires the scheduler, the model runner and the output processor around it. Requests come in
-through ``add_request`` and leave through ``abort_request`` (or, once ``step`` exists, by
-finishing). Both are for use between steps only: the engine is single-threaded.
+through ``add_request`` and leave through ``abort_request`` or by finishing inside ``step``.
+``add_request`` and ``abort_request`` are for use between steps only: the engine is
+single-threaded.
 
 Three decisions are made here and nowhere else:
 
@@ -17,24 +18,29 @@ Three decisions are made here and nowhere else:
   fail with a pool-size ``RequestTooLargeError`` below ``max_model_len`` on those devices.
 - The ids that end generation are exactly ``model_config.eos_token_ids``. The tokenizer's single
   ``eos_token_id`` is never consulted, and a checkpoint that names no EOS id is refused.
+
+One ``step`` is one forward pass: schedule, run the model, sample one token for every sequence
+that reaches its frontier this step, advance every scheduled sequence, then turn each sampled
+token into a ``RequestOutput``.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import logging
 from collections.abc import Sequence as Seq
 
 import torch
 
 from nanoserve.config import EngineConfig, SamplingParams
 from nanoserve.engine.model_runner import ModelRunner
-from nanoserve.engine.sampler import make_generator
-from nanoserve.engine.sequence import OutputProcessor
+from nanoserve.engine.sampler import make_generator, sample
+from nanoserve.engine.sequence import OutputProcessor, RequestOutput
 from nanoserve.kv import BlockAllocator, KVCache, compute_num_kv_blocks
 from nanoserve.model import build_model
 from nanoserve.scheduler import Scheduler, SchedulerPolicy, Sequence
 from nanoserve.tokenizer import Tokenizer
-from nanoserve.utils.logging import get_logger, log_json
+from nanoserve.utils.logging import get_logger, log_json, log_step
 
 NON_CUDA_KV_BUDGET_BYTES = 2 * 1024**3
 """KV budget on MPS and CPU, where free memory cannot be read reliably (read at call time)."""
@@ -98,6 +104,12 @@ class LLMEngine:
         eos_token_ids: Exactly ``model_config.eos_token_ids``.
         max_model_len: Longest sequence (prompt plus output) a request may reach.
         allocator, kv_cache, scheduler, runner, output_processor, generators: The parts.
+
+    Invariant: an entry of ``_seqs`` always means a live scheduler sequence. ``step`` drops a
+    finished sequence in the same step it finishes (scheduler blocks, generator, processor state
+    and the ``_seqs`` entry together), and ``abort_request`` does the same for an abort. A stale
+    entry would strand generator and processor state, and would let a reused request id
+    overwrite it.
     """
 
     def __init__(self, config: EngineConfig) -> None:
@@ -239,3 +251,60 @@ class LLMEngine:
     def has_unfinished(self) -> bool:
         """Whether any request is still queued or running."""
         return self.scheduler.has_unfinished()
+
+    @torch.inference_mode()
+    def step(self) -> list[RequestOutput]:
+        """Run one scheduling step and return one output per sequence that sampled in it.
+
+        An idle engine returns ``[]``. A step in which every scheduled sequence is still inside
+        its prompt runs the model (the KV cache must be filled) but samples nothing and returns
+        ``[]``. A finished request is dropped, everything it held released, in the step that
+        finishes it. An empty schedule while requests are unfinished is a scheduler bug and
+        raises ``EngineError`` instead of looping forever.
+        """
+        scheduler_output = self.scheduler.schedule()
+        if scheduler_output.is_empty:
+            if self.scheduler.has_unfinished():
+                raise EngineError(
+                    f"the scheduler scheduled nothing with {self.scheduler.num_waiting} waiting "
+                    f"and {self.scheduler.num_running} running requests"
+                )
+            return []
+        scheduled = scheduler_output.scheduled
+
+        # The runner reads will_sample_this_step() itself, before anything advances.
+        result = self.runner.execute(scheduled)
+        rows = result.sampling_seqs
+        token_ids: list[int] = []
+        if rows:
+            generators = self.generators.for_rows(
+                [(seq.request_id, seq.sampling_params) for seq in rows]
+            )
+            token_ids = sample(result.logits, result.sampling_metadata, generators).tolist()
+
+        for item in scheduled:
+            item.seq.advance_computed()
+
+        outputs: list[RequestOutput] = []
+        for seq, token_id in zip(rows, token_ids, strict=True):
+            output = self.output_processor.process(seq, token_id)
+            if output.finished:
+                self.scheduler.free_finished(seq)
+                self.generators.release(seq.request_id)
+                self.output_processor.cleanup(seq)
+                del self._seqs[seq.request_id]
+            outputs.append(output)
+
+        if self.logger.isEnabledFor(logging.DEBUG):
+            log_step(
+                self.logger,
+                num_scheduled=len(scheduled),
+                num_batched_tokens=int(scheduler_output.num_batched_tokens),
+                num_sampled=len(rows),
+                num_finished=sum(1 for output in outputs if output.finished),
+                num_preempted=int(scheduler_output.num_preempted),
+                num_waiting=self.scheduler.num_waiting,
+                num_running=self.scheduler.num_running,
+                num_free_blocks=self.allocator.num_free_blocks,
+            )
+        return outputs

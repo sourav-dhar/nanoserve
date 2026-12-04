@@ -1,0 +1,398 @@
+"""``LLMEngine.step()`` end to end on tiny CPU FP32 checkpoints, Qwen3 and Gemma 3.
+
+The tiny tokenizer only has ids for the characters space..z (91 of them), and one token is one
+character, so text maths here is plain string slicing. Prompts are id lists (any id in [0, 97)).
+Every request passes an explicit ``SamplingParams(temperature=0.0, max_tokens=M, ...)`` with
+``ceil((P + M - 1) / 3) <= 40`` (the pool of ``tiny_config``); the default ``max_tokens=128``
+would be rejected.
+
+Data-driven tests (the two gates) discover a greedy run first and pick their stop id or stop
+string from it. Their preconditions are asserted, so a weights change cannot turn a test into a
+vacuous pass. ``CHECKPOINT_SEED`` and ``GATE_PROMPT`` were chosen by probing (seeds 0 to 9,
+prompt seeds 0 to 59) so that every precondition holds for BOTH architectures (qwen3 and gemma3
+tiny). The gates use an UNTIED tiny Gemma: with tied embeddings the tiny Gemma repeats one token
+forever under greedy decoding (0 of 600 probed runs had four distinct leading tokens), so no
+seed or prompt could satisfy ``len(set(T[:4])) == 4``. Every other test uses the default tied one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+import torch
+
+from nanoserve.config import SamplingParams
+from nanoserve.engine import llm_engine
+from nanoserve.engine.llm_engine import EngineError, LLMEngine
+from nanoserve.engine.sequence import RequestOutput
+from nanoserve.scheduler.scheduler import SchedulerOutput
+from tests.engine_helpers import (
+    PRINTABLE_ASCII,
+    hf_greedy_ids,
+    tiny_config,
+    write_tiny_engine_checkpoint,
+)
+from tests.tiny_model import load_hf_gemma_reference, load_hf_reference, random_token_ids
+
+CHECKPOINT_SEED = 0
+GATE_PROMPT = random_token_ids(11, seed=10)
+SPECIAL_IDS = {0, 1, 9, 11, 12, 13}  # decode to "" (the default special set of the tiny tokenizer)
+TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]  # space..z
+POOL_BLOCKS = 40
+
+
+@pytest.fixture(scope="module", params=["qwen3", "gemma3"])
+def arch_ckpt(request, tmp_path_factory):
+    """``(arch, path)`` of a tiny checkpoint written with ``CHECKPOINT_SEED`` and default EOS ids."""
+    arch = request.param
+    path = write_tiny_engine_checkpoint(
+        tmp_path_factory.mktemp(arch), arch=arch, seed=CHECKPOINT_SEED
+    )
+    return arch, path
+
+
+@pytest.fixture(scope="module", params=["qwen3", "gemma3"])
+def gate_ckpt(request, tmp_path_factory):
+    """``(arch, path)`` for the gate tests: like ``arch_ckpt`` but Gemma is untied (see above)."""
+    arch = request.param
+    path = write_tiny_engine_checkpoint(
+        tmp_path_factory.mktemp(f"gate-{arch}"),
+        arch=arch,
+        seed=CHECKPOINT_SEED,
+        tie_word_embeddings=False if arch == "gemma3" else None,
+    )
+    return arch, path
+
+
+def greedy(max_tokens: int, **kwargs) -> SamplingParams:
+    return SamplingParams(temperature=0.0, max_tokens=max_tokens, **kwargs)
+
+
+def run_all(engine: LLMEngine, *, max_steps: int = 200) -> list[list[RequestOutput]]:
+    """Step until nothing is unfinished, returning each step's outputs; fail on the bound."""
+    steps: list[list[RequestOutput]] = []
+    while engine.has_unfinished():
+        assert len(steps) < max_steps, "engine still has unfinished requests"
+        steps.append(engine.step())
+    return steps
+
+
+def run_request(
+    engine: LLMEngine, prompt_ids: list[int], params: SamplingParams, request_id: str = "r"
+) -> list[RequestOutput]:
+    """Run one request alone and return its outputs in order."""
+    engine.add_request(prompt_token_ids=prompt_ids, sampling_params=params, request_id=request_id)
+    return [out for step in run_all(engine) for out in step]
+
+
+def greedy_run(engine: LLMEngine, prompt_ids: list[int], n: int) -> tuple[list[int], list[str]]:
+    """One ``ignore_eos`` greedy run of ``n`` tokens: the ids and the text of each token."""
+    outputs = run_request(engine, prompt_ids, greedy(n, ignore_eos=True), request_id="probe")
+    assert len(outputs) == n
+    return [o.token_id for o in outputs], [o.delta_text for o in outputs]
+
+
+def assert_drained(engine: LLMEngine) -> None:
+    """Nothing is left behind: no request, no blocks, no processor or generator state."""
+    assert not engine.has_unfinished()
+    assert engine._seqs == {}
+    assert engine.output_processor.num_registered == 0
+    assert engine.generators.num_cached == 0
+    assert engine.allocator.num_free_blocks == POOL_BLOCKS
+
+
+# --- step protocol -----------------------------------------------------------------------------
+
+
+def test_idle_step_returns_empty(arch_ckpt):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))
+    assert engine.step() == []
+    assert engine.step() == []
+    assert_drained(engine)
+
+
+def test_step_raises_engine_error_if_schedule_is_empty_while_unfinished(arch_ckpt, monkeypatch):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))
+    engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(4), request_id="r")
+    monkeypatch.setattr(engine.scheduler, "schedule", lambda: SchedulerOutput())
+    with pytest.raises(EngineError, match="scheduled nothing"):
+        engine.step()
+
+
+def test_one_output_per_sampling_sequence_per_step(arch_ckpt):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))
+    lengths = (11, 17, 5)
+    for i, length in enumerate(lengths):
+        engine.add_request(
+            prompt_token_ids=random_token_ids(length, seed=i),
+            sampling_params=greedy(6, ignore_eos=True),
+            request_id=f"r{i}",
+        )
+    steps = run_all(engine)
+    for outputs in steps:
+        ids = [o.request_id for o in outputs]
+        assert len(ids) == len(set(ids))
+    # Every request produced exactly its 6 tokens, one per step it was sampled in.
+    for i in range(len(lengths)):
+        mine = [o for step in steps for o in step if o.request_id == f"r{i}"]
+        assert [o.num_output_tokens for o in mine] == [1, 2, 3, 4, 5, 6]
+        assert [o.finished for o in mine] == [False] * 5 + [True]
+        assert mine[-1].finish_reason == "length"
+        assert all(isinstance(o.token_id, int) and type(o.token_id) is int for o in mine)
+    assert_drained(engine)
+
+
+def test_finished_requests_are_dropped_in_the_same_step(arch_ckpt):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path, max_num_batched_tokens=64))  # both prompts fit one step
+    engine.add_request(
+        prompt_token_ids=random_token_ids(5, seed=1),
+        sampling_params=greedy(2, ignore_eos=True, seed=31337),
+        request_id="short",
+    )
+    engine.add_request(
+        prompt_token_ids=random_token_ids(5, seed=2),
+        sampling_params=greedy(6, ignore_eos=True, seed=0),
+        request_id="long",
+    )
+    assert engine.generators.num_cached == 0
+    engine.step()  # both prefill and sample their first token
+    assert set(engine._seqs) == {"short", "long"}
+    assert engine.generators.num_cached == 2
+    outputs = engine.step()
+    finished = [o for o in outputs if o.finished]
+    assert [o.request_id for o in finished] == ["short"]
+    # The invariant: a _seqs entry is a live scheduler sequence, so it left in the step it ended.
+    assert set(engine._seqs) == {"long"}
+    assert engine.output_processor.num_registered == 1
+    assert engine.generators.num_cached == 1
+    assert [s.request_id for s in engine.scheduler.running] == ["long"]
+    assert engine.allocator.num_used_blocks == engine.scheduler.running[0].block_table.num_blocks
+    # A reused id starts clean, it is not blocked by or merged with stale state.
+    engine.add_request(
+        prompt_token_ids=random_token_ids(5, seed=1),
+        sampling_params=greedy(2, ignore_eos=True, seed=31337),
+        request_id="short",
+    )
+    run_all(engine)
+    assert_drained(engine)
+
+
+def test_sample_is_called_only_when_some_row_samples(arch_ckpt, monkeypatch):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))  # budget 7: a 17-token prompt needs three steps
+    engine.add_request(
+        prompt_token_ids=random_token_ids(17, seed=4),
+        sampling_params=greedy(3, ignore_eos=True),
+        request_id="r",
+    )
+    real = llm_engine.sample
+    calls: list[int] = []
+
+    def spy(logits, meta, generators):
+        calls.append(logits.shape[0])
+        return real(logits, meta, generators)
+
+    monkeypatch.setattr(llm_engine, "sample", spy)
+    steps = run_all(engine)
+    assert [len(step) for step in steps] == [0, 0, 1, 1, 1]  # two mid-prompt steps sample nothing
+    assert calls == [1, 1, 1]
+
+
+def test_step_logs_python_ints_at_debug(arch_ckpt, caplog):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))
+    engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(3), request_id="r")
+    with caplog.at_level(logging.DEBUG, logger=engine.logger.name):
+        engine.logger.propagate = True
+        try:
+            run_all(engine)
+        finally:
+            engine.logger.propagate = False
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("step ")]
+    assert len(lines) >= 3
+    for line in lines:
+        payload = json.loads(line.removeprefix("step "))
+        assert not {"level", "event", "logger"} & payload.keys()
+        assert "num_prefill" not in payload and "num_decode" not in payload
+        assert all(type(value) in (int, float) for value in payload.values())
+    caplog.clear()
+    engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(3), request_id="r2")
+    with caplog.at_level(logging.INFO, logger=engine.logger.name):
+        run_all(engine)
+    assert not [r for r in caplog.records if r.getMessage().startswith("step ")]
+
+
+# --- the two gates -----------------------------------------------------------------------------
+
+
+def test_stops_on_any_eos_id(gate_ckpt, tmp_path):
+    arch, plain_path = gate_ckpt
+    T, texts = greedy_run(LLMEngine(tiny_config(plain_path)), GATE_PROMPT, 8)
+    # Preconditions of the discovery: four distinct ordinary ids, so "stop at T[3]" is first
+    # reached at step 4, T[1] is not T[0], and every token has visible text.
+    assert len(set(T[:4])) == 4
+    assert T[0] != T[1]
+    assert not SPECIAL_IDS & set(T)
+    assert all(len(text) == 1 for text in texts)
+    a = next(i for i in range(2, 97) if i not in T and i not in SPECIAL_IDS)
+
+    path = write_tiny_engine_checkpoint(
+        tmp_path,
+        arch=arch,
+        seed=CHECKPOINT_SEED,
+        eos_ids=[a, T[3]],
+        tie_word_embeddings=False if arch == "gemma3" else None,
+    )
+    engine = LLMEngine(tiny_config(path))
+    assert engine.eos_token_ids == (a, T[3])  # the tokenizer's own id 1 is not in play
+
+    # ignore_eos runs on to max_tokens. The two EOS ids are special tokens of this checkpoint's
+    # tokenizer (so the character table is shifted against the plain one): the texts of this run
+    # are the reference, and every occurrence of T[3], an EOS id here, has empty text.
+    full = run_request(engine, GATE_PROMPT, greedy(8, ignore_eos=True))
+    assert [o.token_id for o in full] == T
+    assert full[-1].finish_reason == "length"
+    texts = [o.delta_text for o in full]
+    assert [len(text) for text in texts] == [0 if t == T[3] else 1 for t in T]
+
+    # The second EOS id stops the request; the first one never occurs. The stop token's text is
+    # not shown, and its id is the last of the output.
+    outputs = run_request(engine, GATE_PROMPT, greedy(8))
+    assert [o.token_id for o in outputs] == T[:4]
+    assert outputs[-1].finished and outputs[-1].finish_reason == "stop"
+    assert not any(o.finished for o in outputs[:-1])
+    assert "".join(o.delta_text for o in outputs) == "".join(texts[:3])
+    assert outputs[-1].delta_text == ""
+    assert_drained(engine)
+
+    # A stop token id of the request stops even with ignore_eos, and its text is not shown.
+    outputs = run_request(engine, GATE_PROMPT, greedy(8, ignore_eos=True, stop_token_ids=[T[1]]))
+    assert [o.token_id for o in outputs] == T[:2]
+    assert outputs[-1].finish_reason == "stop"
+    assert "".join(o.delta_text for o in outputs) == texts[0]
+
+    # Token id 1 is the tokenizer's EOS, not the model's: sampling it must not stop the request.
+    real = engine.model.compute_logits
+    state = {"calls": 0}
+
+    def force_token_one(hidden, index):
+        logits = real(hidden, index)
+        if logits.shape[0]:
+            state["calls"] += 1
+            if state["calls"] == 2:
+                logits = logits.clone()
+                logits[:, 1] = logits.max() + 10.0
+        return logits
+
+    engine.model.compute_logits = force_token_one
+    try:
+        outputs = run_request(engine, GATE_PROMPT, greedy(6))
+    finally:
+        engine.model.compute_logits = real
+    assert outputs[1].token_id == 1
+    assert not outputs[1].finished
+    assert len(outputs) == 6 and outputs[-1].finish_reason == "length"
+    assert_drained(engine)
+
+
+def test_stop_string_across_deltas(gate_ckpt):
+    _, path = gate_ckpt
+    n, i = 12, 4
+    engine = LLMEngine(tiny_config(path))
+    T, texts = greedy_run(engine, GATE_PROMPT, n)
+    assert all(len(text) == 1 for text in texts)  # one token is one visible character
+    X = "".join(texts)
+    stop = X[i : i + 3]
+    assert len(stop) == 3  # spans three tokens
+    assert X.find(stop) == i  # and does not occur earlier
+
+    outputs = run_request(engine, GATE_PROMPT, greedy(n, ignore_eos=True, stop=[stop]))
+    emitted = ""
+    for out in outputs:
+        emitted += out.delta_text
+        # No character of the stop string is ever shown: everything emitted is a prefix of X[:i].
+        assert X[:i].startswith(emitted)
+    assert emitted == X[:i]
+    assert outputs[-1].finished and outputs[-1].finish_reason == "stop"
+    assert [o.token_id for o in outputs] == T[: i + 3]  # stopped when the stop string completed
+    assert not any(o.finished for o in outputs[:-1])
+    assert_drained(engine)
+
+    # Near miss at the end of the run: the stop string is the last two characters of X plus a
+    # character that makes it absent from X. Two characters are held back, then released.
+    near = next(X[-2:] + c for c in TABLE_CHARS if (X[-2:] + c) not in X)
+    assert X[n - 3 : n - 1] != X[n - 2 :]  # so exactly one character is held after n - 1 tokens
+    outputs = run_request(engine, GATE_PROMPT, greedy(n, ignore_eos=True, stop=[near]))
+    assert len(outputs) == n
+    assert outputs[-1].finish_reason == "length"
+    assert "".join(o.delta_text for o in outputs) == X
+    assert "".join(o.delta_text for o in outputs[:-1]) == X[: n - 2]  # held, not yet shown
+    assert_drained(engine)
+
+
+# --- oracle and chunking -----------------------------------------------------------------------
+
+PROMPT_LENGTHS = (11, 17, 5)
+
+
+def hf_reference(arch: str, path):
+    return (load_hf_reference if arch == "qwen3" else load_hf_gemma_reference)(path)
+
+
+def min_top_gap(hf, prompt: list[int], generated: list[int]) -> float:
+    """The smallest top-1 minus top-2 logit gap over the steps that produced ``generated``."""
+    with torch.inference_mode():
+        logits = hf(input_ids=torch.tensor([prompt + generated])).logits[0]
+    rows = logits[len(prompt) - 1 : len(prompt) + len(generated) - 1]
+    top2 = rows.topk(2, dim=-1).values
+    return float((top2[:, 0] - top2[:, 1]).min())
+
+
+def run_three(path, **config) -> tuple[dict[str, list[int]], int]:
+    """Three prompts together (lengths 11, 17, 5), greedy, 12 tokens: ids by request, steps."""
+    engine = LLMEngine(tiny_config(path, **config))
+    for i, length in enumerate(PROMPT_LENGTHS):
+        engine.add_request(
+            prompt_token_ids=random_token_ids(length, seed=100 + i),
+            sampling_params=greedy(12, ignore_eos=True),
+            request_id=f"r{i}",
+        )
+    steps = run_all(engine)
+    ids: dict[str, list[int]] = {f"r{i}": [] for i in range(len(PROMPT_LENGTHS))}
+    for step in steps:
+        for out in step:
+            ids[out.request_id].append(out.token_id)
+    assert_drained(engine)
+    return ids, len(steps)
+
+
+def test_engine_matches_hf_greedy(arch_ckpt):
+    arch, path = arch_ckpt
+    ids, _ = run_three(path)
+    hf = hf_reference(arch, path)
+    gaps = []
+    for i, length in enumerate(PROMPT_LENGTHS):
+        prompt = random_token_ids(length, seed=100 + i)
+        assert ids[f"r{i}"] == hf_greedy_ids(hf, prompt, 12)
+        gaps.append(min_top_gap(hf, prompt, ids[f"r{i}"]))
+    # A greedy comparison is only meaningful when no step is close to a tie, or float noise in the
+    # paged forward could flip the argmax. Measured here (Apple M6, torch 2.15.0, transformers
+    # 5.22.2, CPU FP32): the smallest top-1 minus top-2 logit gap over these 36 steps was 0.0192
+    # (qwen3) and 0.0764 (gemma3). 1e-3 is far below that. Linux CI is the other place it must
+    # hold; if a new platform measures a gap under 1e-3 here, the seed needs changing, not the
+    # tolerance.
+    assert min(gaps) > 1e-3
+
+
+def test_chunked_prefill_equals_unchunked(arch_ckpt):
+    _, path = arch_ckpt
+    chunked, chunked_steps = run_three(path, max_num_batched_tokens=7)
+    whole, whole_steps = run_three(path, max_num_batched_tokens=64)
+    assert chunked_steps > whole_steps  # the prompts really were cut into pieces
+    assert chunked == whole
