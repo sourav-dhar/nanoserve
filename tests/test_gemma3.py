@@ -95,21 +95,24 @@ def make_model(path, device, dtype=torch.float32, weights=None, **kwargs):
 # logits against HF
 
 # Measured maximum absolute difference against HF, tied / untied, per prompt length:
-#   CPU: 0 for 1 token (a one-token softmax is exact), 3.6e-7 / 4.8e-7 for 5, 4.8e-7 / 7.2e-7
-#     for 6, 7.2e-7 / 8.3e-7 for 7, 7.2e-7 / 6.0e-7 for 8, 9.5e-7 / 7.2e-7 for 9, 9.5e-7 /
-#     9.5e-7 for 17, 6.0e-7 / 7.2e-7 for 36.
-#   MPS: 1.4e-6 / 1.5e-6 for 1, 2.4e-6 / 2.2e-6 for 5, 4.2e-6 / 3.6e-6 for 6, 2.6e-6 / 2.0e-6
-#     for 7, 2.3e-6 / 2.4e-6 for 8, 1.7e-6 / 1.7e-6 for 9, 1.3e-6 / 2.6e-6 for 17, 2.2e-6 /
-#     1.6e-6 for 36.
+#   CPU: exactly 0 at every length (1, 5, 6, 7, 8, 9, 17, 36), tied and untied, so these are
+#     asserted with torch.equal (tolerance 0). Measured on Apple M6, torch 2.15.0, transformers
+#     5.22.2, the default 2 torch threads. Exact on Apple M6; the Linux CI runner is a different
+#     platform and is checked by the PR's test job. An earlier version of this comment recorded
+#     3.6e-7 to 9.5e-7: that was before ``hf_last_logits`` passed ``logits_to_keep=1``, which
+#     makes HF's last-row head the same matrix product as ours.
+#   MPS (re-measured, same versions): 1.4e-6 / 1.5e-6 for 1, 2.4e-6 / 2.1e-6 for 5, 4.1e-6 /
+#     3.1e-6 for 6, 2.6e-6 / 2.3e-6 for 7, 2.1e-6 / 2.4e-6 for 8, 2.0e-6 / 1.7e-6 for 9,
+#     1.5e-6 / 2.3e-6 for 17, 2.4e-6 / 1.4e-6 for 36 (MPS varies in the last digit between runs).
 PREFILL_TOL = {
     ("cpu", 1): 0,
-    ("cpu", 5): 5e-6,
-    ("cpu", 6): 8e-6,
-    ("cpu", 7): 9e-6,
-    ("cpu", 8): 8e-6,
-    ("cpu", 9): 1e-5,
-    ("cpu", 17): 1e-5,
-    ("cpu", 36): 8e-6,
+    ("cpu", 5): 0,
+    ("cpu", 6): 0,
+    ("cpu", 7): 0,
+    ("cpu", 8): 0,
+    ("cpu", 9): 0,
+    ("cpu", 17): 0,
+    ("cpu", 36): 0,
     ("mps", 1): 2e-5,
     ("mps", 5): 3e-5,
     ("mps", 6): 5e-5,
@@ -223,9 +226,11 @@ def test_compute_logits_selects_rows(tie, device, checkpoints, hf_models):
     assert_close(logits.cpu(), expected, SELECT_TOL[device])
 
 
-# Measured maximum absolute difference over the two lengths, tied / untied: CPU 9.5e-7 /
-# 9.5e-7; MPS 1.4e-6 / 2.2e-6.
-PUBLISHED_TOL = {"cpu": 1e-5, "mps": 3e-5}
+# Measured maximum absolute difference over the two lengths (9 and 36), tied / untied: CPU
+# exactly 0 / 0 (torch.equal; Apple M6, torch 2.15.0, transformers 5.22.2, 2 threads; exact on
+# Apple M6, the Linux CI runner is checked by the PR's test job; the earlier 9.5e-7 / 9.5e-7
+# predates ``logits_to_keep=1`` in ``hf_last_logits``); MPS 1.5e-6 / 1.9e-6.
+PUBLISHED_TOL = {"cpu": 0, "mps": 3e-5}
 
 
 @pytest.mark.parametrize("length", [9, 36])
@@ -283,7 +288,7 @@ def test_layer_types_change_the_logits(checkpoints, hf_models):
     path = checkpoints[True]
     ids = random_token_ids(36, seed=36)
     reference = hf_last_logits(hf_models[True], ids)
-    floor = max(100 * PREFILL_TOL["cpu", 36], 1e-2)
+    floor = 1e-2  # far above every tolerance in this file (CPU prefill differs by exactly 0)
 
     all_full = ["full_attention"] * LAYERS
     variants = {
@@ -537,8 +542,10 @@ def test_forward_rejects_bad_inputs_before_writing(device, checkpoints):
 # ---------------------------------------------------------------------------------------
 # build_model and the registry
 
-# Measured maximum absolute difference against HF: 4.8e-7.
-BUILD_MODEL_TOL = 5e-6
+# Measured maximum absolute difference against HF: exactly 0 (torch.equal; Apple M6, torch
+# 2.15.0, transformers 5.22.2, 2 threads; exact on Apple M6, the Linux CI runner is checked by
+# the PR's test job; the earlier 4.8e-7 predates ``logits_to_keep=1`` in ``hf_last_logits``).
+BUILD_MODEL_TOL = 0
 
 
 def test_build_model_from_checkpoint_dir(checkpoints, hf_models):
