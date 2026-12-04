@@ -13,8 +13,8 @@ logits, whatever else is in the batch. The model's logits need not be batch-inva
 guarantee starts at the logits the sampler receives.
 
 Everything is checked before the first generator is touched: shapes, dtypes, devices,
-lengths, and that each row has a finite maximum. A rejected call therefore leaves every
-generator exactly where it was.
+lengths, that temperatures and top-p values are finite, and that each row has a finite
+maximum. A rejected call therefore leaves every generator exactly where it was.
 
 Truncation applies top-k first and then top-p on the distribution renormalized over the
 top-k survivors, which is the order Hugging Face and vLLM use.
@@ -78,7 +78,9 @@ def make_generator(seed: int, device: str) -> torch.Generator:
     return torch.Generator(device=device).manual_seed(checked)
 
 
-def _check_meta(name: str, tensor: torch.Tensor, rows: int, dtype: torch.dtype, device) -> None:
+def _check_meta(
+    name: str, tensor: torch.Tensor, rows: int, dtype: torch.dtype, device: torch.device
+) -> None:
     if tensor.shape != (rows,):
         raise ValueError(f"meta.{name} must have shape ({rows},), got {tuple(tensor.shape)}")
     if tensor.dtype is not dtype:
@@ -126,6 +128,14 @@ def _validate(
                 f"row {row}: the generator is on {gen.device}, but the logits are on {logits.device}"
             )
 
+    for name, tensor in (("temperatures", meta.temperatures), ("top_p", meta.top_p)):
+        # A hand-built metadata can hold NaN or infinity; build_sampling_metadata never does.
+        # A greedy row's temperature may be 0 and is accepted: only NaN and infinity are not.
+        finite_meta = torch.isfinite(tensor)
+        if not bool(finite_meta.all()):
+            bad = int((~finite_meta).nonzero()[0].item())
+            raise ValueError(f"row {bad}: meta.{name} is not finite (NaN or infinity)")
+
     if rows:
         # A NaN, a +inf, or an all -inf row each leave a maximum that is not finite.
         finite = torch.isfinite(logits.max(dim=-1).values)
@@ -135,7 +145,9 @@ def _validate(
     return greedy
 
 
-def _truncate_sorted(sorted_logits: torch.Tensor, top_k: torch.Tensor, top_p: torch.Tensor):
+def _truncate_sorted(
+    sorted_logits: torch.Tensor, top_k: torch.Tensor, top_p: torch.Tensor
+) -> torch.Tensor:
     """Set the logits that top-k and top-p remove to ``-inf``.
 
     ``sorted_logits`` is ``(rows, vocab)`` in descending order, ``top_k`` is ``(rows,)``
@@ -171,11 +183,13 @@ def _draw(
     # original values even when a huge temperature squeezes the scaled ones together.
     sorted_logits, sorted_index = torch.sort(rows, dim=-1, descending=True)
     temperature = temperatures.clamp(_MIN_TEMPERATURE, _FP32_MAX).unsqueeze(1)
-    # A finite logit can overflow when divided by a small temperature, and infinity minus
-    # infinity is NaN in the softmax. Clamping keeps it finite; an entry that was already
-    # -inf stays -inf.
-    scaled = (sorted_logits / temperature).clamp(-_FP32_MAX, _FP32_MAX)
-    scaled = scaled.masked_fill(sorted_logits == -torch.inf, -torch.inf)
+    # Subtract each row's maximum before dividing. After the sort the first column is that
+    # maximum, so every scaled value is at most 0 and the top entry is exactly 0. A finite
+    # logit divided by a small temperature can overflow, and a positive overflow to +inf
+    # would make the softmax NaN; here the worst case is a very negative entry that becomes
+    # -inf, which the softmax turns into probability 0. An entry that was already -inf stays
+    # -inf, and the maximum is finite because ``sample`` checked every row.
+    scaled = (sorted_logits - sorted_logits[:, :1]) / temperature
 
     probs = torch.softmax(_truncate_sorted(scaled, top_k, top_p), dim=-1)
     choice = torch.multinomial(probs, 1, generator=generator)

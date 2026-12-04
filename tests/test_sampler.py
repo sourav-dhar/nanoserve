@@ -280,16 +280,25 @@ def test_scaling_overflow_is_clamped_not_nan(device):
 
 
 def test_negative_scaling_overflow_keeps_masked_entries_masked(device):
-    """Every finite entry scales to minus infinity, yet the row is still a distribution.
+    """Dividing by a tiny temperature never draws an entry far below the maximum or masked.
 
-    The three finite entries become equally unlikely and the masked entry stays impossible.
+    Row ``[1e34, 9e33, 0]`` at temperature 1e-5: each row's maximum is subtracted first, so
+    the entries become 0, -1e33 and -1e34, and dividing by 1e-5 gives 0, -1e38 (finite) and
+    -1e39 (overflows to -inf). The softmax of ``[0, -1e38, -inf]`` is ``[1, 0, 0]``, so
+    token 0 is drawn every time.
+
+    Row ``[-1e34, -1e34, -inf, -2e34]``: the two maxima tie at 0, the masked entry stays
+    ``-inf``, and ``-2e34`` becomes -1e34 and then -inf. Only the tied tokens 0 and 1 can be
+    drawn, and 600 draws show both.
     """
     n = 600
     meta = build_sampling_metadata([stochastic(temperature=1e-5)] * n, device)
-    logits = rows_of([-1e34, -1e34, -math.inf, -2e34], n, device)
-    tokens = sample(logits, meta, [generator(43, device)] * n)
-    assert 2 not in tokens.tolist()
-    assert {0, 1, 3} <= set(tokens.tolist())
+    gens = [generator(43, device)] * n
+    tokens = sample(rows_of([1e34, 9e33, 0.0], n, device), meta, gens)
+    assert tokens.tolist() == [0] * n
+
+    tokens = sample(rows_of([-1e34, -1e34, -math.inf, -2e34], n, device), meta, gens)
+    assert set(tokens.tolist()) == {0, 1}
 
 
 def test_temperature_below_float32_range_acts_as_the_minimum(device):
@@ -303,20 +312,6 @@ def test_temperature_below_float32_range_acts_as_the_minimum(device):
     logits = rows_of([0.0, 0.7, -0.4, 0.3], n, device)
     tokens = sample(logits, meta, [generator(45, device)] * n)
     assert tokens.tolist() == [1] * n
-
-
-def test_infinite_temperature_in_a_hand_built_meta_is_clamped(device):
-    """A temperature of infinity would turn a masked logit into NaN, so it is clamped."""
-    n = 64
-    meta = SamplingMetadata(
-        temperatures=torch.full((n,), math.inf, dtype=torch.float32, device=device),
-        top_k=torch.full((n,), -1, dtype=torch.int64, device=device),
-        top_p=torch.ones(n, dtype=torch.float32, device=device),
-        is_greedy=torch.zeros(n, dtype=torch.bool, device=device),
-    )
-    logits = rows_of([0.5, -math.inf, 1.5, 0.0], n, device)
-    tokens = sample(logits, meta, [generator(47, device)] * n)
-    assert 1 not in tokens.tolist()
 
 
 def test_huge_temperature_is_uniform_not_nan(device):
@@ -457,6 +452,33 @@ def test_some_negative_infinity_with_a_finite_maximum_is_accepted(device):
     out = sample(logits.to(device), meta, [generator(89, device), None])
     assert out[0].item() in (1, 3)
     assert out[1].item() == 0
+
+
+@pytest.mark.parametrize("field", ["temperatures", "top_p"])
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize("greedy_bad", [True, False], ids=["greedy-row", "stochastic-row"])
+def test_non_finite_temperature_or_top_p_raises_without_consuming_generators(
+    device, field, value, greedy_bad
+):
+    """A hand-built metadata can hold NaN or infinity; ``sample`` rejects it before any draw.
+
+    Only NaN and infinity are rejected: a greedy row's temperature of 0.0 and a stochastic
+    row's clamped float32 temperature are accepted (see the tests for those). An infinite
+    temperature in a stochastic row used to be clamped to the float32 maximum; it is now an
+    error, because it can only come from a hand-built metadata.
+    """
+    params = [stochastic(), SamplingParams(temperature=0.0) if greedy_bad else stochastic()]
+    base = build_sampling_metadata(params + [stochastic()], device)
+    column = getattr(base, field).clone()
+    column[1] = value
+    meta = dataclasses.replace(base, **{field: column})
+    logits = rows_of([0.2, 1.1, 0.4, 0.9], 3, device)
+    g, other = generator(101, device), generator(103, device)
+    before = state(g), state(other)
+    with pytest.raises(ValueError, match="row 1"):
+        sample(logits, meta, [g, None if greedy_bad else g, other])
+    assert torch.equal(state(g), before[0])
+    assert torch.equal(state(other), before[1])
 
 
 def bad_cases(device):
