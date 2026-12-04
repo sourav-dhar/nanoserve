@@ -2,8 +2,10 @@
 physical tensor pool that PagedAttention reads block by block."""
 
 from nanoserve.kv.block_allocator import BlockAllocator, OutOfBlocksError
+from nanoserve.kv.block_table import BlockTable
 
 __all__ = [
     "BlockAllocator",
+    "BlockTable",
     "OutOfBlocksError",
 ]
