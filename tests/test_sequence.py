@@ -168,58 +168,58 @@ def test_check_stop_reasons():
     # None yet.
     seq = make_seq(max_tokens=4)
     seq.append_output_token(30)
-    assert not seq.check_stop(eos_token_id=99)
+    assert not seq.check_stop(99)
     assert seq.status is SequenceStatus.WAITING
     assert seq.finish_reason is None
 
     # A stop token id.
     seq = make_seq(max_tokens=4, stop_token_ids=[31])
     seq.append_output_token(31)
-    assert seq.check_stop(eos_token_id=99)
+    assert seq.check_stop(99)
     assert seq.status is SequenceStatus.FINISHED_STOPPED
     assert seq.finish_reason == "stop"
 
     # EOS.
     seq = make_seq(max_tokens=4)
     seq.append_output_token(99)
-    assert seq.check_stop(eos_token_id=99)
+    assert seq.check_stop(99)
     assert seq.status is SequenceStatus.FINISHED_STOPPED
     assert seq.finish_reason == "stop"
 
     # No EOS id known: the token is just a token.
     seq = make_seq(max_tokens=4)
     seq.append_output_token(99)
-    assert not seq.check_stop(eos_token_id=None)
+    assert not seq.check_stop(None)
 
     # ignore_eos ignores EOS, but not stop_token_ids.
     seq = make_seq(max_tokens=4, ignore_eos=True)
     seq.append_output_token(99)
-    assert not seq.check_stop(eos_token_id=99)
+    assert not seq.check_stop(99)
     seq = make_seq(max_tokens=4, ignore_eos=True, stop_token_ids=[99])
     seq.append_output_token(99)
-    assert seq.check_stop(eos_token_id=99)
+    assert seq.check_stop(99)
     assert seq.finish_reason == "stop"
 
     # max_tokens.
     seq = make_seq(max_tokens=3)
     for token in (30, 31):
         seq.append_output_token(token)
-        assert not seq.check_stop(eos_token_id=99)
+        assert not seq.check_stop(99)
     seq.append_output_token(32)
-    assert seq.check_stop(eos_token_id=99)
+    assert seq.check_stop(99)
     assert seq.status is SequenceStatus.FINISHED_LENGTH
     assert seq.finish_reason == "length"
 
     # A stop token on the last allowed token reports "stop", not "length".
     seq = make_seq(max_tokens=1, stop_token_ids=[31])
     seq.append_output_token(31)
-    assert seq.check_stop(eos_token_id=99)
+    assert seq.check_stop(99)
     assert seq.finish_reason == "stop"
 
     # EOS on the last allowed token reports "stop" too, not "length".
     seq = make_seq(max_tokens=1)
     seq.append_output_token(99)
-    assert seq.check_stop(eos_token_id=99)
+    assert seq.check_stop(99)
     assert seq.status is SequenceStatus.FINISHED_STOPPED
     assert seq.finish_reason == "stop"
 
@@ -230,7 +230,7 @@ def test_check_stop_does_not_overwrite_a_finished_sequence():
     seq.status = SequenceStatus.FINISHED_ABORTED
     seq.finish_reason = "abort"
     seq.append_output_token(30)  # max_tokens is now reached
-    assert not seq.check_stop(eos_token_id=99)
+    assert not seq.check_stop(99)
     assert seq.status is SequenceStatus.FINISHED_ABORTED
     assert seq.finish_reason == "abort"
 
@@ -271,3 +271,99 @@ def test_reset_for_recompute_without_a_table():
     seq.reset_for_recompute()
     assert seq.status is SequenceStatus.PREEMPTED
     assert seq.block_table is None
+
+
+def _with_output(*tokens, **params):
+    seq = make_seq(**params)
+    for token in tokens:
+        seq.append_output_token(token)
+    return seq
+
+
+@pytest.mark.parametrize("eos", [[11, 13], (11, 13), {11, 13}, frozenset({11, 13})])
+def test_check_stop_any_id_in_list(eos):
+    seq = _with_output(30, 13, max_tokens=9)
+    assert seq.check_stop(eos)
+    assert seq.status is SequenceStatus.FINISHED_STOPPED
+    assert seq.finish_reason == "stop"
+
+    seq = _with_output(30, 11, max_tokens=9)
+    assert seq.check_stop(eos)
+    assert seq.finish_reason == "stop"
+
+    seq = _with_output(30, 12, max_tokens=9)
+    assert not seq.check_stop(eos)
+    assert seq.status is SequenceStatus.WAITING
+    assert seq.finish_reason is None
+
+
+def test_check_stop_int_and_none_still_work():
+    seq = _with_output(99, max_tokens=9)
+    assert seq.check_stop(99)
+    assert seq.finish_reason == "stop"
+
+    seq = _with_output(98, max_tokens=9)
+    assert not seq.check_stop(99)
+
+    seq = _with_output(99, max_tokens=9)
+    assert not seq.check_stop(None)
+    assert not seq.check_stop([])
+    assert not seq.check_stop(())
+    assert not seq.check_stop(set())
+
+
+def test_check_stop_ignore_eos_covers_the_whole_list():
+    for token in (11, 13):
+        seq = _with_output(token, max_tokens=9, ignore_eos=True)
+        assert not seq.check_stop([11, 13])
+        assert seq.status is SequenceStatus.WAITING
+
+
+def test_stop_token_ids_apply_even_with_ignore_eos():
+    seq = _with_output(13, max_tokens=9, ignore_eos=True, stop_token_ids=[13])
+    assert seq.check_stop([11, 13])
+    assert seq.status is SequenceStatus.FINISHED_STOPPED
+    assert seq.finish_reason == "stop"
+
+    seq = _with_output(11, max_tokens=9, ignore_eos=True, stop_token_ids=[13])
+    assert not seq.check_stop([11, 13])
+    assert seq.status is SequenceStatus.WAITING
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["13", [True], [1.5], b"x", bytearray(b"x"), True, 1.5, [13, "x"], [[13]], {"a": 1}, object()],
+    ids=repr,
+)
+def test_check_stop_rejects_bad_eos_arg(bad):
+    # max_tokens=1 so that a check that did run would change the state.
+    seq = _with_output(13, max_tokens=1)
+    with pytest.raises(ValueError, match="eos_token_ids"):
+        seq.check_stop(bad)
+    assert seq.status is SequenceStatus.WAITING
+    assert seq.finish_reason is None
+    assert seq.output_token_ids == [13]
+
+
+def test_mark_stop_string_beats_length():
+    seq = _with_output(30, 31, max_tokens=2)
+    assert seq.check_stop(99)
+    assert seq.status is SequenceStatus.FINISHED_LENGTH
+    seq.mark_stop_string()
+    assert seq.status is SequenceStatus.FINISHED_STOPPED
+    assert seq.finish_reason == "stop"
+
+    # A running sequence that no check_stop has finished yet.
+    seq = _with_output(30, max_tokens=9)
+    seq.mark_stop_string()
+    assert seq.status is SequenceStatus.FINISHED_STOPPED
+    assert seq.finish_reason == "stop"
+
+
+def test_mark_stop_string_never_overwrites_abort():
+    seq = _with_output(30, max_tokens=9)
+    seq.status = SequenceStatus.FINISHED_ABORTED
+    seq.finish_reason = "abort"
+    seq.mark_stop_string()
+    assert seq.status is SequenceStatus.FINISHED_ABORTED
+    assert seq.finish_reason == "abort"
