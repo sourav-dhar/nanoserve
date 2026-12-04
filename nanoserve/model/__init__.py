@@ -12,7 +12,8 @@ from __future__ import annotations
 import torch
 
 from nanoserve.config import _ALLOWED_DTYPES, default_dtype, resolve_device
-from nanoserve.model.base import _check_attention_backend
+from nanoserve.model.base import PagedCausalLM, _check_attention_backend
+from nanoserve.model.gemma3 import Gemma3ForCausalLM
 from nanoserve.model.loader import (
     ModelConfig,
     hf_token_from_env,
@@ -22,7 +23,10 @@ from nanoserve.model.loader import (
 )
 from nanoserve.model.qwen3 import Qwen3ForCausalLM
 
-_REGISTRY = {"qwen3": Qwen3ForCausalLM}
+_REGISTRY: dict[str, type[PagedCausalLM]] = {
+    "qwen3": Qwen3ForCausalLM,
+    "gemma3_text": Gemma3ForCausalLM,
+}
 
 
 def build_model(
@@ -31,7 +35,7 @@ def build_model(
     device: str | None = None,
     dtype: torch.dtype | None = None,
     attention_backend: str = "reference",
-) -> tuple[Qwen3ForCausalLM, ModelConfig, str]:
+) -> tuple[PagedCausalLM, ModelConfig, str]:
     """Load ``model`` and return ``(forward object, its config, the local checkpoint path)``.
 
     ``model`` is a local checkpoint directory or a Hub id (cached under ``model_dir``).
@@ -69,4 +73,4 @@ def build_model(
     return cls(weights, config, device, dtype, attention_backend), config, path
 
 
-__all__ = ["ModelConfig", "Qwen3ForCausalLM", "build_model"]
+__all__ = ["Gemma3ForCausalLM", "ModelConfig", "Qwen3ForCausalLM", "build_model"]
