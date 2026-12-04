@@ -1,21 +1,24 @@
 # Handoff
 
-State as of 2026-12-04, S01 in progress on branch `ci/1-bootstrap`.
+State as of 2026-12-04: S01 is done and merged. Next is S02.
 
 ## State
 
-- S01 Tasks 1 to 5 are done. PR #34 is open; CI is green; it awaits review and merge. Branch
-  protection and close-out are pending.
-- The repo is public: https://github.com/sourav-dhar/nanoserve. Only `main` (LICENSE and README)
-  is pushed so far; the bootstrap work lives on `ci/1-bootstrap`.
-- Task 5 created 33 issues (#1 to #33) in four milestones: v0.1-baseline 18, v0.2-fast 8,
-  v0.3-production 1, v1.0-companion 6. Labels, squash-only merge settings, and topics are set.
-  Branch protection is not on yet; it is applied after the first green CI so that the check names
-  `lint`, `test`, `readme`, and `gitleaks` exist.
-- Code and docs on the branch: toolchain (`pyproject.toml`, `uv.lock`, `Makefile`), CI and
-  gitleaks workflows, issue and PR templates, `LICENSE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the
-  design and plans under `docs/superpowers/`, and the README framework (`scripts/readme_sync.py`,
-  `docs/progress.yml`, `docs/assets/hero-{dark,light}.svg`).
+- S01 merged as PR #34 (squash commit `1f1541c` on `main`). Issue #1 was closed by it. This
+  close-out PR (`Refs #1`) sets S01 to done in `docs/progress.yml` and carries the review
+  follow-ups.
+- The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
+  (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
+  `LICENSE`, `NOTICE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the design and plans under
+  `docs/superpowers/`, and the README framework (`scripts/readme_sync.py`, `docs/progress.yml`,
+  `docs/assets/hero-{dark,light}.svg`).
+- Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
+  request is required; linear history; 0 required approvals. Squash-only merges and delete-on-merge
+  are on. The remote branch `ci/1-bootstrap` is deleted.
+- The repo description (changed by the owner): "A PyTorch LLM serving engine: paged KV cache,
+  continuous batching, streaming. Benchmarks against vLLM are planned."
+- 33 issues (#1 to #33) exist in four milestones: v0.1-baseline 18, v0.2-fast 8, v0.3-production 1,
+  v1.0-companion 6.
 
 ## Design row to GitHub issue
 
@@ -36,30 +39,28 @@ Later milestones have no design row number:
 
 ## Decisions
 
-- The commit trailer is `Co-Authored-By: Claude <noreply@anthropic.com>`. Sourav chose the generic
-  trailer, and local history was rewritten once (message only) before the first push. The roadmap
-  text that says `Claude Opus 5.5` is superseded.
-- Sourav confirmed design section 13 (v1.0-companion) after the S01 plan was written, so there are
-  four milestones.
-- Branch protection is applied after the first green CI (see State).
+- The commit trailer is `Co-Authored-By: Claude <noreply@anthropic.com>`.
+- Four milestones (design section 13 confirmed v1.0-companion).
 - gitleaks runs as a pinned CLI over the full history with `.gitleaks.toml` (default rules plus
   Kaggle and Modal tokens); `GITLEAKS_VERSION` and `GITLEAKS_SHA256` are bumped together by hand.
-  `make secrets` runs the same scan locally.
+  `make secrets` runs the same scan locally. `make check` is the local gate (lint, test, README
+  check).
 - `requirements.txt` (listed in design section 7 #0 and SPEC Part A) is replaced by
   `pyproject.toml` plus `uv.lock`.
-- Hero files are `hero-dark.svg` and `hero-light.svg` (the roadmap's single `hero.svg` is
-  superseded). Triton and vLLM badges carry no logo because simple-icons has no slug for them.
+- The package version lives only in `nanoserve/__init__.py` (hatch dynamic version);
+  `[tool.uv] cache-keys` makes `uv sync` rebuild the editable install when it changes.
+- Hero files are `hero-dark.svg` and `hero-light.svg`. Triton and vLLM badges carry no logo because
+  simple-icons has no slug for them.
 - The README results section shows only "measure with the harness" rows until S09 extends
-  `render_results` in `scripts/readme_sync.py`.
+  `render_results` in `scripts/readme_sync.py`. `bench/results/*.json` is committed (not ignored).
 
-## Known risks
+## Known risks and to-dos
 
 1. Linux CI installs CPU torch (`uv.lock` resolves `+cpu` there). GPU hosts (Kaggle T4, Modal)
    would also receive CPU-only torch from the lock, and tests marked `cuda` would skip silently.
    S10 and S11 must add a GPU extra or conflicts group, or install the host's CUDA torch, and
    should consider an environment flag that turns a cuda skip into a failure.
-2. `vllm` is no longer in the lock (it had pinned torch 2.14 and numpy 2.3 on Linux while macOS
-   resolved newer ones). Linux and macOS now resolve the same torch (2.15.0, `+cpu` on Linux),
+2. `vllm` is not in the lock. Linux and macOS resolve the same torch (2.15.0, `+cpu` on Linux),
    numpy, transformers, and fastapi. S11 must install the pinned vLLM inside its own Modal image,
    or as an extra behind `[tool.uv] conflicts` with its own CUDA torch index.
 3. A command-line `-m` replaces the `-m 'not parity'` in pytest `addopts`, so every command must
@@ -68,22 +69,20 @@ Later milestones have no design row number:
    #25 lacks "golden ids unchanged"; the S10 `scripts/kaggle_run.py` has no issue line; #6 should
    mention `ModelConfig.eos_token_ids`; #17 and #18 both mention the v0.1.0 tag; #26 should cite
    design section 12 (not section 3) for the compute policy.
-5. Every commit on the PR branch (not only `f89be9b`) carries the same non-noreply author
-   identity. Commits already pushed stay reachable after a squash merge and branch deletion, so
-   they cannot be fully scrubbed. If this is to change, change the local git author email before
-   any further push. Pending Sourav's decision.
-6. `scripts/readme_sync.py` now validates its inputs (exit 2 with a one-line message; exit 1 means
-   only a stale README), escapes pipes, rejects `<!--` in source values, and reads and writes
-   utf-8. Badge colors must be quoted six-hex strings; an unquoted number is rejected.
-
-## Close-out order (in the closing PR)
-
-1. Set S01 to `status: done` (with `prs: [34]`) in `docs/progress.yml`.
-2. THEN run `uv run python scripts/readme_sync.py`.
-3. THEN commit. Running the sync before the status edit leaves the README stale and CI red.
+5. Author identity: every commit carries the owner's personal (non-noreply) git email, and
+   already-pushed commits stay reachable. The owner chose to leave it as is, and the local git
+   author identity stays the same.
+6. A PR's own `.gitleaks.toml` is used to scan that PR, so a PR could weaken its own scan. Review
+   any `.gitleaks.toml` change by eye.
+7. The four gitleaks rule tests are skipped in CI (the `test` job has no gitleaks binary). They run
+   locally through `make test` and `make check` when gitleaks is installed.
+8. S11 to-do: once measured A100 results exist, update the repo description from "Benchmarks
+   against vLLM are planned" to wording that states the measured result.
 
 ## Next session
 
 S02: config, utils, env report, tokenizer, streaming (design section 7 #1 and #2 = issues #2 and
 #3). Read this file, the S02 row of the roadmap, and the design sections it cites; write the S02
-plan first; cut branches from `main` once the S01 PR has merged.
+plan first; branch from `main` as `feat/2-<slug>`. Each PR updates `docs/progress.yml` first, then
+runs `uv run python scripts/readme_sync.py`, then commits (a stale README fails the `readme`
+check).

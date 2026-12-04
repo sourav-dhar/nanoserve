@@ -78,7 +78,7 @@ flowchart LR
 
 | Session | Goal | Status | PRs |
 |---|---|---|---|
-| S01 | Bootstrap repo, CI, SDLC, README framework | 🚧 in progress | [#34](https://github.com/sourav-dhar/nanoserve/pull/34) |
+| S01 | Bootstrap repo, CI, SDLC, README framework | ✅ done | [#34](https://github.com/sourav-dhar/nanoserve/pull/34) |
 | S02 | Config, utils, env report, tokenizer, streaming | ⏳ todo | — |
 | S03 | Paged KV cache and reference attention | ⏳ todo | — |
 | S04 | Loader, layers, Qwen3 forward, HF parity | ⏳ todo | — |
