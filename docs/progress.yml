@@ -13,7 +13,7 @@ milestones:
       - id: S02
         title: Config, utils, env report, tokenizer, streaming
         status: in_progress
-        prs: [36]
+        prs: [36, 37]
       - id: S03
         title: Paged KV cache and reference attention
         status: todo
