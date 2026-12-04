@@ -19,13 +19,19 @@ so a bad value fails at construction and names the field. ``EngineConfig.from_en
 the engine settings listed in ``.env.example``; nothing in this module stores a secret.
 
 Importing this module touches no accelerator. Availability checks and the BF16 probe run
-only when the functions are called.
+only when the functions are called. Building an ``EngineConfig`` calls them in the calling
+process: with a CUDA device and no explicit dtype, ``torch.cuda.is_bf16_supported`` calls
+``torch.cuda.current_device()``, which initializes CUDA, and on MPS the BF16 probe runs a
+small matmul. A CUDA context does not survive a fork, so build the config in the process
+that will own the device, or pass ``dtype`` explicitly to skip the CUDA dtype check.
 """
 
 from __future__ import annotations
 
 import functools
 import math
+import numbers
+import operator
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -91,15 +97,48 @@ _ALLOWED_DTYPES: tuple[torch.dtype, ...] = (torch.float32, torch.float16, torch.
 _ATTENTION_BACKENDS: tuple[str, ...] = ("reference", "triton")
 
 
+_INT64_MAX = 2**63 - 1
+# torch.Generator.manual_seed accepts exactly this range (checked against torch 2.15).
+_SEED_MIN, _SEED_MAX = -(2**63), 2**64 - 1
+
+
 def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+    """True for ``int`` and for integer-like values such as numpy integers, never for bool."""
+    if isinstance(value, bool):
+        return False
+    try:
+        operator.index(value)
+    except TypeError:
+        return False
+    return True
 
 
-def _require_int(name: str, value: object, *, optional: bool = False) -> None:
+def _require_int(name: str, value: object, *, optional: bool = False) -> int | None:
+    """Return ``value`` as a plain ``int`` (or None when optional), else raise ``ValueError``."""
     if optional and value is None:
-        return
+        return None
     if not _is_int(value):
         raise ValueError(f"{name} must be an integer, got {value!r}")
+    return operator.index(value)
+
+
+def _require_seed(name: str, value: object, *, optional: bool = False) -> int | None:
+    """Like ``_require_int``, and the value must fit ``torch.Generator.manual_seed``."""
+    seed = _require_int(name, value, optional=optional)
+    if seed is not None and not _SEED_MIN <= seed <= _SEED_MAX:
+        raise ValueError(f"{name} must be between {_SEED_MIN} and {_SEED_MAX}, got {seed}")
+    return seed
+
+
+def _require_number(name: str, value: object) -> None:
+    # ValueError on purpose: every bad config value fails the same way, and names the field.
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{name} must be a number, got {value!r}")  # noqa: TRY004
+
+
+def _require_bool(name: str, value: object) -> None:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a bool, got {value!r}")  # noqa: TRY004
 
 
 def _env_text(name: str) -> str | None:
@@ -143,8 +182,17 @@ class EngineConfig:
     of ``float32``, ``float16``, ``bfloat16``.
 
     The integer fields (``seed``, ``block_size``, ``max_num_seqs``, ``max_num_batched_tokens``,
-    ``max_model_len``, ``num_kv_blocks``) must be ``int``; a ``bool``, a float, or a string
-    raises ``ValueError``.
+    ``max_model_len``, ``num_kv_blocks``) must be integers, and any integer type such as a
+    numpy integer is stored as a plain ``int``; a ``bool``, a float, or a string raises
+    ``ValueError``. ``seed`` must also fit ``torch.Generator.manual_seed`` (``-2**63`` to
+    ``2**64 - 1``). ``gpu_memory_utilization`` must be a number and ``enable_preemption`` a
+    ``bool``.
+
+    The class is mutable on purpose, because later stages fill ``num_kv_blocks`` and
+    ``max_model_len`` at load time. Validation runs only at construction, so treat every
+    other field as read-only by convention: assigning to it afterwards skips the checks.
+    ``dtype`` is annotated ``torch.dtype | None`` because ``None`` is the "choose for me"
+    default; once construction finishes it is never ``None``.
 
     Only ``preemption_mode="recompute"`` exists; ``"swap"`` raises ``ValueError``. The
     ``"triton"`` attention backend needs the resolved device to be ``"cuda"``; the check
@@ -178,17 +226,13 @@ class EngineConfig:
             self.dtype = default_dtype(self.device)
         if self.dtype not in _ALLOWED_DTYPES:
             raise ValueError(f"dtype must be one of float32, float16, bfloat16, got {self.dtype!r}")
-        for name in ("seed", "block_size", "max_num_seqs", "max_num_batched_tokens"):
-            _require_int(name, getattr(self, name))
+        self.seed = _require_seed("seed", self.seed)
+        for name in ("block_size", "max_num_seqs", "max_num_batched_tokens"):
+            setattr(self, name, _require_int(name, getattr(self, name)))
         for name in ("max_model_len", "num_kv_blocks"):
-            _require_int(name, getattr(self, name), optional=True)
-        if isinstance(self.gpu_memory_utilization, bool) or not isinstance(
-            self.gpu_memory_utilization, int | float
-        ):
-            # ValueError on purpose: every bad config value fails the same way.
-            raise ValueError(  # noqa: TRY004
-                f"gpu_memory_utilization must be a number, got {self.gpu_memory_utilization!r}"
-            )
+            setattr(self, name, _require_int(name, getattr(self, name), optional=True))
+        _require_number("gpu_memory_utilization", self.gpu_memory_utilization)
+        _require_bool("enable_preemption", self.enable_preemption)
         if self.block_size < 1:
             raise ValueError(f"block_size must be at least 1, got {self.block_size}")
         if self.max_num_seqs < 1:
@@ -271,14 +315,21 @@ class SamplingParams:
         return self.temperature == 0.0
 
     def __post_init__(self) -> None:
-        _require_int("max_tokens", self.max_tokens)
-        _require_int("top_k", self.top_k)
+        self.max_tokens = _require_int("max_tokens", self.max_tokens)
+        self.top_k = _require_int("top_k", self.top_k)
+        self.seed = _require_seed("seed", self.seed, optional=True)
+        _require_number("temperature", self.temperature)
+        _require_number("top_p", self.top_p)
+        _require_bool("ignore_eos", self.ignore_eos)
         if self.max_tokens < 1:
             raise ValueError(f"max_tokens must be at least 1, got {self.max_tokens}")
         if not (math.isfinite(self.temperature) and self.temperature >= 0.0):
             raise ValueError(f"temperature must be finite and non-negative, got {self.temperature}")
         if self.top_k != -1 and self.top_k < 1:
             raise ValueError(f"top_k must be -1 or at least 1, got {self.top_k}")
+        if self.top_k > _INT64_MAX:
+            # The sampler packs top_k into an int64 tensor, which a larger value overflows.
+            raise ValueError(f"top_k must be at most {_INT64_MAX}, got {self.top_k}")
         if not 0.0 < self.top_p <= 1.0:
             raise ValueError(f"top_p must be in (0, 1], got {self.top_p}")
         if not isinstance(self.stop, list) or not all(

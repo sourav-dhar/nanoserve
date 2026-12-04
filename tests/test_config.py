@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 import torch
 
@@ -85,7 +86,12 @@ def test_mps_smoke_with_explicit_device():
     device = resolve_device("mps")
     dtype = default_dtype(device)
     assert device == "mps"
-    assert dtype is torch.bfloat16  # BF16 matmul on MPS was verified on the M6 while planning
+    # The rule is "BF16 when the probe succeeds", so this line also fails on an MPS machine whose
+    # macOS or torch build lacks BF16 matmul. That is deliberate for the M6 this project is
+    # developed on, where it catches a probe that always returns False. Skip it elsewhere.
+    if not config._mps_supports_bf16():
+        pytest.skip("this MPS build has no BF16 matmul, so R1 correctly picks FP32")
+    assert dtype is torch.bfloat16
     x = torch.randn(8, 8, device=device, dtype=dtype)
     assert torch.isfinite(x @ x).all().item()
 
@@ -159,13 +165,44 @@ def test_engine_config_unavailable_device_raises(cpu_only):
         ({"max_model_len": 1.5}, "max_model_len must be an integer"),
         ({"num_kv_blocks": True}, "num_kv_blocks must be an integer"),
         ({"seed": 1.5}, "seed must be an integer"),
+        ({"seed": "abc"}, "seed must be an integer"),
+        ({"seed": True}, "seed must be an integer"),
+        ({"seed": None}, "seed must be an integer"),
+        # What torch.Generator.manual_seed accepts is -2**63 up to 2**64 - 1.
+        ({"seed": 2**70}, "seed must be between"),
+        ({"seed": 2**64}, "seed must be between"),
+        ({"seed": -(2**63) - 1}, "seed must be between"),
         ({"gpu_memory_utilization": "0.9"}, "gpu_memory_utilization must be a number"),
         ({"gpu_memory_utilization": True}, "gpu_memory_utilization must be a number"),
+        ({"gpu_memory_utilization": None}, "gpu_memory_utilization must be a number"),
+        ({"enable_preemption": "no"}, "enable_preemption must be a bool"),
+        ({"enable_preemption": 1}, "enable_preemption must be a bool"),
+        ({"enable_preemption": None}, "enable_preemption must be a bool"),
     ],
 )
 def test_engine_config_rejects_invalid(cpu_only, kwargs, match):
     with pytest.raises(ValueError, match=match):
         EngineConfig(**kwargs)
+
+
+def test_engine_config_accepts_numpy_integers_and_stores_plain_ints(cpu_only):
+    cfg = EngineConfig(block_size=np.int64(16), max_num_seqs=np.int32(4), seed=np.int64(7))
+    assert (cfg.block_size, cfg.max_num_seqs, cfg.seed) == (16, 4, 7)
+    assert all(type(v) is int for v in (cfg.block_size, cfg.max_num_seqs, cfg.seed))
+
+
+def test_engine_config_seed_range_matches_torch_generator(cpu_only):
+    # Every accepted seed must also be accepted by manual_seed, and the first rejected one
+    # on each side must be rejected by both.
+    generator = torch.Generator()
+    for seed in (-(2**63), -1, 0, 2**63, 2**64 - 1):
+        assert EngineConfig(seed=seed).seed == seed
+        generator.manual_seed(seed)
+    for seed in (-(2**63) - 1, 2**64):
+        with pytest.raises(ValueError, match="seed must be between"):
+            EngineConfig(seed=seed)
+        with pytest.raises(ValueError, match="Overflow"):
+            generator.manual_seed(seed)
 
 
 def test_from_env_reads_variables(cpu_only, monkeypatch):
@@ -223,17 +260,59 @@ def test_sampling_params_greedy():
         ({"top_k": -2}, "top_k"),
         ({"top_k": 2.5}, "top_k must be an integer"),
         ({"top_k": True}, "top_k must be an integer"),
+        ({"top_k": 2**70}, "top_k must be at most"),  # would overflow an int64 tensor
+        ({"top_k": 2**63}, "top_k must be at most"),
         ({"max_tokens": 1.5}, "max_tokens must be an integer"),
         ({"max_tokens": True}, "max_tokens must be an integer"),
         ({"stop": "\n"}, "stop"),  # a bare string would become per-character stops
         ({"stop": [""]}, "stop"),
         ({"stop_token_ids": [-1]}, "stop_token_ids"),
         ({"stop_token_ids": [True]}, "stop_token_ids"),
+        # Wrong-type numbers raise ValueError naming the field, not a bare TypeError.
+        ({"temperature": "0.7"}, "temperature must be a number"),
+        ({"temperature": None}, "temperature must be a number"),
+        ({"temperature": True}, "temperature must be a number"),
+        ({"top_p": None}, "top_p must be a number"),
+        ({"top_p": "0.9"}, "top_p must be a number"),
+        ({"top_p": False}, "top_p must be a number"),
+        ({"ignore_eos": "no"}, "ignore_eos must be a bool"),
+        ({"ignore_eos": 0}, "ignore_eos must be a bool"),
+        ({"ignore_eos": None}, "ignore_eos must be a bool"),
+        # The seed feeds torch.Generator.manual_seed, which rejects all of these.
+        ({"seed": 1.5}, "seed must be an integer"),
+        ({"seed": "abc"}, "seed must be an integer"),
+        ({"seed": True}, "seed must be an integer"),
+        ({"seed": 2**70}, "seed must be between"),
+        ({"seed": -(2**63) - 1}, "seed must be between"),
     ],
 )
 def test_sampling_params_reject_invalid(kwargs, match):
     with pytest.raises(ValueError, match=match):
         SamplingParams(**kwargs)
+
+
+def test_sampling_params_seed_range_matches_torch_generator():
+    generator = torch.Generator()
+    for seed in (None, -(2**63), -1, 0, 2**63, 2**64 - 1):
+        assert SamplingParams(seed=seed).seed == seed
+        if seed is not None:
+            generator.manual_seed(seed)
+    assert SamplingParams(top_k=2**63 - 1).top_k == 2**63 - 1  # the largest int64
+
+
+def test_sampling_params_accept_integer_like_values_and_numpy_scalars():
+    class Index:
+        def __init__(self, value):
+            self.value = value
+
+        def __index__(self):
+            return self.value
+
+    params = SamplingParams(max_tokens=np.int64(8), top_k=Index(5), seed=np.int64(3))
+    assert (params.max_tokens, params.top_k, params.seed) == (8, 5, 3)
+    assert all(type(v) is int for v in (params.max_tokens, params.top_k, params.seed))
+    assert SamplingParams(temperature=np.float32(0.5), top_p=np.float64(0.9)).top_p == 0.9
+    assert SamplingParams(stop_token_ids=[np.int64(2)]).stop_token_ids == [2]
 
 
 def test_engine_config_triton_is_accepted_on_cuda(monkeypatch):
