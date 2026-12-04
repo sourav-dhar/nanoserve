@@ -2,8 +2,9 @@
 
 Streaming decodes token by token; the concatenation of those deltas must be byte-for-byte
 the same string a single decode of all the tokens would produce, even when a multi-byte
-glyph spans several tokens. We use a fake byte-level tokenizer so the test needs no model
-download and the expected answer is unambiguous. The review-focus tests check that a stream
+glyph spans several tokens. We use a fake byte-level tokenizer, plus the tiny HF byte-level
+and Metaspace tokenizers built offline in tests/tiny_tokenizer.py (no download), so the
+expected answer is unambiguous. The review-focus tests check that a stream
 which finishes while text is held back still delivers that text.
 """
 

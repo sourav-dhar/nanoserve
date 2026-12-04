@@ -21,8 +21,8 @@ class Tokenizer:
     """A thin wrapper over a Hugging Face fast tokenizer.
 
     ``encode`` and ``apply_chat_template`` cover input and ``decode`` covers output. The chat
-    template is the model's own (Qwen3 and Gemma 3 ship different ones), read from its
-    tokenizer config.
+    template is the model's own (Qwen3 and Gemma 3 ship different ones), read from the
+    model's tokenizer files.
 
     Attributes:
         hf: The underlying Hugging Face tokenizer.
@@ -88,12 +88,16 @@ class IncrementalDetokenizer:
     without the prompt tail the first output word would lose its space. With the tail in the
     window, the space is part of the prefix and the delta keeps it.
 
-    Held-back text reaches the client only through the finishing call: ``add_token`` with
-    ``finished=True``, or ``flush``. A sequence that ends by EOS, a stop token id, or
-    ``max_tokens`` may end with text held back, for example after the first byte of a
-    multi-byte glyph. Without the flush, that text would be lost. Every decode passes
-    ``clean_up_tokenization_spaces=False``, so the concatenated deltas equal a one-shot decode
-    of the same ids.
+    Text held back mid-stream is released by the next ``add_token`` that completes the glyph.
+    Text still held back when the sequence ends reaches the client through the finishing call:
+    ``add_token`` with ``finished=True``, or ``flush``. A sequence that ends by EOS, a stop
+    token id, or ``max_tokens`` may end with text held back, for example after the first byte
+    of a multi-byte glyph. Without the flush, that text would be lost. Every decode passes
+    ``clean_up_tokenization_spaces=False``. The concatenated deltas equal ``decode(prompt_tail
+    + out)`` minus ``decode(prompt_tail)``, where ``prompt_tail`` is the seeded prompt ids and
+    ``out`` is the generated ids. That equals ``decode(out)`` only for decoders that keep a
+    leading space, such as a byte-level BPE decoder; a Metaspace-style decoder drops it from
+    ``decode(out)``.
 
     Attributes:
         finished: Whether the stream has been flushed. Adding a token afterwards is an error.
