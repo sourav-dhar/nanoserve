@@ -74,10 +74,6 @@ THIRDS_ROW = [0.5, 2.0, -1.0, 1.2]
 THIRDS_SEED = 5501
 
 
-def generator(seed, device):
-    return torch.Generator(device).manual_seed(seed)
-
-
 def rows_of(row, n, device, dtype=torch.float32):
     return torch.tensor(row, dtype=dtype).repeat(n, 1).to(device)
 
@@ -85,7 +81,7 @@ def rows_of(row, n, device, dtype=torch.float32):
 def draw_many(row, params, device, seed, n=N_ROWS):
     """Draw ``n`` tokens from one logit vector, as one batch from one seeded generator."""
     meta = build_sampling_metadata([params] * n, device)
-    return sample(rows_of(row, n, device), meta, [generator(seed, device)] * n)
+    return sample(rows_of(row, n, device), meta, [make_generator(seed, device)] * n)
 
 
 def frequencies(tokens, vocab):
@@ -103,14 +99,6 @@ def exact_probs(row, temperature=1.0, keep=None):
 
 def deviation(freq, expected):
     return (freq - expected).abs().max().item()
-
-
-def stochastic(**kwargs):
-    return SamplingParams(temperature=kwargs.pop("temperature", 1.0), **kwargs)
-
-
-def greedy_meta(n, device, **kwargs):
-    return build_sampling_metadata([SamplingParams(temperature=0.0, **kwargs)] * n, device)
 
 
 def state(generator_):
@@ -138,7 +126,7 @@ def test_greedy_is_argmax_and_ignores_top_k_top_p_and_generator(device):
     expected = [1, 0, 2]
     assert sample(logits, meta, [None, None, None]).tolist() == expected
     # A greedy row's generator is ignored, and it is not advanced either.
-    g = generator(11, device)
+    g = make_generator(11, device)
     before = state(g)
     assert sample(logits, meta, [g, None, g]).tolist() == expected
     assert torch.equal(state(g), before)
@@ -166,7 +154,7 @@ def test_greedy_is_decided_by_is_greedy_alone(device):
 
 def test_temperature_scales_the_distribution(device):
     freq = frequencies(
-        draw_many(TEMP_ROW, stochastic(temperature=2.0), device, TEMP_SEED), len(TEMP_ROW)
+        draw_many(TEMP_ROW, SamplingParams(temperature=2.0), device, TEMP_SEED), len(TEMP_ROW)
     )
     expected = exact_probs(TEMP_ROW, temperature=2.0)
     assert deviation(freq, expected) <= TEMP_TOL[device]
@@ -181,7 +169,7 @@ def test_temperature_scales_the_distribution(device):
 
 def test_top_k_keeps_exactly_k_and_renormalizes(device):
     vocab = len(TOPK_ROW)
-    freq = frequencies(draw_many(TOPK_ROW, stochastic(top_k=2), device, TOPK_SEED), vocab)
+    freq = frequencies(draw_many(TOPK_ROW, SamplingParams(top_k=2), device, TOPK_SEED), vocab)
     expected = exact_probs(TOPK_ROW, keep=[2, 0])
     assert (freq[[1, 3, 4, 5, 6]] == 0).all()
     assert deviation(freq, expected) <= TOPK_TOL[device]
@@ -190,7 +178,7 @@ def test_top_k_keeps_exactly_k_and_renormalizes(device):
 
     everything = exact_probs(TOPK_ROW)
     for k in (vocab, vocab + 1, 2**40, INT64_MAX):
-        freq = frequencies(draw_many(TOPK_ROW, stochastic(top_k=k), device, TOPK_SEED), vocab)
+        freq = frequencies(draw_many(TOPK_ROW, SamplingParams(top_k=k), device, TOPK_SEED), vocab)
         assert deviation(freq, everything) <= TOPK_TOL[device], k
 
 
@@ -205,7 +193,9 @@ def test_top_p_keeps_the_smallest_set_reaching_p(device):
         1e-9: exact_probs(TOPP_ROW, keep=[1]),
     }
     for top_p, expected in cases.items():
-        freq = frequencies(draw_many(TOPP_ROW, stochastic(top_p=top_p), device, TOPP_SEED), vocab)
+        freq = frequencies(
+            draw_many(TOPP_ROW, SamplingParams(top_p=top_p), device, TOPP_SEED), vocab
+        )
         assert deviation(freq, expected) <= TOPP_TOL[device], top_p
         if top_p in (0.5, 1e-9):
             assert freq[1] == 1.0
@@ -224,7 +214,24 @@ def test_top_k_and_top_p_combine(device):
     token would stay.
     """
     row = [math.log(p) for p in (0.3, 0.4, 0.3)]
-    tokens = draw_many(row, stochastic(top_k=2, top_p=0.5), device, 2087, n=2000)
+    tokens = draw_many(row, SamplingParams(top_k=2, top_p=0.5), device, 2087, n=2000)
+    assert set(tokens.tolist()) == {1}
+
+
+def test_temperature_is_applied_before_top_p(device):
+    """Top-p cuts the tempered distribution, the order Hugging Face and vLLM use.
+
+    ``TOPP_ROW`` has probabilities 0.55, 0.25, 0.12, 0.08 (ids 1, 3, 0, 2 in descending
+    order). At temperature 0.5 the squared probabilities are 0.3025, 0.0625, 0.0144 and
+    0.0064, which sum to 0.3858, so the top token has mass 0.784, already at least ``top_p``
+    0.6, and only id 1 may be drawn. If the cut were made on the untempered distribution
+    first (0.55 is below 0.6, so ids 1 and 3 stay) and the division came after, id 3 would be
+    drawn with probability 0.0625 / (0.3025 + 0.0625) = 0.171 per row, and the untempered
+    chance of id 3 is 0.25 / 0.80 = 0.3125. Over 2000 rows, never seeing id 3 under that
+    order has probability 0.829 ** 2000, which is below 1e-160.
+    """
+    params = SamplingParams(temperature=0.5, top_p=0.6)
+    tokens = draw_many(TOPP_ROW, params, device, TOPP_SEED, n=2000)
     assert set(tokens.tolist()) == {1}
 
 
@@ -273,10 +280,10 @@ def test_truncate_sorted_masks(device):
 
 def test_scaling_overflow_is_clamped_not_nan(device):
     n = 64
-    params = [stochastic(temperature=1e-5)] * n
+    params = [SamplingParams(temperature=1e-5)] * n
     meta = build_sampling_metadata(params, device)
     logits = rows_of([1e34, 0.0, -1e34, 5.0], n, device)
-    tokens = sample(logits, meta, [generator(41, device)] * n)
+    tokens = sample(logits, meta, [make_generator(41, device)] * n)
     assert tokens.tolist() == [0] * n
 
 
@@ -293,8 +300,8 @@ def test_negative_scaling_overflow_keeps_masked_entries_masked(device):
     drawn, and 600 draws show both.
     """
     n = 600
-    meta = build_sampling_metadata([stochastic(temperature=1e-5)] * n, device)
-    gens = [generator(43, device)] * n
+    meta = build_sampling_metadata([SamplingParams(temperature=1e-5)] * n, device)
+    gens = [make_generator(43, device)] * n
     tokens = sample(rows_of([1e34, 9e33, 0.0], n, device), meta, gens)
     assert tokens.tolist() == [0] * n
 
@@ -308,15 +315,15 @@ def test_temperature_below_float32_range_acts_as_the_minimum(device):
     Without the clamp the logit 0.0 would turn into 0 / 0, which is NaN.
     """
     n = 64
-    meta = build_sampling_metadata([stochastic(temperature=1e-50)] * n, device)
+    meta = build_sampling_metadata([SamplingParams(temperature=1e-50)] * n, device)
     assert meta.temperatures.tolist() == [0.0] * n
     logits = rows_of([0.0, 0.7, -0.4, 0.3], n, device)
-    tokens = sample(logits, meta, [generator(45, device)] * n)
+    tokens = sample(logits, meta, [make_generator(45, device)] * n)
     assert tokens.tolist() == [1] * n
 
 
 def test_huge_temperature_is_uniform_not_nan(device):
-    params = stochastic(temperature=1e300, top_k=3)
+    params = SamplingParams(temperature=1e300, top_k=3)
     meta = build_sampling_metadata([params], device)
     assert meta.temperatures.dtype is torch.float32
     assert torch.isfinite(meta.temperatures).all()
@@ -327,13 +334,16 @@ def test_huge_temperature_is_uniform_not_nan(device):
     expected = exact_probs([0.0] * 4, keep=[1, 3, 0])
     assert freq[2] == 0
     assert deviation(freq, expected) <= THIRDS_TOL[device]
+    # Dividing by the temperature of 1.0 instead would be further away than the tolerance.
+    wrong = exact_probs(THIRDS_ROW, keep=[1, 3, 0])
+    assert deviation(wrong, expected) > SEPARATION * THIRDS_TOL[device]
 
 
 def test_tiny_temperature_is_nearly_greedy(device):
     n = 200
-    meta = build_sampling_metadata([stochastic(temperature=1e-7)] * n, device)
+    meta = build_sampling_metadata([SamplingParams(temperature=1e-7)] * n, device)
     logits = rows_of([0.2, 1.2, 0.7, -0.3, 0.9], n, device)
-    tokens = sample(logits, meta, [generator(53, device)] * n)
+    tokens = sample(logits, meta, [make_generator(53, device)] * n)
     assert tokens.tolist() == [1] * n
 
 
@@ -368,8 +378,8 @@ def test_mixed_batch_rows_use_their_own_parameters(device):
         SamplingParams(temperature=0.0),
     ]
     meta = build_sampling_metadata(params, device)
-    shared = generator(59, device)
-    other = generator(61, device)
+    shared = make_generator(59, device)
+    other = make_generator(61, device)
     for gens in ([None, shared, shared, shared, None], [None, shared, other, shared, None]):
         drawn = {2: set(), 3: set()}
         for _ in range(60):
@@ -391,8 +401,8 @@ def test_zero_rows_returns_empty_long_tensor(device):
 
 def test_output_dtype_and_device(device):
     logits = torch.tensor([[0.0, 1.0, 2.0], [2.0, 1.0, 0.0], [0.5, 0.2, 0.9]], device=device)
-    params = [SamplingParams(temperature=0.0), stochastic(), stochastic(top_k=2)]
-    g = generator(67, device)
+    params = [SamplingParams(temperature=0.0), SamplingParams(), SamplingParams(top_k=2)]
+    g = make_generator(67, device)
     out = sample(logits, build_sampling_metadata(params, device), [None, g, g])
     assert out.dtype is torch.int64
     assert out.shape == (3,)
@@ -409,11 +419,11 @@ def test_bf16_logits_equal_their_float32_upcast(device):
     bf16 = values.to(torch.bfloat16).to(device)
     assert torch.equal(bf16.float(), values.to(device))
     params = [SamplingParams(temperature=0.0)] * 16 + [
-        stochastic(temperature=0.7, top_k=5, top_p=0.9)
+        SamplingParams(temperature=0.7, top_k=5, top_p=0.9)
     ] * (n - 16)
     meta = build_sampling_metadata(params, device)
-    low = sample(bf16, meta, [None] * 16 + [generator(71, device)] * (n - 16))
-    high = sample(bf16.float(), meta, [None] * 16 + [generator(71, device)] * (n - 16))
+    low = sample(bf16, meta, [None] * 16 + [make_generator(71, device)] * (n - 16))
+    high = sample(bf16.float(), meta, [None] * 16 + [make_generator(71, device)] * (n - 16))
     assert torch.equal(low, high)
 
 
@@ -422,8 +432,8 @@ def test_realistic_vocab_size(device):
     cpu = torch.Generator().manual_seed(9)
     logits = torch.randn(3, vocab, generator=cpu).to(device)
     top5 = torch.topk(logits, 5, dim=-1).indices.cpu()
-    meta = build_sampling_metadata([stochastic(top_k=5)] * 3, device)
-    g = generator(73, device)
+    meta = build_sampling_metadata([SamplingParams(top_k=5)] * 3, device)
+    g = make_generator(73, device)
     for _ in range(10):
         tokens = sample(logits, meta, [g] * 3).cpu()
         for row in range(3):
@@ -444,13 +454,13 @@ def test_non_finite_logits_raise_without_consuming_generators(device, bad, greed
     }[bad]
     logits = torch.tensor([good, bad_row, good], device=device)
     params = [
-        stochastic(),
-        SamplingParams(temperature=0.0) if greedy_bad else stochastic(),
-        stochastic(),
+        SamplingParams(),
+        SamplingParams(temperature=0.0) if greedy_bad else SamplingParams(),
+        SamplingParams(),
     ]
     meta = build_sampling_metadata(params, device)
-    g = generator(79, device)
-    other = generator(83, device)
+    g = make_generator(79, device)
+    other = make_generator(83, device)
     gens = [g, None if greedy_bad else g, other]
     before = state(g), state(other)
     with pytest.raises(ValueError, match="row 1"):
@@ -463,8 +473,8 @@ def test_some_negative_infinity_with_a_finite_maximum_is_accepted(device):
     logits = torch.tensor(
         [[-math.inf, 1.0, -math.inf, 0.5], [0.0, -math.inf, -math.inf, -math.inf]]
     )
-    meta = build_sampling_metadata([stochastic(), SamplingParams(temperature=0.0)], device)
-    out = sample(logits.to(device), meta, [generator(89, device), None])
+    meta = build_sampling_metadata([SamplingParams(), SamplingParams(temperature=0.0)], device)
+    out = sample(logits.to(device), meta, [make_generator(89, device), None])
     assert out[0].item() in (1, 3)
     assert out[1].item() == 0
 
@@ -482,13 +492,13 @@ def test_non_finite_temperature_or_top_p_raises_without_consuming_generators(
     temperature in a stochastic row used to be clamped to the float32 maximum; it is now an
     error, because it can only come from a hand-built metadata.
     """
-    params = [stochastic(), SamplingParams(temperature=0.0) if greedy_bad else stochastic()]
-    base = build_sampling_metadata(params + [stochastic()], device)
+    params = [SamplingParams(), SamplingParams(temperature=0.0) if greedy_bad else SamplingParams()]
+    base = build_sampling_metadata(params + [SamplingParams()], device)
     column = getattr(base, field).clone()
     column[1] = value
     meta = dataclasses.replace(base, **{field: column})
     logits = rows_of([0.2, 1.1, 0.4, 0.9], 3, device)
-    g, other = generator(101, device), generator(103, device)
+    g, other = make_generator(101, device), make_generator(103, device)
     before = state(g), state(other)
     with pytest.raises(ValueError, match="row 1"):
         sample(logits, meta, [g, None if greedy_bad else g, other])
@@ -498,9 +508,9 @@ def test_non_finite_temperature_or_top_p_raises_without_consuming_generators(
 
 def bad_cases(device):
     """Each case is ``(logits, meta, generators)`` that must be rejected, plus the live generators."""
-    g = generator(97, device)
+    g, g2 = make_generator(97, device), make_generator(98, device)
     logits = torch.tensor([[0.2, 1.1, 0.4, 0.9, 0.0]] * 3, device=device)
-    meta = build_sampling_metadata([stochastic(temperature=0.8)] * 3, device)
+    meta = build_sampling_metadata([SamplingParams(temperature=0.8)] * 3, device)
     gens = [g] * 3
     elsewhere = "cpu" if device == "mps" else "meta"
     wrong_place = SamplingMetadata(
@@ -509,8 +519,10 @@ def bad_cases(device):
         top_p=torch.empty(3, dtype=torch.float32, device=elsewhere),
         is_greedy=torch.empty(3, dtype=torch.bool, device=elsewhere),
     )
+    negative = meta.temperatures.clone()
+    negative[1] = -1.0
     mixed = build_sampling_metadata(
-        [SamplingParams(temperature=0.0), stochastic(), stochastic()], device
+        [SamplingParams(temperature=0.0), SamplingParams(), SamplingParams()], device
     )
     cases = {
         "logits-1d": (logits[0], meta, gens),
@@ -541,31 +553,44 @@ def bad_cases(device):
             dataclasses.replace(meta, is_greedy=meta.is_greedy.to(torch.uint8)),
             gens,
         ),
+        "temperatures-negative": (
+            logits,
+            dataclasses.replace(meta, temperatures=negative),
+            gens,
+        ),
         "meta-device": (logits, wrong_place, gens),
         "generators-short": (logits, meta, [g, g]),
         "generators-long": (logits, meta, [g, g, g, g]),
         "stochastic-row-without-generator": (logits, mixed, [None, g, None]),
         "generator-not-a-generator": (logits, meta, [g, g, 7]),
     }
+    if device == "cpu":
+        # A finite float64 value outside the float32 range becomes infinity after the upcast,
+        # and an earlier generator group would already have drawn when the second row fails.
+        # MPS has no float64, so this case exists on the CPU only.
+        wide = torch.tensor([[0.1, 0.5, 0.2], [1e300, 0.0, -1.0]], dtype=torch.float64)
+        two = build_sampling_metadata([SamplingParams(), SamplingParams()], device)
+        cases["logits-float64"] = (wide, two, [g, g2])
     if device == "mps":
         cases["generator-on-the-wrong-device"] = (logits, meta, [g, torch.Generator("cpu"), g])
-    return g, cases
+    return [g, g2], cases
 
 
 def bad_case_ids():
-    return list(bad_cases("cpu")[1]) + ["generator-on-the-wrong-device"]
+    return [*bad_cases("cpu")[1], "generator-on-the-wrong-device"]
 
 
 @pytest.mark.parametrize("case", bad_case_ids())
 def test_bad_inputs_rejected_before_any_draw(device, case):
-    g, cases = bad_cases(device)
+    live, cases = bad_cases(device)
     if case not in cases:
-        pytest.skip("this case needs a second device type")
+        pytest.skip("this case cannot be built on this device")
     logits, meta, gens = cases[case]
-    before = state(g)
+    before = [state(g) for g in live]
     with pytest.raises(ValueError):
         sample(logits, meta, gens)
-    assert torch.equal(state(g), before)
+    for g, was in zip(live, before, strict=True):
+        assert torch.equal(state(g), was)
 
 
 # Packing ---------------------------------------------------------------------------------
@@ -826,14 +851,17 @@ def check_layouts(device, vocab, target):
 
 
 def test_seeded_row_is_batch_invariant(device):
-    # top_p is below 1 on the seeded row. The 64-column row is where this machine's cumulative
-    # sums happen to agree between batch sizes; the next test covers the real vocabulary.
+    # top_p is below 1 on the seeded row. At 64 columns the cumulative sums of this row agree
+    # between batch sizes on both devices (measured through the 12 steps of every layout); the
+    # next test covers the real vocabulary.
     check_layouts(device, 64, SEEDED)
 
 
 def test_seeded_row_is_batch_invariant_at_real_vocab_size(device):
     # At 151936 columns a cumulative sum of one row inside a batch of rows differs from the
-    # row alone on MPS (up to 3e-7, measured by the plan reviewer), which is why each
+    # row alone on MPS by about 4e-7 (Apple MPS, torch 2.15.0, rows of 151936: the softmax of
+    # sorted normal logits of scale 1, one row alone against batches of 2 to 16; 2e-7 for the
+    # scale 0.5 rows this test uses), which is why each
     # generator group runs its own sort and cumulative sum. This test checks the guarantee a
     # request sees at the real size; it does not guard that per-group pipeline, because a
     # flip needs a draw to land on a token whose mass is below that rounding error, which a
@@ -892,16 +920,18 @@ def test_seeded_streams_are_reproducible_and_advance(device):
         assert not torch.equal(before, after)
 
 
-def test_unseeded_rows_sharing_a_generator_are_drawn_in_row_order():
-    # CPU only. Rows that share a generator are drawn in one multinomial call in row order, and
-    # on the CPU that equals calling the rows one at a time on one generator. On MPS the probe
-    # showed a batched multinomial does not equal row-by-row calls, so nothing is asserted there.
+def test_unseeded_rows_sharing_a_generator_are_drawn_in_row_order(device):
+    # Rows that share a generator are drawn in one multinomial call in row order, which here
+    # equals calling the rows one at a time on one generator. Measured: equal on both devices
+    # for this scenario (64 columns, 4 rows, 12 steps) on Apple M6 with torch 2.15.0. That
+    # equality is not a documented torch guarantee, so a failure on a new torch or device means
+    # this assumption needs a new look, not that the sampler is wrong.
     params = [SEEDED, NEIGHBOUR_A, NEIGHBOUR_C, NEIGHBOUR_D]
-    meta = build_sampling_metadata(params, "cpu")
-    singles = [build_sampling_metadata([p], "cpu") for p in params]
-    batched_gen, serial_gen = make_generator(61, "cpu"), make_generator(61, "cpu")
+    meta = build_sampling_metadata(params, device)
+    singles = [build_sampling_metadata([p], device) for p in params]
+    batched_gen, serial_gen = make_generator(61, device), make_generator(61, device)
     for step in range(STEPS):
-        logits = torch.stack([step_row(step + 100 * i) for i in range(4)])
+        logits = torch.stack([step_row(step + 100 * i) for i in range(4)]).to(device)
         batched = sample(logits, meta, [batched_gen] * 4).tolist()
         serial = [sample(logits[i : i + 1], singles[i], [serial_gen]).item() for i in range(4)]
         assert batched == serial

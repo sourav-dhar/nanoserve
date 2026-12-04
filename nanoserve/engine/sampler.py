@@ -13,8 +13,11 @@ logits, whatever else is in the batch. The model's logits need not be batch-inva
 guarantee starts at the logits the sampler receives.
 
 Everything is checked before the first generator is touched: shapes, dtypes, devices,
-lengths, that temperatures and top-p values are finite, and that each row has a finite
-maximum. A rejected call therefore leaves every generator exactly where it was.
+lengths, that temperatures and top-p values are finite, that no temperature is negative, and
+that each row has a finite maximum. The logits must be float32, float16 or bfloat16, the
+dtypes the model produces; any other dtype is rejected, because a finite float64 value
+outside the float32 range would turn into infinity after the upcast. A rejected call
+therefore leaves every generator exactly where it was.
 
 Truncation applies top-k first and then top-p on the distribution renormalized over the
 top-k survivors, which is the order Hugging Face and vLLM use.
@@ -30,9 +33,12 @@ import torch
 from nanoserve.config import SamplingParams, _require_seed
 
 _FP32_MAX = float(torch.finfo(torch.float32).max)
-# A temperature below this behaves as this value. A temperature too small for float32 is
-# stored as 0.0, and dividing by it would turn the top logit's 0 into 0 / 0, which is NaN.
+# The reference's deliberate floor on the temperature: a stochastic row whose temperature is
+# below this (including one too small for float32, which is stored as 0.0) behaves as 1e-5.
+# A request temperature of exactly 0.0 is the greedy path (``is_greedy``) and never reaches
+# this clamp. The floor is a choice, not a guard against overflow.
 _MIN_TEMPERATURE = 1e-5
+_LOGIT_DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 
 @dataclass(frozen=True)
@@ -99,8 +105,8 @@ def _validate(
     """
     if logits.dim() != 2:
         raise ValueError(f"logits must be 2-D (rows, vocab), got shape {tuple(logits.shape)}")
-    if not logits.is_floating_point():
-        raise ValueError(f"logits must be a floating-point tensor, got {logits.dtype}")
+    if logits.dtype not in _LOGIT_DTYPES:
+        raise ValueError(f"logits must be float32, float16 or bfloat16, got {logits.dtype}")
     rows, vocab = logits.shape
     if vocab < 1:
         raise ValueError("logits must have at least one vocabulary column")
@@ -136,6 +142,11 @@ def _validate(
         if not bool(finite_meta.all()):
             bad = int((~finite_meta).nonzero()[0].item())
             raise ValueError(f"row {bad}: meta.{name} is not finite (NaN or infinity)")
+
+    negative = meta.temperatures < 0
+    if bool(negative.any()):
+        bad = int(negative.nonzero()[0].item())
+        raise ValueError(f"row {bad}: meta.temperatures is negative")
 
     if rows:
         # A NaN, a +inf, or an all -inf row each leave a maximum that is not finite.
@@ -208,7 +219,8 @@ def sample(
     ``generators`` holds one entry per row. A row that samples needs a generator on the
     logits device type; a greedy row ignores its entry, which may be None. Rows that share
     a generator object are drawn together in one call, groups in order of first appearance.
-    Invalid input raises ``ValueError`` before any generator is used.
+    The logits must be float32, float16 or bfloat16; any other dtype, float64 included,
+    raises ``ValueError``. Invalid input raises ``ValueError`` before any generator is used.
     """
     greedy = _validate(logits, meta, generators)
 
