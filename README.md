@@ -19,10 +19,9 @@ This project is built with AI assistance. Claude writes much of the code and rev
 request; the independent review is posted on each PR as a comment titled "Automated review
 (Claude Opus)". A human approves every merge.
 
-**Status.** The repository is being bootstrapped (session S01). At this stage it holds the
-toolchain, CI, the specification documents, and this README; the engine itself arrives in later
-sessions. The sections below describe the goal and the plan, and they fill in as the sessions
-land.
+**Status.** Session S01 (the bootstrap) is done: the repository holds the toolchain, CI, the
+specification documents, and this README. The engine itself arrives starting with session S02. The
+sections below describe the goal and the plan, and they fill in as the sessions land.
 
 ## Why this exists
 
@@ -78,7 +77,7 @@ flowchart LR
 
 | Session | Goal | Status | PRs |
 |---|---|---|---|
-| S01 | Bootstrap repo, CI, SDLC, README framework | 🚧 in progress | [#34](https://github.com/sourav-dhar/nanoserve/pull/34) |
+| S01 | Bootstrap repo, CI, SDLC, README framework | ✅ done | [#34](https://github.com/sourav-dhar/nanoserve/pull/34), [#35](https://github.com/sourav-dhar/nanoserve/pull/35) |
 | S02 | Config, utils, env report, tokenizer, streaming | ⏳ todo | — |
 | S03 | Paged KV cache and reference attention | ⏳ todo | — |
 | S04 | Loader, layers, Qwen3 forward, HF parity | ⏳ todo | — |
@@ -173,8 +172,9 @@ Each unit of work follows the same path:
    findings are posted as the comment "Automated review (Claude Opus)" and answered on the PR.
 6. The maintainer approves, and the PR is squash-merged into `main`.
 
-Branch protection on `main` is applied at the end of S01; it requires a pull request, passing CI,
-and a linear history. The full workflow is in
+Branch protection on `main` requires a pull request, the `lint`, `test`, `readme`, and `gitleaks`
+checks passing on a branch that is up to date with `main`, and a linear history (squash merges).
+The full workflow is in
 [the design document](docs/superpowers/specs/2026-12-04-nanoserve-design.md), section 6. Every PR
 that changes progress also updates `docs/progress.yml`, and `make readme` regenerates the marked
 sections of this README (`make readme-check` is the CI check).

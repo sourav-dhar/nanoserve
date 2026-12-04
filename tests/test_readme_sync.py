@@ -343,3 +343,67 @@ def test_files_are_read_and_written_as_utf8(tmp_path, monkeypatch):
     assert main([], root=tmp_path) == 0
     assert seen and set(seen) == {"utf-8"}
     assert "✅ done" in (tmp_path / "README.md").read_bytes().decode("utf-8")
+
+
+# --- empty keys, null logo_color, newlines ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "progress_text",
+    [
+        "milestones:\nstack:\n",
+        "milestones:\n  - id: m\n    sessions:\nstack: []\n",
+        "milestones: []\nstack:\n",
+    ],
+    ids=["empty-milestones-and-stack", "empty-sessions", "empty-stack"],
+)
+def test_empty_yaml_keys_render_instead_of_crashing(tmp_path, progress_text):
+    _project(tmp_path, progress_text)
+    assert main([], root=tmp_path) == 0
+    assert main(["--check"], root=tmp_path) == 0
+
+
+def test_render_functions_accept_none_values():
+    assert render_progress({"milestones": None}) == "No sessions are listed yet."
+    assert "**m**" in render_progress({"milestones": [{"id": "m", "sessions": None}]})
+    assert render_stack({"stack": None}) == ""
+
+
+def test_null_logo_color_means_white():
+    stack = {"stack": [{"name": "Python", "logo": "python", "color": "3776AB", "logo_color": None}]}
+    out = render_stack(stack)
+    assert "logoColor=white" in out
+    assert "None" not in out
+
+
+@pytest.mark.parametrize(
+    "progress_text",
+    [
+        (
+            "milestones:\n  - id: m\n    sessions:\n"
+            '      - {id: S1, title: "two\\nlines", status: todo}\n'
+        ),
+        (
+            "milestones:\n  - id: m\n    sessions:\n"
+            "      - id: S1\n        title: >\n          folded\n          title\n"
+            "        status: todo\n"
+        ),
+        'stack:\n  - {name: "a\\nb", color: "5C5C5C"}\n',
+    ],
+    ids=["title-newline", "folded-title", "stack-name-newline"],
+)
+def test_newline_in_a_value_exits_2(tmp_path, capsys, progress_text):
+    _project(tmp_path, progress_text)
+    assert main([], root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "single line" in err
+    assert len(err.strip().splitlines()) == 1
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == SECTIONS_README
+
+
+def test_newline_in_results_cell_exits_2(tmp_path, capsys):
+    _project(tmp_path, GOOD_STACK)
+    (tmp_path / "bench/results").mkdir(parents=True)
+    (tmp_path / "bench/results/a.json").write_text('{"engine": "x\\ny"}', encoding="utf-8")
+    assert main(["--check"], root=tmp_path) == 2
+    assert "single line" in capsys.readouterr().err

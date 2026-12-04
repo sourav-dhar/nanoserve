@@ -44,6 +44,11 @@ path = "nanoserve/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["nanoserve"]
 
+[tool.uv]
+# The version is read from nanoserve/__init__.py (hatch dynamic version); rebuild the editable
+# install when either file changes so importlib.metadata sees a bumped version.
+cache-keys = [{ file = "pyproject.toml" }, { file = "nanoserve/__init__.py" }]
+
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },

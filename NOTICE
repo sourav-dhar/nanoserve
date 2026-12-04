@@ -4,8 +4,9 @@ Copyright 2026 Sourav Dhar
 This project started from the Vizuara AI Labs inference capstone specification, which is licensed
 under the Apache License, Version 2.0 (Copyright 2026 Vizuara AI Labs). See LICENSE.
 
-SPEC.md, FACTS.md, and STYLE.md are modified copies of documents from that specification. The
-modifications: the original footers were removed and the branding wording was changed. The rest
-of the content is as received, apart from small corrections made in this repository.
+SPEC.md and FACTS.md are modified copies of documents from that specification. The modifications:
+the original footers were removed and the branding wording was changed. The rest of the content
+is as received, apart from small corrections made in this repository. STYLE.md is an unmodified
+copy.
 
 nanoserve is developed by Sourav Dhar.

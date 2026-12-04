@@ -8,8 +8,8 @@ milestones:
     sessions:
       - id: S01
         title: Bootstrap repo, CI, SDLC, README framework
-        status: in_progress
-        prs: [34]
+        status: done
+        prs: [34, 35]
       - id: S02
         title: Config, utils, env report, tokenizer, streaming
         status: todo

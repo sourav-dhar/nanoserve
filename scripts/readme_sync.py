@@ -83,12 +83,17 @@ def render_sections(readme: str, sources: dict[str, str]) -> str:
 
 def _cell(value: Any) -> str:
     """Make a value safe inside a Markdown table cell."""
-    return str(value).replace("|", "\\|")
+    text = str(value)
+    if "\n" in text or "\r" in text:
+        raise SourceError(f"value {text!r} must be a single line")
+    return text.replace("|", "\\|")
 
 
 def _need_str(value: Any, where: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise SourceError(f"{where} must be a non-empty string")
+    if "\n" in value or "\r" in value:
+        raise SourceError(f"{where} must be a single line (use '>-' for folded YAML text)")
     return value
 
 
@@ -155,14 +160,14 @@ def _pr_links(prs: list[int]) -> str:
 
 def render_progress(progress: dict[str, Any]) -> str:
     blocks: list[str] = []
-    for milestone in progress.get("milestones", []):
+    for milestone in progress.get("milestones") or []:
         lines = [
             f"**{milestone['id']}**",
             "",
             "| Session | Goal | Status | PRs |",
             "|---|---|---|---|",
         ]
-        for session in milestone.get("sessions", []):
+        for session in milestone.get("sessions") or []:
             status = STATUS_LABEL[session["status"]]
             prs = _pr_links(list(session.get("prs") or []))
             lines.append(
@@ -181,12 +186,12 @@ def _badge_text(text: str) -> str:
 
 def render_stack(progress: dict[str, Any]) -> str:
     badges: list[str] = []
-    for item in progress.get("stack", []):
+    for item in progress.get("stack") or []:
         name = item["name"]
         query = []
         if item.get("logo"):
             query.append(f"logo={item['logo']}")
-            query.append(f"logoColor={item.get('logo_color', 'white')}")
+            query.append(f"logoColor={item.get('logo_color') or 'white'}")
         query.append("style=for-the-badge")
         url = f"https://img.shields.io/badge/{_badge_text(name)}-{item['color']}?" + "&".join(query)
         badges.append(f"![{name}]({url})")
