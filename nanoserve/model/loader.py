@@ -187,18 +187,23 @@ def _check_default_rope_type(holder: dict[str, Any], where: str) -> None:
             )
 
 
+def _reject_nested_rope_objects(value: dict[str, Any], field_name: str) -> None:
+    """Refuse a dict-valued entry: per-layer rope objects nested in ``field_name``."""
+    for key, entry in value.items():
+        if isinstance(entry, dict):
+            raise ValueError(  # noqa: TRY004
+                f"{field_name}[{key!r}] is an object: nested per-layer rope parameters "
+                "are not supported here (gemma3_text reads them only from rope_parameters)"
+            )
+
+
 def _check_default_rope(raw: dict[str, Any]) -> None:
     """Refuse any rope scaling: only plain (``default``) rotary embeddings are implemented."""
     for field_name in ("rope_scaling", "rope_parameters"):
         value = _rope_object(raw, field_name)
         if value is None:
             continue
-        for key, entry in value.items():
-            if isinstance(entry, dict):
-                raise ValueError(  # noqa: TRY004
-                    f"{field_name}[{key!r}] is an object: nested per-layer rope parameters "
-                    "are not supported for this model type (only gemma3_text reads them)"
-                )
+        _reject_nested_rope_objects(value, field_name)
         _check_default_rope_type(value, field_name)
 
 
@@ -237,6 +242,9 @@ def _read_gemma_rope(raw: dict[str, Any]) -> tuple[float, float]:
             _check_default_rope_type(parameters[key], f"rope_parameters[{key!r}]")
         full, sliding = parameters["full_attention"], parameters["sliding_attention"]
     if scaling:
+        # transformers merges rope_scaling into the full_attention object only, so per-layer
+        # objects nested in it would be silently misread
+        _reject_nested_rope_objects(scaling, "rope_scaling")
         _check_default_rope_type(scaling, "rope_scaling")
 
     global_theta = _agreed_theta(

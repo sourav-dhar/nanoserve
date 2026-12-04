@@ -644,6 +644,28 @@ def test_gemma3_rope_locations(write_gemma_config: Callable[..., pathlib.Path]) 
             {"rope_scaling": {"rope_type": "linear", "factor": 8.0}},
             r"rope_scaling.*rope_type.*linear",
         ),
+        # Per-layer rope objects nested in rope_scaling (the legacy alias, which transformers
+        # merges into full_attention only) are refused whatever their rope types say.
+        (
+            "published",
+            {
+                "rope_scaling": {
+                    "full_attention": {"rope_type": "linear", "factor": 8.0},
+                    "sliding_attention": {"rope_type": "linear", "factor": 8.0},
+                }
+            },
+            r"rope_scaling\['full_attention'\] is an object.*nested per-layer",
+        ),
+        (
+            "published",
+            {
+                "rope_scaling": {
+                    "full_attention": {"rope_type": "default", "rope_theta": 54321.0},
+                    "sliding_attention": {"rope_type": "default", "rope_theta": 1234.0},
+                }
+            },
+            r"rope_scaling\['full_attention'\] is an object.*nested per-layer",
+        ),
         # rope_parameters must hold both layer-type objects.
         (
             "parameters",
