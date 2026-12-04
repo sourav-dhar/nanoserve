@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import torch
 
-from nanoserve.config import SamplingParams
+from nanoserve.config import SamplingParams, _require_seed
 
 _FP32_MAX = float(torch.finfo(torch.float32).max)
 # A temperature below this behaves as this value, so a near-zero temperature cannot divide
@@ -64,6 +64,18 @@ def build_sampling_metadata(params: Sequence[SamplingParams], device: str) -> Sa
         top_p=torch.tensor([p.top_p for p in params], dtype=torch.float32, device=device),
         is_greedy=torch.tensor([p.is_greedy for p in params], dtype=torch.bool, device=device),
     )
+
+
+def make_generator(seed: int, device: str) -> torch.Generator:
+    """Return a ``torch.Generator`` on ``device`` seeded with ``seed``.
+
+    The seed is checked exactly as ``SamplingParams`` checks it, so it must be an ``int``
+    (not a bool or a float, and not None) in the range ``torch`` accepts, else ``ValueError``.
+    A negative seed ``s`` behaves as ``s + 2**64``. Seed 0 is a seed like any other: there is
+    no test of whether the seed is truthy, because a fresh generator does not start at 0.
+    """
+    checked = _require_seed("seed", seed)
+    return torch.Generator(device=device).manual_seed(checked)
 
 
 def _check_meta(name: str, tensor: torch.Tensor, rows: int, dtype: torch.dtype, device) -> None:

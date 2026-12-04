@@ -11,13 +11,15 @@ The CPU cases run in the fast gate and the MPS cases (marker ``mps``) in the MPS
 """
 
 import dataclasses
+import itertools
 import math
 
 import pytest
 import torch
 
 from nanoserve.config import SamplingParams, default_dtype
-from nanoserve.engine import SamplingMetadata, build_sampling_metadata, sample
+from nanoserve.engine import SamplingMetadata, build_sampling_metadata, make_generator, sample
+from nanoserve.engine import sampler as sampler_module
 from nanoserve.engine.sampler import _truncate_sorted
 
 
@@ -562,3 +564,377 @@ def test_build_sampling_metadata_packs_in_row_order(device):
     assert empty.top_k.dtype is torch.int64
     assert empty.top_p.dtype is torch.float32
     assert empty.is_greedy.dtype is torch.bool
+
+
+# Seeds and generators --------------------------------------------------------------------
+#
+# A stream is the whole sequence of 12 tokens a generator produces over 12 sampling steps. The
+# tests below compare whole streams, never one draw, so that a wrong generator cannot pass by
+# luck. The logits row of every step has 64 distinct values (checked in
+# test_seed_stream_data_is_distinct_and_spread), and all tests draw with temperature 0.9,
+# top_k 48 and top_p 0.85. COLLISION_BOUND is the largest probability any single token has in
+# any of those distributions after truncation; two streams from different generators agree at
+# one step with probability at most that value (the sum over tokens of p_i * q_i is at most
+# the largest p_i), so they agree over all 12 steps with probability at most
+# COLLISION_BOUND ** 12, which is 1e-12 for a bound of 0.1. The test measures the bound; the
+# comments quote the arithmetic.
+
+STEPS = 12
+SEEDED_SEED = 7
+SEEDED = SamplingParams(temperature=0.9, top_k=48, top_p=0.85)
+COLLISION_BOUND = 0.1
+
+
+def step_row(step, vocab=64, scale=0.5):
+    """The seeded request's logits at ``step``: a fresh row each step, the same for any layout."""
+    g = torch.Generator().manual_seed(5000 + step)
+    return torch.randn(vocab, generator=g) * scale
+
+
+def seeded_stream(gen, device, params=SEEDED, steps=STEPS):
+    meta = build_sampling_metadata([params], device)
+    return [
+        sample(step_row(step).unsqueeze(0).to(device), meta, [gen]).item() for step in range(steps)
+    ]
+
+
+def max_token_probability(row, params):
+    """The largest probability of any token in the distribution ``sample`` draws from."""
+    sorted_row = torch.sort(row, descending=True).values
+    scaled = (sorted_row / params.temperature).unsqueeze(0)
+    top_k = torch.tensor([params.top_k])
+    top_p = torch.tensor([params.top_p], dtype=torch.float32)
+    return torch.softmax(_truncate_sorted(scaled, top_k, top_p), dim=-1).max().item()
+
+
+def test_seed_stream_data_is_distinct_and_spread():
+    for step in range(STEPS):
+        row = step_row(step)
+        assert row.unique().numel() == 64
+        assert max_token_probability(row, SEEDED) <= COLLISION_BOUND
+    # The real-vocabulary rows are spread much thinner than that.
+    assert max_token_probability(step_row(0, vocab=151936), SEEDED) <= COLLISION_BOUND
+
+
+def test_seed_zero_is_honored(device):
+    # The reference skipped `if config.seed:` for seed 0 and left the generator on its
+    # default state; a fresh generator's initial seed is not 0, so its stream differs.
+    # Two streams agree over all 12 steps with probability at most COLLISION_BOUND ** 12,
+    # which is 1e-12 with a bound of 0.1.
+    zero = make_generator(0, device)
+    assert zero.initial_seed() == 0
+    assert torch.equal(zero.get_state(), torch.Generator(device).manual_seed(0).get_state())
+    expected = seeded_stream(torch.Generator(device).manual_seed(0), device)
+    assert seeded_stream(zero, device) == expected
+    assert seeded_stream(make_generator(0, device), device) == expected
+
+    assert torch.Generator(device).initial_seed() != 0
+    assert seeded_stream(make_generator(0, device), device) != seeded_stream(
+        torch.Generator(device), device
+    )
+    assert seeded_stream(make_generator(0, device), device) != seeded_stream(
+        make_generator(1, device), device
+    )
+
+    params = SamplingParams(seed=0)
+    assert params.seed is not None
+    assert params.seed == 0
+
+
+@pytest.mark.parametrize(
+    ("negative", "wrapped"), [(-1, 2**64 - 1), (-5, 2**64 - 5), (-(2**63), 2**63)]
+)
+def test_negative_seeds_equal_wrapped_seeds(device, negative, wrapped):
+    # abs(seed) would seed with 1 or 5 instead of the wrapped value. For -2**63 the absolute
+    # value is the wrapped value, so that case cannot tell the two apart and is skipped here.
+    gen = make_generator(negative, device)
+    assert gen.initial_seed() == wrapped
+    assert torch.equal(gen.get_state(), make_generator(wrapped, device).get_state())
+    assert seeded_stream(gen, device) == seeded_stream(make_generator(wrapped, device), device)
+    if abs(negative) != wrapped:
+        assert seeded_stream(make_generator(negative, device), device) != seeded_stream(
+            make_generator(abs(negative), device), device
+        )
+
+
+@pytest.mark.parametrize("bad", [2**64, -(2**63) - 1, True, False, 1.5, 0.0, None, "7"])
+def test_make_generator_rejects_bad_seeds(bad):
+    with pytest.raises(ValueError, match="seed"):
+        make_generator(bad, "cpu")
+
+
+def test_make_generator_accepts_the_range_edges():
+    assert make_generator(2**64 - 1, "cpu").initial_seed() == 2**64 - 1
+    assert make_generator(-(2**63), "cpu").initial_seed() == 2**63
+
+
+# Layouts for the batch-invariance tests. "target" is the seeded request (seed SEEDED_SEED);
+# every other entry is a neighbour: a greedy row, a row that shares generator number
+# ``gid`` with the other rows of that number, or a row with a seeded generator of its own.
+NEIGHBOUR_A = SamplingParams(temperature=1.4, top_k=5, top_p=0.5)
+NEIGHBOUR_B = SamplingParams(temperature=0.3)
+NEIGHBOUR_C = SamplingParams(temperature=2.0, top_k=-1, top_p=1.0)
+NEIGHBOUR_D = SamplingParams(temperature=0.9, top_k=48, top_p=0.85)
+GREEDY = SamplingParams(temperature=0.0)
+
+LAYOUTS = {
+    "alone": [("target",)],
+    "row_0_of_5": [
+        ("target",),
+        ("own", 11, NEIGHBOUR_A),
+        ("own", 12, NEIGHBOUR_B),
+        ("own", 13, NEIGHBOUR_C),
+        ("own", 14, NEIGHBOUR_D),
+    ],
+    "last_of_5": [
+        ("own", 11, NEIGHBOUR_A),
+        ("own", 12, NEIGHBOUR_B),
+        ("own", 13, NEIGHBOUR_C),
+        ("own", 14, NEIGHBOUR_D),
+        ("target",),
+    ],
+    "among_greedy_rows": [("greedy",), ("greedy",), ("target",), ("greedy",), ("greedy",)],
+    "among_rows_sharing_a_generator": [
+        ("shared", 1, NEIGHBOUR_A),
+        ("shared", 1, NEIGHBOUR_B),
+        ("target",),
+        ("shared", 1, NEIGHBOUR_C),
+        ("shared", 2, NEIGHBOUR_D),
+    ],
+    "neighbour_with_the_same_params_and_another_seed": [("own", 8, SEEDED), ("target",)],
+    "nine_mixed_rows": [
+        ("shared", 1, NEIGHBOUR_B),
+        ("greedy",),
+        ("own", 15, NEIGHBOUR_A),
+        ("target",),
+        ("shared", 1, NEIGHBOUR_C),
+        ("shared", 2, NEIGHBOUR_D),
+        ("greedy",),
+        ("own", 16, NEIGHBOUR_D),
+        ("shared", 2, NEIGHBOUR_A),
+    ],
+}
+
+
+def run_layout(layout, device, vocab, target):
+    """Sample ``STEPS`` steps of ``layout`` and return the target row's whole token stream.
+
+    The neighbours' logits rows are different tensors at every step and every position, while
+    the target's row at a step is the same in every layout. Generators are created once and
+    reused across steps, as the engine will.
+    """
+    params, gens, shared, at = [], [], {}, None
+    for i, entry in enumerate(layout):
+        if entry[0] == "target":
+            at = i
+            params.append(target)
+            gens.append(make_generator(SEEDED_SEED, device))
+        elif entry[0] == "greedy":
+            params.append(GREEDY)
+            gens.append(None)
+        elif entry[0] == "shared":
+            if entry[1] not in shared:
+                shared[entry[1]] = make_generator(40 + entry[1], device)
+            params.append(entry[2])
+            gens.append(shared[entry[1]])
+        else:
+            params.append(entry[2])
+            gens.append(make_generator(entry[1], device))
+    meta = build_sampling_metadata(params, device)
+
+    stream = []
+    for step in range(STEPS):
+        rows = []
+        for i in range(len(layout)):
+            if i == at:
+                rows.append(step_row(step, vocab))
+            else:
+                other = torch.Generator().manual_seed(10_000 + 100 * step + i)
+                rows.append(torch.randn(vocab, generator=other) * 0.8)
+        logits = torch.stack(rows).to(device)
+        stream.append(sample(logits, meta, gens)[at].item())
+    return stream
+
+
+def check_layouts(device, vocab, target):
+    alone = run_layout(LAYOUTS["alone"], device, vocab, target)
+    # A wrong generator is visible: another seed's stream differs from seed 7's over all 12
+    # steps, except with probability at most COLLISION_BOUND ** 12, which is 1e-12 for 0.1.
+    other_seed = make_generator(SEEDED_SEED + 1, device)
+    meta = build_sampling_metadata([target], device)
+    wrong = [
+        sample(step_row(step, vocab).unsqueeze(0).to(device), meta, [other_seed]).item()
+        for step in range(STEPS)
+    ]
+    assert wrong != alone
+    for name, layout in LAYOUTS.items():
+        assert run_layout(layout, device, vocab, target) == alone, name
+
+
+def test_seeded_row_is_batch_invariant(device):
+    # top_p is below 1 on the seeded row. The 64-column row is where this machine's cumulative
+    # sums happen to agree between batch sizes; the next test covers the real vocabulary.
+    check_layouts(device, 64, SEEDED)
+
+
+def test_seeded_row_is_batch_invariant_at_real_vocab_size(device):
+    # At 151936 columns a cumulative sum of one row inside a batch of rows differs from the
+    # row alone on MPS (up to 3e-7, measured by the plan reviewer), which is why each
+    # generator group runs its own sort and cumulative sum. The cut is over the whole
+    # vocabulary here (no top_k) with top_p below 1.
+    target = SamplingParams(temperature=0.9, top_k=-1, top_p=0.9)
+    assert max_token_probability(step_row(0, vocab=151936), target) <= COLLISION_BOUND
+    check_layouts(device, 151936, target)
+
+
+def test_each_generator_group_runs_the_whole_pipeline_on_its_own_slice(device, monkeypatch):
+    # A flip caused by a batch-dependent cumulative sum needs the draw to land on a token
+    # whose mass is below that sum's rounding error, so a 12-step stream almost never shows
+    # it. This test sees the cause directly: the truncation step receives exactly the rows of
+    # one generator at a time, in order of first appearance.
+    seen = []
+    original = sampler_module._truncate_sorted
+
+    def spy(sorted_logits, top_k, top_p):
+        seen.append(sorted_logits.shape[0])
+        return original(sorted_logits, top_k, top_p)
+
+    monkeypatch.setattr(sampler_module, "_truncate_sorted", spy)
+    a, b, c = (make_generator(s, device) for s in (21, 22, 23))
+    params = [SEEDED, NEIGHBOUR_A, SEEDED, GREEDY, NEIGHBOUR_B, SEEDED]
+    gens = [a, b, a, None, c, b]
+    meta = build_sampling_metadata(params, device)
+    logits = torch.randn(6, 64, generator=torch.Generator().manual_seed(81)).to(device)
+    sample(logits, meta, gens)
+    assert seen == [2, 2, 1]
+
+
+def test_seeded_streams_are_reproducible_and_advance(device):
+    # Different seeds agree over 12 steps with probability at most COLLISION_BOUND ** 12,
+    # which is 1e-12 for 0.1.
+    first = seeded_stream(make_generator(SEEDED_SEED, device), device)
+    assert len(first) == STEPS
+    assert seeded_stream(make_generator(SEEDED_SEED, device), device) == first
+    assert seeded_stream(make_generator(SEEDED_SEED + 1, device), device) != first
+
+    # The same logits row at every step: a stream that does not advance would repeat one
+    # token. A constant stream has probability at most COLLISION_BOUND ** 11, 1e-11 for 0.1.
+    gen = make_generator(SEEDED_SEED, device)
+    meta = build_sampling_metadata([SEEDED], device)
+    row = step_row(0).unsqueeze(0).to(device)
+    tokens, states = [], [state(gen)]
+    for _ in range(STEPS):
+        tokens.append(sample(row, meta, [gen]).item())
+        states.append(state(gen))
+    assert len(set(tokens)) > 1
+    for before, after in itertools.pairwise(states):
+        assert not torch.equal(before, after)
+
+
+def test_unseeded_rows_sharing_a_generator_are_drawn_in_row_order():
+    # CPU only. Rows that share a generator are drawn in one multinomial call in row order, and
+    # on the CPU that equals calling the rows one at a time on one generator. On MPS the probe
+    # showed a batched multinomial does not equal row-by-row calls, so nothing is asserted there.
+    params = [SEEDED, NEIGHBOUR_A, NEIGHBOUR_C, NEIGHBOUR_D]
+    meta = build_sampling_metadata(params, "cpu")
+    singles = [build_sampling_metadata([p], "cpu") for p in params]
+    batched_gen, serial_gen = make_generator(61, "cpu"), make_generator(61, "cpu")
+    for step in range(STEPS):
+        logits = torch.stack([step_row(step + 100 * i) for i in range(4)])
+        batched = sample(logits, meta, [batched_gen] * 4).tolist()
+        serial = [sample(logits[i : i + 1], singles[i], [serial_gen]).item() for i in range(4)]
+        assert batched == serial
+    assert torch.equal(batched_gen.get_state(), serial_gen.get_state())
+
+
+def test_other_rows_do_not_consume_a_seeded_rows_generator(device):
+    # The neighbour's generator is advanced by hand between steps, and the neighbour is also
+    # sampled; neither changes the seeded stream. Compared with the stream alone over 12 steps
+    # (1e-12 chance of a coincidence if the generator were shared, see COLLISION_BOUND).
+    alone = seeded_stream(make_generator(SEEDED_SEED, device), device)
+    mine, theirs = make_generator(SEEDED_SEED, device), make_generator(33, device)
+    meta = build_sampling_metadata([SEEDED, NEIGHBOUR_A], device)
+    stream = []
+    for step in range(STEPS):
+        for _ in range(step % 3 + 1):
+            torch.rand(5, generator=theirs, device=device)
+        rows = torch.stack([step_row(step), step_row(step + 500)]).to(device)
+        stream.append(sample(rows, meta, [mine, theirs])[0].item())
+        assert not torch.equal(state(theirs), state(mine))
+    assert stream == alone
+
+
+def test_greedy_rows_do_not_advance_any_generator(device):
+    meta = build_sampling_metadata([GREEDY, SEEDED, GREEDY], device)
+    greedy_gen, live_gen, other_greedy_gen = (make_generator(s, device) for s in (51, 52, 53))
+    greedy_before, other_before = state(greedy_gen), state(other_greedy_gen)
+    live_before = state(live_gen)
+    for step in range(STEPS):
+        logits = torch.stack([step_row(step + k) for k in (0, 1, 2)]).to(device)
+        tokens = sample(logits, meta, [greedy_gen, live_gen, other_greedy_gen])
+        assert tokens[0].item() == logits[0].argmax().item()
+        assert tokens[2].item() == logits[2].argmax().item()
+        assert torch.equal(state(greedy_gen), greedy_before)
+        assert torch.equal(state(other_greedy_gen), other_before)
+    # The stochastic row's generator did advance, so the test can tell the two apart.
+    assert not torch.equal(state(live_gen), live_before)
+
+
+class EngineGenerators:
+    """What the engine will own: one generator per seeded request, one shared by the rest."""
+
+    def __init__(self, engine_seed, device):
+        self.device = device
+        self.shared = make_generator(engine_seed, device)
+        self.per_request = {}
+
+    def for_rows(self, rows):
+        out = []
+        for request_id, params in rows:
+            if params.seed is None:
+                out.append(self.shared)
+            else:
+                if request_id not in self.per_request:
+                    self.per_request[request_id] = make_generator(params.seed, self.device)
+                out.append(self.per_request[request_id])
+        return out
+
+
+def test_engine_wiring_example(device):
+    # S07's contract in test form: seeded requests get their own generator, created once and
+    # cached by request id; everything else shares the engine's generator (engine seed 4242).
+    # A request with seed 0 is seeded: the test is `params.seed is not None`, never truthiness.
+    requests = [
+        ("plain", SamplingParams(temperature=0.8)),
+        ("seven", SamplingParams(temperature=0.9, top_k=48, top_p=0.85, seed=SEEDED_SEED)),
+        ("topk", SamplingParams(temperature=1.2, top_k=10)),
+        ("zero", SamplingParams(temperature=0.9, top_k=48, top_p=0.85, seed=0)),
+    ]
+    steps = 6
+
+    def logits_for(request_id, step):
+        key = sum(map(ord, request_id)) * 31 + step
+        return step_row(key)
+
+    def run(rows):
+        engine = EngineGenerators(4242, device)
+        meta = build_sampling_metadata([p for _, p in rows], device)
+        out = {rid: [] for rid, _ in rows}
+        for step in range(steps):
+            logits = torch.stack([logits_for(rid, step) for rid, _ in rows]).to(device)
+            tokens = sample(logits, meta, engine.for_rows(rows)).tolist()
+            for (rid, _), token in zip(rows, tokens, strict=True):
+                out[rid].append(token)
+        return out
+
+    together = run(requests)
+    for request_id, params in requests:
+        if params.seed is not None:
+            assert together[request_id] == run([(request_id, params)])[request_id]
+    # The same engine seed gives the same streams to the unseeded requests on a rerun.
+    assert run(requests) == together
+    # Seed 0 has its own generator, not seed 1's (six steps agree by luck with probability at
+    # most COLLISION_BOUND ** 6, 1e-6 for a bound of 0.1).
+    zero_alone = run([("zero", requests[3][1])])["zero"]
+    one = SamplingParams(temperature=0.9, top_k=48, top_p=0.85, seed=1)
+    assert zero_alone != run([("zero", one)])["zero"]
