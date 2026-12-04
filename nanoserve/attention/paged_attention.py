@@ -66,8 +66,9 @@ def _validate(
 ) -> None:
     """Raise ``ValueError`` for a malformed call, before anything is written.
 
-    Only tensor shapes, dtypes and Python lists are inspected, so no check needs a
-    device sync.
+    Only tensor metadata (shapes, dtypes, devices) and Python values are inspected, so
+    no check needs a device sync. The values inside ``slot_mapping`` and
+    ``context_slots`` are not checked.
     """
     for name, tensor in (("query", query), ("key", key), ("value", value)):
         if tensor.ndim != 3:
@@ -85,9 +86,10 @@ def _validate(
         raise ValueError(f"query has {num_tokens} tokens but key has {key.shape[0]} tokens")
     if key.shape[2] != head_dim:
         raise ValueError(f"query head_dim {head_dim} does not match key head_dim {key.shape[2]}")
-    if num_query_heads % num_kv_heads != 0:
+    if num_query_heads < 1 or num_kv_heads < 1:
         raise ValueError(
-            f"query heads ({num_query_heads}) must be a multiple of KV heads ({num_kv_heads})"
+            f"query and key must each have at least 1 head, got {num_query_heads} "
+            f"query heads and {num_kv_heads} KV heads"
         )
     if kv_cache.num_kv_heads != num_kv_heads or kv_cache.head_dim != head_dim:
         raise ValueError(
@@ -95,6 +97,15 @@ def _validate(
             f"head_dim={kv_cache.head_dim}, but key has num_kv_heads={num_kv_heads}, "
             f"head_dim={head_dim}"
         )
+    if num_query_heads % num_kv_heads != 0:
+        raise ValueError(
+            f"query heads ({num_query_heads}) must be a multiple of KV heads ({num_kv_heads})"
+        )
+    if not query.dtype.is_floating_point:
+        raise ValueError(f"query must be floating-point, got {query.dtype}")
+    pool_device = kv_cache.k_cache[0].device
+    if query.device.type != pool_device.type:
+        raise ValueError(f"query is on {query.device.type}, but the pool is on {pool_device.type}")
     if key.dtype != kv_cache.dtype or value.dtype != kv_cache.dtype:
         raise ValueError(
             f"key dtype {key.dtype} and value dtype {value.dtype} must both match "
@@ -105,6 +116,9 @@ def _validate(
 
     if not meta.query_lens:
         raise ValueError("the batch is empty: query_lens has no sequences")
+    for i, q_len in enumerate(meta.query_lens):
+        if not _is_int(q_len):
+            raise ValueError(f"query_lens[{i}] must be an integer, got {q_len!r}")
     if len(meta.query_lens) != len(meta.context_slots):
         raise ValueError(
             f"query_lens has {len(meta.query_lens)} entries but context_slots has "
@@ -119,6 +133,13 @@ def _validate(
             f"slot_mapping must have shape ({num_tokens},), got {tuple(meta.slot_mapping.shape)}"
         )
     for i, (q_len, slots) in enumerate(zip(meta.query_lens, meta.context_slots)):
+        if slots.dtype is not torch.int64:
+            raise ValueError(f"context_slots[{i}] must be int64, got {slots.dtype}")
+        if slots.device.type != pool_device.type:
+            raise ValueError(
+                f"context_slots[{i}] is on {slots.device.type}, but the pool is on "
+                f"{pool_device.type}"
+            )
         if slots.ndim != 1:
             raise ValueError(f"context_slots[{i}] must be 1-D, got shape {tuple(slots.shape)}")
         if q_len < 1:
@@ -155,9 +176,12 @@ def paged_attention_reference(
         ``query``.
 
     Raises:
-        ValueError: if the shapes, dtypes, layer or metadata are inconsistent. Every
-            check runs before the pool is written, so a rejected call leaves the pool
-            unchanged.
+        ValueError: if the shapes, dtypes, devices, layer or metadata are inconsistent.
+            These checks read tensor metadata only and run before the pool is written,
+            so a call rejected for them leaves the pool unchanged. The slot values are
+            not checked, because that would force a device sync on every layer. A slot
+            that is out of range can fail during the write or the gather, and the pool
+            may then be partly written.
     """
     _validate(query, key, value, kv_cache, layer, meta)
 

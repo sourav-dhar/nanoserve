@@ -98,10 +98,12 @@ class KVCache:
         have shape ``(len(slot_mapping), num_kv_heads, head_dim)``, the pool's dtype,
         and the pool's device.
 
-        Every check here reads tensor metadata only and runs before the first copy, so
-        a rejected call leaves the pool untouched. The slot values themselves are not
-        bounds-checked: that would force a device sync on every layer. The caller
-        must pass slots the block table issued.
+        The layer, shapes, dtypes and devices are all checked from tensor metadata
+        before the first copy, so a call rejected for any of those reasons leaves the
+        pool untouched. The slot values themselves are not bounds-checked, because that
+        would force a device sync on every layer. The caller must pass slots the block
+        table issued. A slot that is out of range can fail during the copy, and the
+        pool may then be partly written.
         """
         self._check_layer(layer)
         if slot_mapping.ndim != 1 or slot_mapping.dtype is not torch.int64:
@@ -124,11 +126,10 @@ class KVCache:
                 f"key dtype {key.dtype}, value dtype {value.dtype} and pool dtype "
                 f"{k_pool.dtype} must all match"
             )
-        pool_device = k_pool.device.type
         for name, tensor in (("key", key), ("value", value), ("slot_mapping", slot_mapping)):
-            if tensor.device.type != pool_device:
+            if tensor.device != k_pool.device:
                 raise ValueError(
-                    f"{name} is on {tensor.device.type}, but the pool is on {pool_device}"
+                    f"{name} is on {tensor.device}, but the pool is on {k_pool.device}"
                 )
 
         k_pool.index_copy_(0, slot_mapping, key)
@@ -159,8 +160,8 @@ def compute_num_kv_blocks(
 
     This is arithmetic on measured free memory, not a benchmark. Take the fraction of
     free memory the engine may use and divide by the bytes one block costs, rounding
-    down. The engine calls this at load time and prints the result, so the reader sees
-    what their card affords.
+    down. The engine is expected to call this at load time and print the result, so the
+    reader sees what their card affords.
 
     Raises ``ValueError`` for invalid inputs, and also when the budget cannot hold even
     one block. A pool with no room for a block cannot serve any request, so the error
@@ -179,7 +180,7 @@ def compute_num_kv_blocks(
             f"gpu_memory_utilization must be in (0, 1], got {gpu_memory_utilization!r}"
         )
 
-    usable = int(free_bytes * gpu_memory_utilization)
+    usable = int(free_bytes * float(gpu_memory_utilization))
     bytes_per_block = bytes_per_token * block_size
     num_blocks = usable // bytes_per_block
     if num_blocks < 1:

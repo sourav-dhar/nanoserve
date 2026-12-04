@@ -130,6 +130,56 @@ def test_output_dtype_follows_query_dtype():
     torch.testing.assert_close(out.float(), dense_oracle(batch), atol=3e-2, rtol=3e-2)
 
 
+def test_float16_with_large_scores_stays_finite_and_matches_dense():
+    """Scores in the millions overflow float16, so the softmax must not run in it.
+
+    Queries and keys are scaled to a magnitude of 1000, which float16 can store. Their
+    scores are far above the float16 maximum, so the output is finite only if the
+    scores are computed and normalised in float32.
+    """
+    batch = build_batch(
+        MIXED_SPECS, hq=4, hkv=2, d=8, dtype=torch.float16, device="cpu", magnitude=1000.0
+    )
+    out = run(batch)
+    assert out.dtype is torch.float16
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out.float(), dense_oracle(batch), atol=1e-2, rtol=1e-2)
+
+
+def test_attention_uses_the_requested_layer():
+    """Attention on layer 1 must read and write layer 1 only.
+
+    Layers 0 and 2 hold unrelated random K/V at the same slots. If the function used
+    another layer's pool, the output would differ from the oracle or those layers
+    would change.
+    """
+    batch = build_batch(
+        MIXED_SPECS, hq=4, hkv=2, d=8, dtype=torch.float32, device="cpu", num_layers=3, layer=1
+    )
+    kv = batch.kv
+    all_slots = torch.cat(batch.meta.context_slots)
+    gen = torch.Generator().manual_seed(123)
+    for other in (0, 2):
+        shape = (all_slots.shape[0], kv.num_kv_heads, kv.head_dim)
+        kv.write(
+            other,
+            all_slots,
+            torch.randn(shape, generator=gen),
+            torch.randn(shape, generator=gen),
+        )
+    before = {other: (kv.k_cache[other].clone(), kv.v_cache[other].clone()) for other in (0, 2)}
+
+    out = run(batch, layer=1)
+
+    torch.testing.assert_close(out, dense_oracle(batch), atol=ATOL, rtol=RTOL)
+    for other, (k_before, v_before) in before.items():
+        assert torch.equal(kv.k_cache[other], k_before), f"layer {other} keys changed"
+        assert torch.equal(kv.v_cache[other], v_before), f"layer {other} values changed"
+    keys, values = kv.gather(1, batch.meta.slot_mapping)
+    assert torch.equal(keys, batch.key)
+    assert torch.equal(values, batch.value)
+
+
 def test_attention_metadata_num_seqs():
     slots = torch.tensor([0, 1, 2], dtype=torch.int64)
     meta = AttentionMetadata(
@@ -154,6 +204,35 @@ MALFORMED = {
         "tokens",
     ),
     "query-key-head-dim-differ": (lambda b: {"query": b.query[..., :4]}, "head_dim"),
+    "zero-key-heads": (
+        lambda b: {"key": b.key[:, :0], "value": b.value[:, :0]},
+        "at least 1 head",
+    ),
+    "zero-query-heads": (lambda b: {"query": b.query[:, :0]}, "at least 1 head"),
+    "query-not-floating-point": (lambda b: {"query": b.query.long()}, "floating-point"),
+    "query-on-another-device": (lambda b: {"query": b.query.to("meta")}, "query is on"),
+    "query-len-not-an-integer": (
+        lambda b: _replace_meta(b, query_lens=[1.0, 4.0]),
+        "integer",
+    ),
+    "context-slots-int32": (
+        lambda b: _replace_meta(
+            b, context_slots=[b.meta.context_slots[0], b.meta.context_slots[1].int()]
+        ),
+        "int64",
+    ),
+    "context-slots-float": (
+        lambda b: _replace_meta(
+            b, context_slots=[b.meta.context_slots[0], b.meta.context_slots[1].float()]
+        ),
+        "int64",
+    ),
+    "context-slots-on-another-device": (
+        lambda b: _replace_meta(
+            b, context_slots=[b.meta.context_slots[0], b.meta.context_slots[1].to("meta")]
+        ),
+        "context_slots.1. is on",
+    ),
     "query-heads-not-multiple-of-kv-heads": (lambda b: {"query": b.query[:, :3]}, "multiple"),
     "cache-kv-head-count-differs": (
         lambda b: {"key": b.key[:, :1], "value": b.value[:, :1]},
@@ -221,6 +300,21 @@ def test_rejects_malformed_batches(case):
         paged_attention_reference(**call)
 
     # A rejected call must leave the pool exactly as it was, context rows included.
+    assert torch.equal(batch.kv.k_cache[0], k_before)
+    assert torch.equal(batch.kv.v_cache[0], v_before)
+
+
+@pytest.mark.mps
+def test_mps_rejects_cpu_context_slots_without_writing():
+    batch = build_batch([(5, 1), (0, 4)], hq=4, hkv=2, d=8, dtype=torch.float32, device="mps")
+    k_before = batch.kv.k_cache[0].clone()
+    v_before = batch.kv.v_cache[0].clone()
+    cpu_slots = [slots.cpu() for slots in batch.meta.context_slots]
+    meta = dataclasses.replace(batch.meta, context_slots=cpu_slots)
+
+    with pytest.raises(ValueError, match="is on"):
+        paged_attention_reference(batch.query, batch.key, batch.value, batch.kv, 0, meta, 1.0)
+
     assert torch.equal(batch.kv.k_cache[0], k_before)
     assert torch.equal(batch.kv.v_cache[0], v_before)
 

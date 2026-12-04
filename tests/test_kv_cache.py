@@ -6,6 +6,7 @@ MPS case checks that a write and a read stay on the device they were given.
 
 import math
 
+import numpy as np
 import pytest
 import torch
 
@@ -83,28 +84,33 @@ def test_gather_rejects_non_1d_slots():
         cache.gather(0, torch.zeros(2, 2, dtype=torch.int64))
 
 
-def test_write_rejects_bad_shapes():
-    cache = make_cache()
-    slots = torch.tensor([1, 2], dtype=torch.int64)
-    good = torch.ones(2, 2, 8)
-    before = cache.k_cache[0].clone()
+_SLOTS = torch.tensor([1, 2], dtype=torch.int64)
+_GOOD = torch.ones(2, 2, 8)
 
-    bad_calls = {
-        "2-D slot mapping": (slots.reshape(1, 2), good, good),
-        "int32 slot mapping": (slots.to(torch.int32), good, good),
-        "key rows differ from slot count": (slots, torch.ones(3, 2, 8), torch.ones(3, 2, 8)),
-        "wrong head count": (slots, torch.ones(2, 3, 8), torch.ones(2, 3, 8)),
-        "wrong head dim": (slots, torch.ones(2, 2, 4), torch.ones(2, 2, 4)),
-        "value shape differs from key": (slots, good, torch.ones(2, 2, 4)),
-        "key dtype differs from pool": (slots, good.to(torch.float16), good.to(torch.float16)),
-        "value dtype differs from key": (slots, good, good.to(torch.float16)),
-    }
-    for name, (s, k, v) in bad_calls.items():
-        with pytest.raises(ValueError):
-            cache.write(0, s, k, v)
-        # A rejected call must not half-write the pool.
-        assert torch.equal(cache.k_cache[0], before), name
-        assert not cache.v_cache[0].any(), name
+# Each case is (slot_mapping, key, value) for one bad write call on a CPU pool.
+BAD_WRITES = {
+    "2-D slot mapping": (_SLOTS.reshape(1, 2), _GOOD, _GOOD),
+    "int32 slot mapping": (_SLOTS.to(torch.int32), _GOOD, _GOOD),
+    "key rows differ from slot count": (_SLOTS, torch.ones(3, 2, 8), torch.ones(3, 2, 8)),
+    "wrong head count": (_SLOTS, torch.ones(2, 3, 8), torch.ones(2, 3, 8)),
+    "wrong head dim": (_SLOTS, torch.ones(2, 2, 4), torch.ones(2, 2, 4)),
+    "value shape differs from key": (_SLOTS, _GOOD, torch.ones(2, 2, 4)),
+    "key dtype differs from pool": (_SLOTS, _GOOD.to(torch.float16), _GOOD.to(torch.float16)),
+    "value dtype differs from key": (_SLOTS, _GOOD, _GOOD.to(torch.float16)),
+    "key on the meta device": (_SLOTS, _GOOD.to("meta"), _GOOD),
+    "value on the meta device": (_SLOTS, _GOOD, _GOOD.to("meta")),
+    "slot mapping on the meta device": (_SLOTS.to("meta"), _GOOD, _GOOD),
+}
+
+
+@pytest.mark.parametrize("case", BAD_WRITES, ids=list(BAD_WRITES))
+def test_write_rejects_bad_calls_and_leaves_the_pool_unchanged(case):
+    cache = make_cache()
+    slots, key, value = BAD_WRITES[case]
+    with pytest.raises(ValueError):
+        cache.write(0, slots, key, value)
+    assert not cache.k_cache[0].any()
+    assert not cache.v_cache[0].any()
 
 
 def test_bytes_per_token():
@@ -143,6 +149,18 @@ def test_compute_num_kv_blocks_arithmetic():
     # 500_000 // 1_600 is 312.5, rounded down.
     assert compute_num_kv_blocks(1_000_000, 0.5, 100, 16) == 312
     assert compute_num_kv_blocks(1_600, 1.0, 100, 16) == 1
+
+
+def test_compute_uses_the_exact_product_for_a_numpy_float32_utilization():
+    """A numpy float32 must be widened before the multiplication.
+
+    Multiplying a Python int by a numpy float32 rounds the product to float32. At this
+    size that gives a different block count from the exact product of the same value.
+    """
+    utilization = np.float32(0.9)
+    free_bytes = 3_000_000_000
+    exact = int(free_bytes * float(utilization)) // (100 * 16)
+    assert compute_num_kv_blocks(free_bytes, utilization, 100, 16) == exact
 
 
 def test_compute_raises_when_not_even_one_block_fits():

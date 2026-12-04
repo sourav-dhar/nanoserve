@@ -59,6 +59,9 @@ def build_batch(
     block_size: int = 4,
     interleave: bool = True,
     seed: int = 0,
+    num_layers: int = 1,
+    layer: int = 0,
+    magnitude: float = 1.0,
 ) -> Batch:
     """Build a pool and metadata for sequences given as ``(ctx_len, q_len)`` pairs.
 
@@ -70,20 +73,24 @@ def build_batch(
     ``seed + 1``, so the free list is a random permutation of the pool. A single
     sequence therefore gets its blocks in a scrambled order, and four extra blocks
     stay unused.
+
+    The pool has ``num_layers`` layers. The context rows are written to ``layer`` and
+    the other layers stay zero, so a test can fill them itself. ``magnitude`` scales
+    the queries and keys, which makes the attention scores large.
     """
     gen = torch.Generator().manual_seed(seed)
 
-    def rounded(*shape: int) -> torch.Tensor:
-        return torch.randn(*shape, generator=gen).to(dtype).float()
+    def rounded(*shape: int, scale: float = 1.0) -> torch.Tensor:
+        return (torch.randn(*shape, generator=gen) * scale).to(dtype).float()
 
     totals = [ctx + q for ctx, q in specs]
-    q_full = [rounded(total, hq, d) for total in totals]
-    k_full = [rounded(total, hkv, d) for total in totals]
+    q_full = [rounded(total, hq, d, scale=magnitude) for total in totals]
+    k_full = [rounded(total, hkv, d, scale=magnitude) for total in totals]
     v_full = [rounded(total, hkv, d) for total in totals]
 
     extra_blocks = 4  # never needed by any sequence, so some slots stay untouched
     num_blocks = sum(-(-total // block_size) for total in totals) + extra_blocks
-    kv = KVCache(1, num_blocks, block_size, hkv, d, dtype, device)
+    kv = KVCache(num_layers, num_blocks, block_size, hkv, d, dtype, device)
     allocator = BlockAllocator(num_blocks)
 
     # The allocator hands out blocks in the order they were freed. Allocate all of them
@@ -113,7 +120,7 @@ def build_batch(
     for table, (ctx, _), k, v in zip(tables, specs, k_full, v_full):
         if ctx:
             kv.write(
-                0,
+                layer,
                 on_device(table.slots_for_range(0, ctx)),
                 k[:ctx].to(device=device, dtype=dtype),
                 v[:ctx].to(device=device, dtype=dtype),
