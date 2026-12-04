@@ -20,8 +20,8 @@ milestones:
         prs: [39, 40, 41]
       - id: S04
         title: Loader, layers, Qwen3 forward, HF parity
-        status: todo
-        prs: []
+        status: in_progress
+        prs: [42]
       - id: S05
         title: Gemma 3 1B with real sliding window
         status: todo
