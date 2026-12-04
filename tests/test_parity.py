@@ -1,8 +1,9 @@
 """First-token and greedy-decode logit parity against Hugging Face on the real Qwen3-0.6B.
 
 These tests need the real weights (1.5 GB), so they carry the ``parity`` marker and the default
-runs skip them: ``make test-parity`` runs them. A missing checkpoint FAILS (R9) with the path
-looked at and the command that downloads it. HF runs in float32 with eager attention on the SAME
+runs deselect them (they are neither run nor skipped): ``make test-parity`` runs them. A missing
+checkpoint is a setup ERROR with a non-zero exit (R9), reporting the path looked at and the
+command that downloads it. HF runs in float32 with eager attention on the SAME
 device as our model (R14): the gate is "first-token logits match HF in FP32 on MPS and on CPU".
 Our model is freed before HF loads, so only one 2.4 GB float32 copy lives on the device at a time.
 
@@ -23,7 +24,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from nanoserve.model import build_model
-from tests.model_helpers import PagedRunner
+from tests.model_helpers import PagedRunner, hf_last_logits
 
 pytestmark = pytest.mark.parity
 
@@ -91,13 +92,6 @@ def blocks_for(total: int) -> int:
     return math.ceil(total / BLOCK) + 4
 
 
-def hf_logits(hf, ids: list[int], device: str) -> torch.Tensor:
-    """HF's float32 CPU logits for the last position of ``ids``."""
-    with torch.inference_mode():
-        logits = hf(input_ids=torch.tensor([ids], device=device)).logits
-    return logits[0, -1].float().cpu()
-
-
 def max_abs_diff(actual: torch.Tensor, expected: torch.Tensor) -> float:
     return (actual - expected).abs().max().item()
 
@@ -116,6 +110,7 @@ def assert_logits_match(
         assert diff <= tol, f"{what}: max abs diff {diff} exceeds tolerance {tol}"
         assert torch.allclose(actual, expected, rtol=0, atol=tol), what
     assert actual.argmax() == expected.argmax(), f"{what}: argmax differs"
+    # Guards the case where the tolerance is later loosened: a loose allclose alone would let the ranking drift.
     # Every one of our top-5 ids is in HF's top-5, or within tol of HF's fifth-highest logit
     # (a rank-5/6 near-tie inside float32 noise must not flip the test).
     hf_top = expected.topk(TOP_K)
@@ -147,13 +142,17 @@ def test_first_token_logits_match_hf(name, device, model_path, tokenizer):
     ids = prompt_ids(tokenizer, name)
     if name == "paragraph":
         assert len(ids) >= 40
+    if name == "single-token":
+        assert len(ids) == 1
     model, _, _ = build_model(model_path, device=device, dtype=torch.float32)
     runner = PagedRunner(model, num_blocks=blocks_for(len(ids)), block_size=BLOCK, seed=1)
     ours = runner.step({0: ids})[0]
     del runner, model
     free(device)
     hf = load_hf(model_path, device)
-    expected = hf_logits(hf, ids, device)
+    expected = hf_last_logits(hf, ids)
+    del hf  # before the asserts: a failing test must not keep a second 2.4 GB copy alive
+    free(device)
     assert_logits_match(ours, expected, FIRST_TOKEN_TOL[device, name], f"{device}/{name}")
 
 
@@ -180,6 +179,8 @@ def test_greedy_decode_steps_match_hf(device, model_path, tokenizer):
     del runner, model
     free(device)
     hf = load_hf(model_path, device)
-    for step, logits in enumerate(ours):
-        expected = hf_logits(hf, sequence[: len(ids) + step], device)
-        assert_logits_match(logits, expected, DECODE_TOL[device], f"{device}/step {step}")
+    expected = [hf_last_logits(hf, sequence[: len(ids) + step]) for step in range(len(ours))]
+    del hf  # before the asserts: a failing test must not keep a second 2.4 GB copy alive
+    free(device)
+    for step, (logits, want) in enumerate(zip(ours, expected)):
+        assert_logits_match(logits, want, DECODE_TOL[device], f"{device}/step {step}")

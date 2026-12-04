@@ -93,6 +93,6 @@ def hf_last_logits(hf, ids: list[int]) -> torch.Tensor:
     ``hf`` is already on the device the caller chose.
     """
     device = next(hf.parameters()).device
-    with torch.no_grad():
+    with torch.inference_mode():
         logits = hf(input_ids=torch.tensor([ids], device=device)).logits
     return logits[0, -1].float().cpu()
