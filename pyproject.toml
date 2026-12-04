@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nanoserve"
+version = "0.1.0.dev0"
+description = "A small LLM inference engine."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{ name = "Sourav Dhar" }]
+dependencies = [
+    "torch>=2.8",
+    "transformers>=4.56",
+    "safetensors>=0.5",
+    "numpy>=2.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.8",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/sourav-dhar/nanoserve"
+
+[project.optional-dependencies]
+bench = [
+    "vllm>=0.10; sys_platform == 'linux'",
+    "matplotlib>=3.8",
+]
+triton = [
+    "triton>=3.0; sys_platform == 'linux'",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["nanoserve"]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+addopts = "-q -m 'not parity'"
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "mps: needs an Apple MPS device",
+    "cuda: needs a CUDA device",
+    "parity: numerical parity checks against reference implementations",
+    "slow: slow tests",
+]
