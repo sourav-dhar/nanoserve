@@ -44,22 +44,27 @@ _LEVEL_ENV = "NANOSERVE_LOG_LEVEL"
 _COMMAND_TIMEOUT_S = 5
 
 
-def get_logger(name: str = _LOGGER_NAME) -> logging.Logger:
-    """Return a logger with one stderr handler. Calling it again for a name changes nothing.
+class _NanoserveHandler(logging.StreamHandler):
+    """Marks the stderr handler ``get_logger`` attached, so a repeat call can find it."""
 
-    The level comes from ``NANOSERVE_LOG_LEVEL`` (default ``INFO``). An unknown level name
-    raises ``ValueError`` before any handler is attached.
+
+def get_logger(name: str = _LOGGER_NAME) -> logging.Logger:
+    """Return a logger with one nanoserve stderr handler. A repeat call for a name does nothing.
+
+    The first call attaches the handler, sets the level, and turns propagation off. A handler
+    someone else attached earlier is left in place and does not count as ours.
+
+    The level comes from ``NANOSERVE_LOG_LEVEL`` (default ``INFO``), in any letter case.
+    ``NOTSET`` and unknown names raise ``ValueError`` before any handler is attached.
     """
     logger = logging.getLogger(name)
-    if logger.handlers:
+    if any(isinstance(handler, _NanoserveHandler) for handler in logger.handlers):
         return logger
     level_name = os.environ.get(_LEVEL_ENV, "INFO").strip().upper()
-    levels = logging.getLevelNamesMapping()
+    levels = {n: v for n, v in logging.getLevelNamesMapping().items() if n != "NOTSET"}
     if level_name not in levels:
-        raise ValueError(
-            f"{_LEVEL_ENV}={level_name!r} is not a log level; expected one of {sorted(levels)}"
-        )
-    handler = logging.StreamHandler(sys.stderr)
+        raise ValueError(f"{_LEVEL_ENV} is not a log level; expected one of {sorted(levels)}")
+    handler = _NanoserveHandler(sys.stderr)
     handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
     logger.setLevel(levels[level_name])
@@ -72,8 +77,8 @@ def log_json(
 ) -> None:
     """Emit one line made of an event name and a JSON payload.
 
-    When ``level`` is disabled for this logger we return before serializing, so a
-    per-step call costs almost nothing in a run that does not want it.
+    When ``level`` is disabled for this logger we return before the JSON encoding, so the
+    fields are never serialized for a call that will not be logged.
     """
     if not logger.isEnabledFor(level):
         return
@@ -88,7 +93,8 @@ def log_step(logger: logging.Logger, **fields: Any) -> None:
 def _run(cmd: list[str]) -> str | None:
     """Run a command and return its stripped stdout, or None when it cannot be read.
 
-    None covers a missing executable, a non-zero exit, a timeout, and empty output. The
+    None covers a missing executable, a non-zero exit, a timeout, output that is not valid
+    text, and empty output. The
     lookup goes through ``shutil`` at call time so tests can replace it.
     """
     if shutil.which(cmd[0]) is None:
@@ -97,7 +103,7 @@ def _run(cmd: list[str]) -> str | None:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=_COMMAND_TIMEOUT_S, check=False
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
         return None
     if proc.returncode != 0:
         return None
@@ -115,8 +121,14 @@ def env_stamp() -> dict[str, Any]:
     """Collect the environment fields that accompany every measured number.
 
     The result has exactly the keys in ``ENV_STAMP_KEYS``. A field we cannot read is
-    ``None`` rather than a guess. The CUDA fields are filled only when torch reports a
-    CUDA device, ``chip`` only on macOS, and no environment variable's value is recorded.
+    ``None`` rather than a guess. The CUDA fields (``cuda``, ``gpu_name``, ``gpu_memory_gb``,
+    ``gpu_capability``) are filled only when torch reports a CUDA device; ``nvidia_driver`` is
+    the exception, read from ``nvidia-smi`` whether or not torch sees a device. ``chip`` is
+    filled only on macOS, and no environment variable's value is recorded.
+
+    When torch reports a CUDA device, reading its properties initializes CUDA in the calling
+    process. Call this before forking workers only if that is acceptable, because a CUDA
+    context does not survive a fork.
     """
     stamp: dict[str, Any] = dict.fromkeys(ENV_STAMP_KEYS)
     stamp["python"] = platform.python_version()
@@ -140,7 +152,7 @@ def env_stamp() -> dict[str, Any]:
             stamp["gpu_capability"] = f"{props.major}.{props.minor}"
 
     driver = _run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"])
-    # With several GPUs nvidia-smi prints one line each; the stamp describes device 0.
+    # With several GPUs nvidia-smi prints one line each, and every line is the same host driver.
     stamp["nvidia_driver"] = driver.splitlines()[0].strip() if driver else None
     if platform.system() == "Darwin":
         stamp["chip"] = _run(["sysctl", "-n", "machdep.cpu.brand_string"])
