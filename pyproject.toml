@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -58,10 +58,10 @@ target-version = "py312"
 
 [tool.ruff.format]
 # docs embed non-formatted example snippets (plans); do not reformat them
-exclude = ["*.md"]
+exclude = ["docs/superpowers/**"]
 
 [tool.pytest.ini_options]
-addopts = "-q -m 'not parity'"
+addopts = "-q --strict-markers -m 'not parity'"
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
 markers = [

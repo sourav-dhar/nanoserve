@@ -15,5 +15,5 @@ def pytest_collection_modifyitems(config, items):
     }
     for item in items:
         for marker, (available, skip) in skips.items():
-            if marker in item.keywords and not available:
+            if item.get_closest_marker(marker) and not available:
                 item.add_marker(skip)

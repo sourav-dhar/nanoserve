@@ -11,6 +11,8 @@ env/
 
 # Environment and secrets — never commit these
 .env
+.env.*
+!.env.example
 *.key
 *.token
 
@@ -43,5 +45,4 @@ docs/RESULTS.local.md
 .superpowers/
 artifacts/
 *.mp4
-!docs/media/
 !docs/media/**/*.mp4
