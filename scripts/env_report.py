@@ -4,9 +4,10 @@ Two jobs. First, emit the environment stamp (GPU, driver, CUDA, torch, vLLM) tha
 accompany every measured number, plus whether the credentials a run may need are present.
 Second, compute the single-stream decode roofline: the per-token weight-read floor is
 ``weight_bytes / bandwidth``, which sets a ceiling on single-stream tokens/second. That is
-arithmetic from a datasheet bandwidth, not a benchmark, and it is labelled as such. The output records where the bandwidth came from: pinned in ``FACTS.md`` section 3, or
-the figure you passed with ``--bandwidth-gbps``. It exists to show why batching, not a
-faster single stream, is the only way to use the GPU.
+arithmetic from a datasheet bandwidth, not a benchmark, and it is labelled as such. The output
+records where the bandwidth came from: pinned in ``FACTS.md`` section 3, or the figure you
+passed with ``--bandwidth-gbps``. It exists to show why batching, not a faster single stream,
+is the only way to use the GPU.
 
 Only the GPUs pinned in ``FACTS.md`` section 3 are recognised. For any other GPU, including
 the Kaggle T4, pass ``--bandwidth-gbps`` from the datasheet.

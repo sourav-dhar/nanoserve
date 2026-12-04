@@ -1,4 +1,5 @@
 import math
+import os
 import pathlib
 import shutil
 import subprocess
@@ -144,6 +145,7 @@ def test_help_says_dot_env_is_not_loaded_automatically():
     proc = subprocess.run(
         [sys.executable, "-OO", "scripts/env_report.py", "--help"],  # survives stripped docstrings
         cwd=ROOT,
+        env={**os.environ, "COLUMNS": "200"},  # argparse wraps by terminal width
         capture_output=True,
         text=True,
         check=False,
