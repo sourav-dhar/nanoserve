@@ -216,6 +216,13 @@ def test_check_stop_reasons():
     assert seq.check_stop(eos_token_id=99)
     assert seq.finish_reason == "stop"
 
+    # EOS on the last allowed token reports "stop" too, not "length".
+    seq = make_seq(max_tokens=1)
+    seq.append_output_token(99)
+    assert seq.check_stop(eos_token_id=99)
+    assert seq.status is SequenceStatus.FINISHED_STOPPED
+    assert seq.finish_reason == "stop"
+
 
 def test_check_stop_does_not_overwrite_a_finished_sequence():
     # An abort can land between schedule() and the engine's post-processing.

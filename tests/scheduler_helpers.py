@@ -1,4 +1,4 @@
-"""A fake engine loop and the scheduler's invariants, shared by the scheduler tests.
+"""A fake engine loop, the scheduler's invariants, and builders, shared by the scheduler tests.
 
 ``FakeEngine`` does what the real engine step will do around ``Scheduler.schedule()``:
 decide whether each scheduled sequence samples (before advancing, as the model runner
@@ -8,14 +8,83 @@ no tensors are involved, so the real admission, chunking, and preemption paths r
 ``check_invariants`` states what must hold after every ``schedule()`` call, the
 bookkeeping ones and the liveness ones, so the loop checks them on every step of every
 workload and a test only needs to say what is special about its scenario. This lives in
-its own module because ``tests/conftest.py`` stays self-contained.
+its own module because ``tests/conftest.py`` stays self-contained. The builders
+(``make_scheduler``, ``make_seq``, ``place_running``, ``snapshot``) and the two named
+admission fixtures (``FIXTURES``, ``fixture_scheduler``) are used by both
+``test_scheduler.py`` and ``test_scheduler_schedule.py``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from nanoserve.scheduler import Scheduler, SchedulerOutput, Sequence
+from nanoserve.config import SamplingParams
+from nanoserve.kv import BlockAllocator, BlockTable
+from nanoserve.scheduler import (
+    Scheduler,
+    SchedulerOutput,
+    SchedulerPolicy,
+    Sequence,
+    SequenceStatus,
+)
+
+BLOCK_SIZE = 5
+
+# Two pools that let each admission limit fire alone: the *length* one has 12 blocks of 5
+# (60 tokens) and ``max_model_len`` 40, so the pool never binds below the model length; the
+# *pool* one has 7 blocks (35 tokens) and ``max_model_len`` 200, so the model length never
+# binds. Values are ``(num_blocks, max_model_len)``.
+FIXTURES = {"length": (12, 40), "pool": (7, 200)}
+
+
+def make_scheduler(
+    num_blocks,
+    max_model_len,
+    *,
+    max_num_batched_tokens=64,
+    max_num_seqs=3,
+    block_size=BLOCK_SIZE,
+    **policy,
+):
+    policy = SchedulerPolicy(
+        max_num_seqs=max_num_seqs,
+        max_num_batched_tokens=max_num_batched_tokens,
+        block_size=block_size,
+        max_model_len=max_model_len,
+        **policy,
+    )
+    return Scheduler(policy, BlockAllocator(num_blocks), block_size)
+
+
+def fixture_scheduler(name):
+    """A scheduler built from the ``FIXTURES`` row ``name``."""
+    return make_scheduler(*FIXTURES[name])
+
+
+def make_seq(prompt_len=7, max_tokens=4, request_id=None, **sampling):
+    return Sequence(
+        list(range(100, 100 + prompt_len)),
+        SamplingParams(max_tokens=max_tokens, **sampling),
+        request_id,
+    )
+
+
+def place_running(scheduler, seq, num_tokens):
+    """Do by hand what ``schedule()`` will do: a table with blocks, and a running slot."""
+    seq.block_table = BlockTable(scheduler.allocator, scheduler.block_size)
+    seq.block_table.allocate_for(num_tokens)
+    seq.num_computed_tokens = num_tokens
+    seq.status = SequenceStatus.RUNNING
+    scheduler.running.append(seq)
+
+
+def snapshot(scheduler):
+    return (
+        list(scheduler.waiting),
+        list(scheduler.running),
+        scheduler.allocator.num_used_blocks,
+        scheduler.allocator.num_free_blocks,
+    )
 
 
 def default_sample_token(seq: Sequence, step: int) -> int:

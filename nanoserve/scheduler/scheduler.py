@@ -32,6 +32,10 @@ from nanoserve.scheduler.policy import SchedulerPolicy
 from nanoserve.scheduler.request import Sequence, SequenceStatus
 
 
+def _ceil_div(numerator: int, denominator: int) -> int:
+    return -(-numerator // denominator)
+
+
 class RequestTooLargeError(ValueError):
     """A request that no schedule could ever run.
 
@@ -103,7 +107,7 @@ class Scheduler:
         token's KV is never written, so the sequence holds at most ``P + M - 1`` tokens.
         """
         longest = seq.prompt_len + seq.sampling_params.max_tokens - 1
-        return -(-longest // self.block_size)
+        return _ceil_div(longest, self.block_size)
 
     def check_admissible(self, seq: Sequence) -> None:
         """Raise :class:`RequestTooLargeError` if no schedule could ever run ``seq``.
@@ -239,7 +243,9 @@ class Scheduler:
 
         The table is freed before ``reset_for_recompute`` (which refuses a sequence that
         still holds blocks), and the sequence goes to the front, so it is admitted before
-        every request that arrived after it.
+        every request that arrived after it. Precondition: ``schedule()`` has already taken
+        ``seq`` out of ``running`` (it is in neither queue when this is called); this method
+        only puts it into ``waiting``.
         """
         if seq.block_table is not None:
             seq.block_table.free()
@@ -251,21 +257,30 @@ class Scheduler:
         """Decide one step: which sequences run, and for how many tokens each.
 
         The scheduled sequences come in this order: the running ones, oldest first, then
-        the newly admitted ones, in arrival order. Every sequence gets at least one
-        token, and the total stays within ``max_num_batched_tokens``. A sequence that is
-        left out of the output still keeps its place and its blocks, except those listed
-        as preempted. ``len(running)`` never exceeds ``max_num_seqs``.
+        the newly admitted ones, in arrival order. Every scheduled sequence gets at least
+        one token, and the total stays within ``max_num_batched_tokens``. A running
+        sequence that is left out of the output keeps its place and its blocks; the
+        sequences evicted this step are only counted, in ``num_preempted``, and now sit
+        at the front of ``waiting``. ``len(running)`` never exceeds ``max_num_seqs``.
 
         Block pre-checks use ``blocks_needed_to_add`` against the free count, so
         :class:`~nanoserve.kv.block_allocator.OutOfBlocksError` cannot escape, and
         nothing here catches an error from the allocator. Raises ``RuntimeError`` if the
         oldest running sequence cannot get its blocks even with every other sequence
-        evicted, which means the pool is smaller than admission promised.
+        evicted, which means the pool is smaller than admission promised, and, before
+        changing anything, if a finished sequence is still in ``running``: the engine must
+        call ``free_finished`` right after ``check_stop``.
         """
         policy = self.policy
         allocator = self.allocator
         output = SchedulerOutput()
 
+        for seq in self.running:
+            if seq.status.is_finished:
+                raise RuntimeError(
+                    f"finished sequence {seq.request_id!r} ({seq.status.value}) is still in "
+                    "running: the engine must call free_finished right after check_stop"
+                )
         for seq in (*self.running, *self.waiting):
             seq.num_scheduled_tokens = 0
 
@@ -327,7 +342,9 @@ class Scheduler:
                 chunk = min(to_process, budget, room)
             else:
                 chunk = to_process
-                if chunk > budget or -(-chunk // self.block_size) > allocator.num_free_blocks:
+                # S18's prefix and shared blocks will change this block count: part of the
+                # prompt will then already be resident.
+                if chunk > budget or _ceil_div(chunk, self.block_size) > allocator.num_free_blocks:
                     break
             if chunk <= 0:
                 break
