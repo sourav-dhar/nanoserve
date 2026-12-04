@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Environment and secrets — never commit these
+.env
+.env.*
+!.env.example
+*.key
+*.token
+
+# Model weights and tokenizer downloads (pull them with scripts/download_model.py)
+models/
+*.safetensors
+*.gguf
+*.bin
+
+# Benchmark outputs: bench/results/*.json is COMMITTED (the README results table and
+# docs/RESULTS.md are generated from it). Raw and large outputs go under artifacts/ (ignored below).
+docs/RESULTS.local.md
+
+# Rendered figures land in docs/figures/ via gen_figures.py; keep the source
+# markdown, regenerate the PNGs. Uncomment the next line to keep PNGs out of git.
+# docs/figures/*.png
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Test and tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# nanoserve additions
+.superpowers/
+artifacts/
+*.mp4
+!docs/media/**/*.mp4

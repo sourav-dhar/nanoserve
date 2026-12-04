@@ -1,0 +1,32 @@
+name: Performance
+description: A performance hypothesis to test or an optimization to land
+labels: [perf]
+body:
+  - type: textarea
+    id: hypothesis
+    attributes:
+      label: Hypothesis
+      description: What do you expect to get faster or smaller, and why.
+    validations:
+      required: true
+  - type: input
+    id: metric
+    attributes:
+      label: Metric
+      description: For example tokens/s, time to first token, p95 latency, peak memory.
+    validations:
+      required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Baseline
+      description: Current number, device, and the exact command that produced it.
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Target
+      description: The number that counts as success.
+    validations:
+      required: true
