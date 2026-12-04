@@ -22,8 +22,10 @@ Importing this module touches no accelerator. Availability checks and the BF16 p
 only when the functions are called. Building an ``EngineConfig`` calls them in the calling
 process: with a CUDA device and no explicit dtype, ``torch.cuda.is_bf16_supported`` calls
 ``torch.cuda.current_device()``, which initializes CUDA, and on MPS the BF16 probe runs a
-small matmul. A CUDA context does not survive a fork, so build the config in the process
-that will own the device, or pass ``dtype`` explicitly to skip the CUDA dtype check.
+small matmul. Even with an explicit dtype, ``resolve_device`` calls ``torch.cuda.is_available()``,
+which by default also initializes CUDA and so poisons a later fork (torch's documented
+``PYTORCH_NVML_BASED_CUDA_CHECK=1`` avoids that for the availability check only). A CUDA
+context does not survive a fork, so build the config in the process that will own the device.
 """
 
 from __future__ import annotations
@@ -103,14 +105,12 @@ _SEED_MIN, _SEED_MAX = -(2**63), 2**64 - 1
 
 
 def _is_int(value: object) -> bool:
-    """True for ``int`` and for integer-like values such as numpy integers, never for bool."""
-    if isinstance(value, bool):
-        return False
-    try:
-        operator.index(value)
-    except TypeError:
-        return False
-    return True
+    """True for ``int`` and numpy integers, never for bool.
+
+    Anything else that merely defines ``__index__`` is refused, such as a 0-d torch tensor,
+    because ``torch.tensor(True)`` would otherwise slip past the rule that bool is not an int.
+    """
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
 def _require_int(name: str, value: object, *, optional: bool = False) -> int | None:
@@ -297,8 +297,8 @@ class SamplingParams:
     cumulative probability reaches ``top_p``. A ``top_p`` below ``1.0`` keeps only that
     smallest set (nucleus sampling), and ``1.0`` disables the cut. ``max_tokens`` and
     ``top_k`` must be integers. ``stop`` holds strings that end generation and
-    ``stop_token_ids`` holds token ids that do; this class only validates them and does no
-    matching.
+    ``stop_token_ids`` holds token ids that do, each a non-negative integer that fits an int64
+    and is stored as a plain ``int``; this class only validates them and does no matching.
     """
 
     max_tokens: int = 128
@@ -336,9 +336,12 @@ class SamplingParams:
             isinstance(item, str) and item for item in self.stop
         ):
             raise ValueError(f"stop must be a list of non-empty strings, got {self.stop!r}")
-        if not isinstance(self.stop_token_ids, list) or not all(
-            _is_int(item) and item >= 0 for item in self.stop_token_ids
+        ids = self.stop_token_ids
+        if not isinstance(ids, list) or not all(
+            _is_int(item) and 0 <= operator.index(item) <= _INT64_MAX for item in ids
         ):
             raise ValueError(
-                f"stop_token_ids must be a list of non-negative ints, got {self.stop_token_ids!r}"
+                "stop_token_ids must be a list of ints from 0 to 2**63 - 1, "
+                f"got {self.stop_token_ids!r}"
             )
+        self.stop_token_ids = [operator.index(item) for item in ids]

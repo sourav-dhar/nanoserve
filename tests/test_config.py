@@ -84,16 +84,30 @@ def test_default_dtype_cpu_and_unknown():
 @pytest.mark.mps
 def test_mps_smoke_with_explicit_device():
     device = resolve_device("mps")
-    dtype = default_dtype(device)
     assert device == "mps"
-    # The rule is "BF16 when the probe succeeds", so this line also fails on an MPS machine whose
-    # macOS or torch build lacks BF16 matmul. That is deliberate for the M6 this project is
-    # developed on, where it catches a probe that always returns False. Skip it elsewhere.
-    if not config._mps_supports_bf16():
-        pytest.skip("this MPS build has no BF16 matmul, so R1 correctly picks FP32")
+    _skip_unless_mps_has_bf16()
+    # The skip above comes from an inline matmul, not from the cached probe under test. When
+    # BF16 works here, R1 requires BF16, so a probe that wrongly returns False fails this line.
+    dtype = default_dtype(device)
     assert dtype is torch.bfloat16
     x = torch.randn(8, 8, device=device, dtype=dtype)
     assert torch.isfinite(x @ x).all().item()
+
+
+def _skip_unless_mps_has_bf16() -> None:
+    """Skip when a BF16 matmul on MPS fails, judged without the code under test."""
+    try:
+        x = torch.ones(2, 2, device="mps", dtype=torch.bfloat16)
+        (x @ x).cpu()
+    except (RuntimeError, TypeError) as exc:
+        pytest.skip(f"this MPS build cannot run a BF16 matmul ({exc}), so R1 correctly picks FP32")
+
+
+@pytest.mark.mps
+def test_real_mps_bf16_probe_agrees_with_an_inline_matmul():
+    _skip_unless_mps_has_bf16()
+    config._mps_supports_bf16.cache_clear()  # look at the real probe, not an earlier result
+    assert config._mps_supports_bf16() is True
 
 
 ENV_VARS = (
@@ -160,6 +174,7 @@ def test_engine_config_unavailable_device_raises(cpu_only):
         ({"block_size": True}, "block_size must be an integer"),
         ({"block_size": 16.0}, "block_size must be an integer"),
         ({"block_size": "16"}, "block_size must be an integer"),
+        ({"block_size": torch.tensor(16)}, "block_size must be an integer"),
         ({"max_num_seqs": 2.5}, "max_num_seqs must be an integer"),
         ({"max_num_batched_tokens": False}, "max_num_batched_tokens must be an integer"),
         ({"max_model_len": 1.5}, "max_model_len must be an integer"),
@@ -284,6 +299,15 @@ def test_sampling_params_greedy():
         ({"seed": True}, "seed must be an integer"),
         ({"seed": 2**70}, "seed must be between"),
         ({"seed": -(2**63) - 1}, "seed must be between"),
+        # Token ids are non-negative and must fit an int64 tensor.
+        ({"stop_token_ids": [2**63]}, "stop_token_ids"),
+        ({"stop_token_ids": [1.0]}, "stop_token_ids"),
+        ({"stop_token_ids": [np.bool_(True)]}, "stop_token_ids"),
+        ({"stop_token_ids": [torch.tensor(3)]}, "stop_token_ids"),  # has __index__, is no int
+        ({"stop_token_ids": [torch.tensor(True)]}, "stop_token_ids"),  # must not pass as an int
+        ({"stop_token_ids": 5}, "stop_token_ids"),
+        ({"max_tokens": torch.tensor(8)}, "max_tokens must be an integer"),
+        ({"seed": torch.tensor(True)}, "seed must be an integer"),
     ],
 )
 def test_sampling_params_reject_invalid(kwargs, match):
@@ -301,18 +325,16 @@ def test_sampling_params_seed_range_matches_torch_generator():
 
 
 def test_sampling_params_accept_integer_like_values_and_numpy_scalars():
-    class Index:
-        def __init__(self, value):
-            self.value = value
+    class MyInt(int):
+        pass
 
-        def __index__(self):
-            return self.value
-
-    params = SamplingParams(max_tokens=np.int64(8), top_k=Index(5), seed=np.int64(3))
+    params = SamplingParams(max_tokens=np.int64(8), top_k=MyInt(5), seed=np.int64(3))
     assert (params.max_tokens, params.top_k, params.seed) == (8, 5, 3)
     assert all(type(v) is int for v in (params.max_tokens, params.top_k, params.seed))
     assert SamplingParams(temperature=np.float32(0.5), top_p=np.float64(0.9)).top_p == 0.9
-    assert SamplingParams(stop_token_ids=[np.int64(2)]).stop_token_ids == [2]
+    ids = SamplingParams(stop_token_ids=[np.int64(2), MyInt(7), 2**63 - 1]).stop_token_ids
+    assert ids == [2, 7, 2**63 - 1]
+    assert all(type(i) is int for i in ids)
 
 
 def test_engine_config_triton_is_accepted_on_cuda(monkeypatch):
