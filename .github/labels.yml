@@ -1,0 +1,18 @@
+- name: bug
+  color: d73a4a
+  description: Something is broken or behaves incorrectly
+- name: feature
+  color: 0e8a16
+  description: New capability or planned work
+- name: perf
+  color: fbca04
+  description: Performance investigation or optimization
+- name: infra
+  color: 5319e7
+  description: CI, tooling, and repository automation
+- name: docs
+  color: 0075ca
+  description: Documentation and README changes
+- name: test
+  color: c5def5
+  description: Tests and test infrastructure

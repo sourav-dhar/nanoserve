@@ -1,0 +1,26 @@
+name: Feature
+description: A new capability or planned piece of work
+labels: [feature]
+body:
+  - type: input
+    id: design-doc
+    attributes:
+      label: Design doc reference
+      description: Section of SPEC.md or a doc under docs/ that this implements.
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What should be built, and why.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: A checklist of observable outcomes that mean this is done.
+      placeholder: "- [ ] ..."
+    validations:
+      required: true
