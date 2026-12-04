@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps readme readme-check secrets check
+.PHONY: lint test test-mps test-parity readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -11,6 +11,10 @@ test:
 
 test-mps:
 	uv run pytest -m "mps and not parity"
+
+# Needs the real Qwen3-0.6B weights: uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B
+test-parity:
+	uv run pytest -m "parity and not cuda" -rs tests/test_parity.py
 
 readme:
 	uv run python scripts/readme_sync.py
