@@ -174,9 +174,15 @@ def test_mixed_batch_matches_hf(tie, device, checkpoints, hf_models):
         assert_close(actual[seq_id], hf_last_logits(hf_models[tie], ids), MIXED_TOL[device])
 
 
-# Measured maximum over the prefill and the decode step, tied / untied: CPU 1.4e-6 /
-# 1.6e-6; MPS 9.5e-7 / 9.5e-7 (the MPS prefill is bit-identical, 0).
-INDEPENDENCE_TOL = {"cpu": 2e-5, "mps": 1e-5}
+# Measured maximum absolute difference, tied / untied, on 1, 2 and 8 threads alike:
+#   prefill: CPU 4.8e-7 / 2.4e-7; MPS 0 (bit-identical, so torch.equal);
+#   decode:  CPU 1.4e-6 / 1.5e-6; MPS 9.5e-7 / 9.5e-7.
+INDEPENDENCE_TOL = {
+    ("cpu", "prefill"): 5e-6,
+    ("cpu", "decode"): 2e-5,
+    ("mps", "prefill"): 0,
+    ("mps", "decode"): 1e-5,
+}
 
 
 def test_logits_do_not_depend_on_batch_composition(tie, device, checkpoints):
@@ -193,8 +199,8 @@ def test_logits_do_not_depend_on_batch_composition(tie, device, checkpoints):
     prefill_beside = beside.step({1: others[1], 0: ids, 2: others[2]})[0]
     decode_alone = alone.step({0: [5]})[0]
     decode_beside = beside.step({1: [8], 0: [5], 2: [9]})[0]
-    assert_close(prefill_beside, prefill_alone, INDEPENDENCE_TOL[device])
-    assert_close(decode_beside, decode_alone, INDEPENDENCE_TOL[device])
+    assert_close(prefill_beside, prefill_alone, INDEPENDENCE_TOL[device, "prefill"])
+    assert_close(decode_beside, decode_alone, INDEPENDENCE_TOL[device, "decode"])
 
 
 # Measured maximum absolute difference, tied / untied: CPU 9.5e-7 / 7.2e-7;
@@ -266,6 +272,11 @@ def _rope_with_local_theta(theta):
     }
 
 
+# Measured maximum absolute difference of our all-full-attention model against HF's with
+# ``layer_types`` all full (36 tokens, tied checkpoint, CPU, 1, 2 and 8 threads alike): 0.
+ALL_FULL_VS_HF_TOL = 0
+
+
 def test_layer_types_change_the_logits(checkpoints, hf_models):
     """If HF's logits did not move when the layer types, the sliding theta or the attention
     scale changed, a model that ignored them would pass the parity tests above."""
@@ -309,7 +320,7 @@ def test_layer_types_change_the_logits(checkpoints, hf_models):
     assert_close(
         all_full_logits,
         hf_last_logits(hf_variant(path, layer_types=all_full), ids),
-        PREFILL_TOL["cpu", 36],
+        ALL_FULL_VS_HF_TOL,
     )
     assert (all_full_logits - reference).abs().max().item() > floor
 
@@ -542,7 +553,7 @@ def test_build_model_from_checkpoint_dir(checkpoints, hf_models):
     assert_close(runner.step({0: ids})[0], hf_last_logits(hf_models[True], ids), BUILD_MODEL_TOL)
 
 
-def test_build_model_rejects_an_unsupported_backend(checkpoints, monkeypatch):
+def test_build_model_rejects_unsupported_backend(checkpoints, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("the checkpoint was located or loaded")
 
