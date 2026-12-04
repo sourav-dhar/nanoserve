@@ -1,0 +1,241 @@
+"""The engine: it owns the model, the paged KV pool, the scheduler and the per-request state.
+
+``LLMEngine(config)`` loads the model once, sizes the KV pool from what the device has left,
+and wires the scheduler, the model runner and the output processor around it. Requests come in
+through ``add_request`` and leave through ``abort_request`` (or, once ``step`` exists, by
+finishing). Both are for use between steps only: the engine is single-threaded.
+
+Three decisions are made here and nowhere else:
+
+- ``max_model_len`` defaults to the checkpoint's ``max_position_embeddings``; a larger explicit
+  value raises ``ValueError``. The engine keeps a resolved copy of the config
+  (``dataclasses.replace``), so the caller's config is never changed.
+- The KV pool is sized after the weights are resident. An explicit ``num_kv_blocks`` is kept.
+  Otherwise the free memory of a CUDA device is measured; MPS and CPU have no reliable free
+  memory query, so they use the named constant ``NON_CUDA_KV_BUDGET_BYTES`` and
+  ``gpu_memory_utilization`` scales that constant, not the device. A long request can therefore
+  fail with a pool-size ``RequestTooLargeError`` below ``max_model_len`` on those devices.
+- The ids that end generation are exactly ``model_config.eos_token_ids``. The tokenizer's single
+  ``eos_token_id`` is never consulted, and a checkpoint that names no EOS id is refused.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Sequence as Seq
+
+import torch
+
+from nanoserve.config import EngineConfig, SamplingParams
+from nanoserve.engine.model_runner import ModelRunner
+from nanoserve.engine.sampler import make_generator
+from nanoserve.engine.sequence import OutputProcessor
+from nanoserve.kv import BlockAllocator, KVCache, compute_num_kv_blocks
+from nanoserve.model import build_model
+from nanoserve.scheduler import Scheduler, SchedulerPolicy, Sequence
+from nanoserve.tokenizer import Tokenizer
+from nanoserve.utils.logging import get_logger, log_json
+
+NON_CUDA_KV_BUDGET_BYTES = 2 * 1024**3
+"""KV budget on MPS and CPU, where free memory cannot be read reliably (read at call time)."""
+
+
+class EngineError(RuntimeError):
+    """The engine hit a state it cannot continue from; it is not reusable afterwards."""
+
+
+def _free_kv_bytes(device: str) -> int:
+    """The memory the KV pool may be sized from: free CUDA memory, else the fixed budget."""
+    if device == "cuda":
+        return int(torch.cuda.mem_get_info()[0])
+    return NON_CUDA_KV_BUDGET_BYTES
+
+
+class EngineGenerators:
+    """The random generators of the engine: one shared, one per seeded request.
+
+    A request whose ``params.seed`` is not ``None`` (seed 0 included: the test is ``is not
+    None``, never truthiness) gets its own generator, created once and cached by request id;
+    every other request shares the generator seeded with ``engine_seed``. ``release`` drops a
+    request's generator when it finishes or is aborted, so a reused request id starts a fresh
+    stream instead of continuing the old one.
+    """
+
+    def __init__(self, engine_seed: int, device: str) -> None:
+        self.device = device
+        self.shared = make_generator(engine_seed, device)
+        self._per_request: dict[str, torch.Generator] = {}
+
+    @property
+    def num_cached(self) -> int:
+        """How many per-request generators are held."""
+        return len(self._per_request)
+
+    def for_rows(self, rows: Seq[tuple[str, SamplingParams]]) -> list[torch.Generator]:
+        """One generator per ``(request_id, params)`` row, in row order."""
+        out: list[torch.Generator] = []
+        for request_id, params in rows:
+            if params.seed is None:
+                out.append(self.shared)
+                continue
+            if request_id not in self._per_request:
+                self._per_request[request_id] = make_generator(params.seed, self.device)
+            out.append(self._per_request[request_id])
+        return out
+
+    def release(self, request_id: str) -> None:
+        """Drop a request's generator; an id with none is fine."""
+        self._per_request.pop(request_id, None)
+
+
+class LLMEngine:
+    """Model, KV pool, scheduler and request state for one process.
+
+    Attributes:
+        config: The resolved copy of the caller's config (``max_model_len`` and
+            ``num_kv_blocks`` filled in).
+        model, model_config, model_path, tokenizer: The loaded checkpoint.
+        eos_token_ids: Exactly ``model_config.eos_token_ids``.
+        max_model_len: Longest sequence (prompt plus output) a request may reach.
+        allocator, kv_cache, scheduler, runner, output_processor, generators: The parts.
+    """
+
+    def __init__(self, config: EngineConfig) -> None:
+        self.logger = get_logger()
+        # The model is built first: free memory is measured after the weights are resident.
+        self.model, self.model_config, self.model_path = build_model(
+            config.model,
+            model_dir=config.model_dir,
+            device=config.device,
+            dtype=config.dtype,
+            attention_backend=config.attention_backend,
+        )
+        self.tokenizer = Tokenizer(self.model_path)
+
+        self.eos_token_ids: tuple[int, ...] = tuple(self.model_config.eos_token_ids)
+        if not self.eos_token_ids:
+            raise ValueError(
+                f"the checkpoint at {self.model_path} names no eos_token_id in its "
+                "generation_config.json or config.json, so the engine has nothing to stop on"
+            )
+
+        limit = self.model_config.max_position_embeddings
+        max_model_len = limit if config.max_model_len is None else config.max_model_len
+        if max_model_len > limit:
+            raise ValueError(
+                f"max_model_len ({max_model_len}) exceeds the checkpoint's "
+                f"max_position_embeddings ({limit})"
+            )
+        self.max_model_len = max_model_len
+
+        kv_budget_bytes: int | None = None
+        num_blocks = config.num_kv_blocks
+        if num_blocks is None:
+            kv_budget_bytes = _free_kv_bytes(config.device)
+            bytes_per_token = (
+                2
+                * self.model.num_layers
+                * self.model.num_kv_heads
+                * self.model.head_dim
+                * (torch.finfo(config.dtype).bits // 8)
+            )
+            num_blocks = compute_num_kv_blocks(
+                kv_budget_bytes, config.gpu_memory_utilization, bytes_per_token, config.block_size
+            )
+        self.config = dataclasses.replace(
+            config, max_model_len=max_model_len, num_kv_blocks=num_blocks
+        )
+
+        self.allocator = BlockAllocator(num_blocks)
+        self.kv_cache = KVCache(
+            num_layers=self.model.num_layers,
+            num_blocks=num_blocks,
+            block_size=config.block_size,
+            num_kv_heads=self.model.num_kv_heads,
+            head_dim=self.model.head_dim,
+            dtype=config.dtype,
+            device=config.device,
+        )
+        self.scheduler = Scheduler(
+            SchedulerPolicy.from_engine_config(self.config), self.allocator, config.block_size
+        )
+        self.runner = ModelRunner(self.model, self.kv_cache)
+        self.output_processor = OutputProcessor(self.tokenizer, self.eos_token_ids)
+        self.generators = EngineGenerators(config.seed, config.device)
+        self._seqs: dict[str, Sequence] = {}
+
+        fields = {} if kv_budget_bytes is None else {"kv_budget_bytes": kv_budget_bytes}
+        log_json(
+            self.logger,
+            "engine_ready",
+            model=config.model,
+            num_kv_blocks=num_blocks,
+            block_size=config.block_size,
+            max_model_len=max_model_len,
+            device=config.device,
+            dtype=str(config.dtype),
+            **fields,
+        )
+
+    # --- request lifecycle ---
+    def add_request(
+        self,
+        prompt: str | None = None,
+        sampling_params: SamplingParams | None = None,
+        request_id: str | None = None,
+        prompt_token_ids: list[int] | None = None,
+    ) -> Sequence:
+        """Queue a request given as text or as token ids (exactly one of the two).
+
+        ``prompt`` is encoded with the tokenizer's special tokens (a Gemma prompt gets its one
+        BOS), so text that was already rendered through a chat template would get a second BOS;
+        pass the ids of ``Tokenizer.apply_chat_template`` as ``prompt_token_ids`` instead.
+        ``sampling_params=None`` means ``SamplingParams()``.
+
+        The call is atomic: it raises ``ValueError`` (both or neither prompt, an empty prompt,
+        an id outside the vocabulary in the prompt or in ``stop_token_ids``, a request id that
+        is still queued or running) or ``RequestTooLargeError`` without changing the scheduler,
+        the allocator, the output processor, the generators or the request table. Call it
+        between steps only.
+        """
+        if (prompt is None) == (prompt_token_ids is None):
+            raise ValueError("pass exactly one of prompt and prompt_token_ids")
+        params = SamplingParams() if sampling_params is None else sampling_params
+        ids = self.tokenizer.encode(prompt) if prompt_token_ids is None else prompt_token_ids
+        seq = Sequence(ids, params, request_id)
+
+        vocab_size = self.model_config.vocab_size
+        for name, token_ids in (
+            ("prompt_token_ids", seq.prompt_token_ids),
+            ("stop_token_ids", seq.sampling_params.stop_token_ids),
+        ):
+            bad = [t for t in token_ids if t >= vocab_size]
+            if bad:
+                raise ValueError(
+                    f"{name} must be below the vocabulary size {vocab_size}, got {bad[0]}"
+                )
+
+        self.scheduler.add_sequence(seq)  # raises before anything else is touched
+        self.output_processor.register(seq)
+        self._seqs[seq.request_id] = seq
+        return seq
+
+    def abort_request(self, request_id: str) -> bool:
+        """Cancel a queued or running request and drop everything the engine holds for it.
+
+        Returns whether a live request was found; an unknown id returns False and changes
+        nothing. Call it between steps only (the engine is single-threaded).
+        """
+        seq = self._seqs.get(request_id)
+        if seq is None:
+            return False
+        aborted = self.scheduler.abort(request_id)
+        if aborted:
+            self.generators.release(request_id)
+            self.output_processor.cleanup(seq)
+            del self._seqs[request_id]
+        return aborted
+
+    def has_unfinished(self) -> bool:
+        """Whether any request is still queued or running."""
+        return self.scheduler.has_unfinished()
