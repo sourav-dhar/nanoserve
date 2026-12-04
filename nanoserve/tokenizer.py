@@ -48,7 +48,12 @@ class Tokenizer:
     def apply_chat_template(
         self, messages: list[dict[str, str]], add_generation_prompt: bool = True
     ) -> list[int]:
-        """Render a chat message list to token ids using the model's own template."""
+        """Render a chat message list to token ids using the model's own template.
+
+        Raises:
+            ValueError: If the tokenizer has no chat template (transformers' error); a server
+                should turn it into a client error, not a 500.
+        """
         # return_dict=False keeps the plain list of ids; transformers 5 otherwise returns a
         # BatchEncoding.
         return self.hf.apply_chat_template(
@@ -99,6 +104,24 @@ class IncrementalDetokenizer:
     leading space, such as a byte-level BPE decoder; a Metaspace-style decoder drops it from
     ``decode(out)``.
 
+    The equality also needs a decoder whose output for a prefix does not change as tokens are
+    appended, which byte-level BPE satisfies. A ByteFallback decoder (Gemma 3) renders a run of
+    ``<0xNN>`` byte tokens all at once, so a later byte that makes the run invalid turns the
+    bytes that had decoded fine into U+FFFD. The stream can then carry extra U+FFFD characters
+    compared with a one-shot decode. No valid text is lost or duplicated; only the placement
+    and count of U+FFFD differ. The engine should build the non-streaming response text from
+    the concatenated deltas, so both API paths agree by construction.
+
+    The prompt tail keeps its leading space only if the tail decodes to non-empty text; a tail
+    of only special tokens is skipped on decode, so the first delta still loses a leading
+    space there. A prompt given as token ids can also end in the middle of a glyph. Its bytes
+    then merge with the first output bytes, so the deltas can differ from ``decode(out)`` at
+    that point.
+
+    Streamed text always skips special tokens (``skip_special_tokens=True``), so a one-shot
+    ``decode(out, skip_special_tokens=False)`` can contain markers such as ``<|eos|>`` that the
+    stream never emits. There is no parameter to change this.
+
     Attributes:
         finished: Whether the stream has been flushed. Adding a token afterwards is an error.
     """
@@ -112,7 +135,9 @@ class IncrementalDetokenizer:
                 ``PROMPT_CONTEXT_TOKENS`` are used.
         """
         self._hf = hf_tokenizer
-        self._ids: list[int] = list(prompt_token_ids[-PROMPT_CONTEXT_TOKENS:])
+        self._ids: list[int] = list(
+            prompt_token_ids[-PROMPT_CONTEXT_TOKENS:] if PROMPT_CONTEXT_TOKENS > 0 else []
+        )
         self._prefix = 0
         self._read = len(self._ids)
         self._finished = False
