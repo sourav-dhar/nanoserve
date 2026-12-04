@@ -1,5 +1,9 @@
 import pathlib
 import re
+import shutil
+import subprocess
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SECRET = re.compile(
@@ -18,8 +22,20 @@ def test_env_example_has_no_secrets():
     assert not SECRET.search((ROOT / ".env.example").read_text())
 
 
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    if shutil.which("git") is None or not (ROOT / ".git").exists():
+        pytest.skip("git or a git checkout is not available")
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+
+
 def test_env_is_ignored():
-    assert ".env" in (ROOT / ".gitignore").read_text().splitlines()
+    assert _git("check-ignore", "-q", ".env").returncode == 0
+    assert ".env" not in _git("ls-files").stdout.splitlines()
+
+
+def test_bench_results_json_is_not_ignored():
+    # The README results section is generated from committed bench/results/*.json.
+    assert _git("check-ignore", "-q", "bench/results/example.json").returncode == 1
 
 
 def test_no_vizuara_branding_outside_credit():

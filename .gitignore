@@ -22,9 +22,8 @@ models/
 *.gguf
 *.bin
 
-# Benchmark outputs (regenerate with the harness; do not commit measured JSON)
-bench/results/
-*.bench.json
+# Benchmark outputs: bench/results/*.json is COMMITTED (the README results table and
+# docs/RESULTS.md are generated from it). Raw and large outputs go under artifacts/ (ignored below).
 docs/RESULTS.local.md
 
 # Rendered figures land in docs/figures/ via gen_figures.py; keep the source
