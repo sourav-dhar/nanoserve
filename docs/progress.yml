@@ -29,7 +29,7 @@ milestones:
       - id: S06
         title: Scheduler and sampler
         status: in_progress
-        prs: [46]
+        prs: [46, 47]
       - id: S07
         title: Engine step loop and golden regression
         status: todo
