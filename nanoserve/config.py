@@ -1,4 +1,4 @@
-"""Device and dtype resolution.
+"""Device and dtype resolution, engine configuration, and sampling parameters.
 
 Two rules govern what the engine runs on. The first (R1) is the default dtype. On CUDA
 we use BF16 only when the GPU supports it natively, which needs compute capability 8.0
@@ -13,6 +13,11 @@ raises ``ValueError`` instead of falling back, so a test that asks for ``"mps"``
 pass on the CPU by accident. Unknown strings, including ``"cuda:0"``, raise as well,
 because multi-GPU is a non-goal.
 
+``EngineConfig`` sizes the KV cache and the batch budgets, and ``SamplingParams`` controls
+how each request turns logits into tokens. Both validate their fields when they are built,
+so a bad value fails at construction and names the field. ``EngineConfig.from_env`` reads
+the settings listed in ``.env.example``; nothing in this module stores a secret.
+
 Importing this module touches no accelerator. Availability checks and the BF16 probe run
 only when the functions are called.
 """
@@ -20,6 +25,10 @@ only when the functions are called.
 from __future__ import annotations
 
 import functools
+import math
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import torch
 
@@ -74,3 +83,182 @@ def default_dtype(device: str) -> torch.dtype:
     if device == "cpu":
         return torch.float32
     raise ValueError(f"unknown device '{device}'; expected one of cuda, mps, cpu")
+
+
+_ALLOWED_DTYPES: tuple[torch.dtype, ...] = (torch.float32, torch.float16, torch.bfloat16)
+_ATTENTION_BACKENDS: tuple[str, ...] = ("reference", "triton")
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _env_text(name: str) -> str | None:
+    value = os.environ.get(name)
+    return value if value else None
+
+
+def _env_number(name: str, parse: Callable[[str], int | float]) -> int | float | None:
+    value = _env_text(name)
+    if value is None:
+        return None
+    try:
+        return parse(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {value!r}") from None
+
+
+@dataclass
+class EngineConfig:
+    """How the engine is sized and where the model comes from.
+
+    The three budgets that matter for serving throughput are the following.
+
+    - ``block_size`` is the number of tokens of KV cache in one physical block. Smaller
+      blocks waste less memory on the last, partly filled block of each sequence, while
+      larger blocks mean fewer block-table lookups. The default is 16.
+    - ``max_num_seqs`` is the largest number of sequences the scheduler runs at once.
+    - ``max_num_batched_tokens`` is the largest number of tokens, prefill and decode
+      together, in one forward pass. It sets the balance between prefill latency and
+      decode throughput.
+
+    ``num_kv_blocks`` is normally left as ``None`` and computed at load time from the free
+    memory after the weights are resident, using ``gpu_memory_utilization``. Set it
+    explicitly only to pin a fixed cache for a reproducible benchmark.
+
+    ``device`` and ``dtype`` are resolved in ``__post_init__``. ``"auto"`` becomes the first
+    available device (see ``resolve_device``), and ``dtype=None`` becomes the default for
+    that device (see ``default_dtype``). A dtype passed explicitly is kept as given. After
+    construction ``device`` is one of ``"cuda"``, ``"mps"``, ``"cpu"`` and ``dtype`` is one
+    of ``float32``, ``float16``, ``bfloat16``.
+
+    Only ``preemption_mode="recompute"`` exists; ``"swap"`` raises ``ValueError``. The
+    ``"triton"`` attention backend needs the resolved device to be ``"cuda"``; the check
+    does not import Triton.
+    """
+
+    model: str = "Qwen/Qwen3-0.6B"
+    model_dir: str = "./models"
+    dtype: torch.dtype | None = None
+    device: str = "auto"
+    seed: int = 0
+
+    # KV cache and batching budgets
+    block_size: int = 16
+    max_num_seqs: int = 128
+    max_num_batched_tokens: int = 8192
+    max_model_len: int | None = None  # defaults to the model's context length
+    gpu_memory_utilization: float = 0.90
+    num_kv_blocks: int | None = None  # computed from free memory when None
+
+    # Scheduler behavior
+    enable_preemption: bool = True
+    preemption_mode: str = "recompute"
+
+    # Attention backend: "reference" (pure PyTorch) or "triton" (CUDA only)
+    attention_backend: str = "reference"
+
+    def __post_init__(self) -> None:
+        self.device = resolve_device(self.device)
+        if self.dtype is None:
+            self.dtype = default_dtype(self.device)
+        if self.dtype not in _ALLOWED_DTYPES:
+            raise ValueError(f"dtype must be one of float32, float16, bfloat16, got {self.dtype}")
+        if self.block_size < 1:
+            raise ValueError(f"block_size must be at least 1, got {self.block_size}")
+        if self.max_num_seqs < 1:
+            raise ValueError(f"max_num_seqs must be at least 1, got {self.max_num_seqs}")
+        if self.max_num_batched_tokens < self.block_size:
+            raise ValueError(
+                f"max_num_batched_tokens ({self.max_num_batched_tokens}) must be at least "
+                f"block_size ({self.block_size})"
+            )
+        if self.max_model_len is not None and self.max_model_len < 1:
+            raise ValueError(f"max_model_len must be None or at least 1, got {self.max_model_len}")
+        if not 0.0 < self.gpu_memory_utilization <= 1.0:
+            raise ValueError(
+                f"gpu_memory_utilization must be in (0, 1], got {self.gpu_memory_utilization}"
+            )
+        if self.num_kv_blocks is not None and self.num_kv_blocks < 1:
+            raise ValueError(f"num_kv_blocks must be None or at least 1, got {self.num_kv_blocks}")
+        if self.preemption_mode == "swap":
+            raise ValueError("swap preemption is not implemented; use preemption_mode='recompute'")
+        if self.preemption_mode != "recompute":
+            raise ValueError(f"preemption_mode must be 'recompute', got {self.preemption_mode!r}")
+        if self.attention_backend not in _ATTENTION_BACKENDS:
+            raise ValueError(
+                f"attention_backend must be one of reference, triton, "
+                f"got {self.attention_backend!r}"
+            )
+        if self.attention_backend == "triton" and self.device != "cuda":
+            raise ValueError(
+                f"attention_backend 'triton' needs device 'cuda', but the device is '{self.device}'"
+            )
+
+    @classmethod
+    def from_env(cls, **overrides: object) -> EngineConfig:
+        """Build a config from environment variables, with keyword overrides on top.
+
+        An unset or empty variable means the field default. Overrides win over the
+        environment, and the merged values are validated together in one construction.
+        An unknown override raises ``TypeError``, and a non-numeric value raises
+        ``ValueError`` naming the variable.
+        """
+        env_values = {
+            "model": _env_text("MODEL_ID"),
+            "model_dir": _env_text("MODEL_DIR"),
+            "device": _env_text("NANOSERVE_DEVICE"),
+            "block_size": _env_number("NANOSERVE_BLOCK_SIZE", int),
+            "max_num_seqs": _env_number("NANOSERVE_MAX_NUM_SEQS", int),
+            "max_num_batched_tokens": _env_number("NANOSERVE_MAX_NUM_BATCHED_TOKENS", int),
+            "gpu_memory_utilization": _env_number("NANOSERVE_GPU_MEMORY_UTILIZATION", float),
+            "attention_backend": _env_text("NANOSERVE_ATTENTION_BACKEND"),
+        }
+        values = {name: value for name, value in env_values.items() if value is not None}
+        return cls(**{**values, **overrides})
+
+
+@dataclass
+class SamplingParams:
+    """Per-request decoding controls.
+
+    ``temperature == 0`` selects greedy decoding, in which case ``top_k`` and ``top_p`` are
+    ignored. Otherwise the logits are divided by the temperature and then truncated to the
+    ``top_k`` highest tokens (``-1`` disables this) and to the smallest set whose
+    cumulative probability reaches ``top_p`` (``1.0`` disables this, which is nucleus
+    sampling). ``stop`` holds strings that end generation and ``stop_token_ids`` holds
+    token ids that do; this class only validates them and does no matching.
+    """
+
+    max_tokens: int = 128
+    temperature: float = 1.0
+    top_k: int = -1
+    top_p: float = 1.0
+    stop: list[str] = field(default_factory=list)
+    stop_token_ids: list[int] = field(default_factory=list)
+    ignore_eos: bool = False
+    seed: int | None = None
+
+    @property
+    def is_greedy(self) -> bool:
+        return self.temperature == 0.0
+
+    def __post_init__(self) -> None:
+        if self.max_tokens < 1:
+            raise ValueError(f"max_tokens must be at least 1, got {self.max_tokens}")
+        if not (math.isfinite(self.temperature) and self.temperature >= 0.0):
+            raise ValueError(f"temperature must be finite and non-negative, got {self.temperature}")
+        if self.top_k != -1 and self.top_k < 1:
+            raise ValueError(f"top_k must be -1 or at least 1, got {self.top_k}")
+        if not 0.0 < self.top_p <= 1.0:
+            raise ValueError(f"top_p must be in (0, 1], got {self.top_p}")
+        if not isinstance(self.stop, list) or not all(
+            isinstance(item, str) and item for item in self.stop
+        ):
+            raise ValueError(f"stop must be a list of non-empty strings, got {self.stop!r}")
+        if not isinstance(self.stop_token_ids, list) or not all(
+            _is_int(item) and item >= 0 for item in self.stop_token_ids
+        ):
+            raise ValueError(
+                f"stop_token_ids must be a list of non-negative ints, got {self.stop_token_ids!r}"
+            )
