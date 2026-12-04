@@ -1,13 +1,15 @@
-"""Scheduler queues, admission control, and abort.
+"""Scheduler queues, admission control, abort, and the scheduling step.
 
 Two fixtures let each admission limit fire alone. The *length fixture* has a pool of 12
 blocks of 5 (60 tokens) and ``max_model_len`` 40, so the pool never binds below the model
 length. The *pool fixture* has a pool of 7 blocks (35 tokens) and ``max_model_len`` 200,
-so the model length never binds. ``schedule()`` arrives in a later task, so a test that
-needs a running sequence with blocks places its table and its queue slot by hand.
+so the model length never binds. The queue and admission tests place a running sequence's
+table and queue slot by hand. The ``schedule()`` tests run the fake engine loop in
+``scheduler_helpers.py``, which also asserts the scheduler's invariants on every step.
 """
 
 import pytest
+from scheduler_helpers import FakeEngine, check_invariants, run_to_completion
 
 from nanoserve.config import SamplingParams
 from nanoserve.kv import BlockAllocator, BlockTable
@@ -24,15 +26,23 @@ from nanoserve.scheduler import (
 BLOCK_SIZE = 5
 
 
-def make_scheduler(num_blocks, max_model_len, *, max_num_batched_tokens=64, **policy):
+def make_scheduler(
+    num_blocks,
+    max_model_len,
+    *,
+    max_num_batched_tokens=64,
+    max_num_seqs=3,
+    block_size=BLOCK_SIZE,
+    **policy,
+):
     policy = SchedulerPolicy(
-        max_num_seqs=3,
+        max_num_seqs=max_num_seqs,
         max_num_batched_tokens=max_num_batched_tokens,
-        block_size=BLOCK_SIZE,
+        block_size=block_size,
         max_model_len=max_model_len,
         **policy,
     )
-    return Scheduler(policy, BlockAllocator(num_blocks), BLOCK_SIZE)
+    return Scheduler(policy, BlockAllocator(num_blocks), block_size)
 
 
 @pytest.fixture
@@ -48,9 +58,11 @@ def pool_fixture():
 FIXTURES = {"length": (12, 40), "pool": (7, 200)}
 
 
-def make_seq(prompt_len=7, max_tokens=4, request_id=None):
+def make_seq(prompt_len=7, max_tokens=4, request_id=None, **sampling):
     return Sequence(
-        list(range(100, 100 + prompt_len)), SamplingParams(max_tokens=max_tokens), request_id
+        list(range(100, 100 + prompt_len)),
+        SamplingParams(max_tokens=max_tokens, **sampling),
+        request_id,
     )
 
 
@@ -460,3 +472,503 @@ def test_free_finished_requires_finished_and_is_idempotent(length_fixture):
     never_ran.status = SequenceStatus.FINISHED_ABORTED
     scheduler.free_finished(never_ran)
     assert allocator.num_used_blocks == 2
+
+
+# --- the scheduling step, through the fake engine loop ---
+#
+# Every run below goes through ``scheduler_helpers.FakeEngine``, which asserts the pool
+# accounting, the resident cap, the table lengths, and the liveness properties (a
+# non-empty output while work is queued, the oldest running sequence scheduled, the token
+# budget, whole prefills with chunking off) after every ``schedule()`` call.
+
+
+def test_single_sequence_prefill_then_decode():
+    scheduler = make_scheduler(num_blocks=8, max_model_len=100)
+    seq = make_seq(7, 4)  # 7 is not a multiple of the block size 5
+    scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler)
+
+    assert [n for n, _ in trace.chunks(seq)] == [7, 1, 1, 1]
+    assert trace.steps == 4
+    assert seq.status is SequenceStatus.FINISHED_LENGTH
+    assert seq.finish_reason == "length"
+    assert seq.output_token_ids == [(seq.seq_id * 7 + step) % 11 for step in range(4)]
+    # The last sampled token's KV is never written: 7 + 4 - 1 = 10 tokens, 2 blocks.
+    assert seq.num_computed_tokens == 10
+    assert trace.peak_used_blocks == 2
+    assert scheduler.allocator.num_used_blocks == 0
+    assert not scheduler.has_unfinished()
+
+
+def test_many_sequences_all_complete():
+    scheduler = make_scheduler(
+        num_blocks=12, max_model_len=100, block_size=3, max_num_seqs=4, max_num_batched_tokens=9
+    )
+    seqs = [make_seq(5, 6) for _ in range(10)]
+    for seq in seqs:
+        scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler)
+
+    assert [len(seq.output_token_ids) for seq in seqs] == [6] * 10
+    assert all(seq.status is SequenceStatus.FINISHED_LENGTH for seq in seqs)
+    assert scheduler.allocator.num_used_blocks == 0
+    assert len(trace.finished) == 10
+
+
+def test_stop_token_id_ends_generation():
+    scheduler = make_scheduler(num_blocks=8, max_model_len=100)
+    seq = make_seq(7, 9, stop_token_ids=[4])
+    scheduler.add_sequence(seq)
+    # Sample 9, 6, 4: the third token is a stop id.
+    tokens = iter([9, 6, 4, 8])
+    trace = run_to_completion(scheduler, sample_token=lambda seq, step: next(tokens))
+
+    assert seq.output_token_ids == [9, 6, 4]
+    assert seq.status is SequenceStatus.FINISHED_STOPPED
+    assert seq.finish_reason == "stop"
+    assert trace.steps == 3
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+def test_eos_ends_generation_unless_ignored():
+    scheduler = make_scheduler(num_blocks=12, max_model_len=100)
+    stops = make_seq(7, 9)
+    ignores = make_seq(6, 5, ignore_eos=True)
+    for seq in (stops, ignores):
+        scheduler.add_sequence(seq)
+    run_to_completion(scheduler, sample_token=lambda seq, step: 3 if step >= 2 else 1, eos=3)
+
+    assert stops.output_token_ids == [1, 1, 3]
+    assert stops.status is SequenceStatus.FINISHED_STOPPED
+    assert ignores.status is SequenceStatus.FINISHED_LENGTH
+    assert len(ignores.output_token_ids) == 5
+
+
+def test_oversize_request_rejected_does_not_hang_the_engine(pool_fixture):
+    # The end-to-end half of the roadmap gate: the request that could never run is refused
+    # at admission, and the normal request behind it finishes within a step bound.
+    scheduler = pool_fixture
+    too_big = make_seq(11, 26, request_id="too-big")
+    with pytest.raises(RequestTooLargeError):
+        scheduler.add_sequence(too_big)
+    normal = make_seq(7, 4, request_id="normal")
+    scheduler.add_sequence(normal)
+
+    trace = run_to_completion(scheduler, max_steps=4)  # one prefill and three decodes
+    assert normal.status is SequenceStatus.FINISHED_LENGTH
+    assert len(normal.output_token_ids) == 4
+    assert not scheduler.has_unfinished()
+    assert scheduler.allocator.num_used_blocks == 0
+    assert trace.steps == 4
+
+
+def test_pool_exact_request_runs_to_completion_alone(pool_fixture):
+    # P + M - 1 == 35 is exactly the pool (7 blocks of 5), and 11 is not a multiple of 5.
+    scheduler = pool_fixture
+    seq = make_seq(11, 25)
+    scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler, max_steps=25)
+
+    assert len(seq.output_token_ids) == 25
+    assert seq.status is SequenceStatus.FINISHED_LENGTH
+    assert trace.peak_used_blocks == scheduler.allocator.num_blocks
+    assert trace.preemptions == 0
+    assert scheduler.allocator.num_used_blocks == 0
+
+    # One token more is refused at admission.
+    with pytest.raises(RequestTooLargeError, match="exceeds the KV pool"):
+        scheduler.add_sequence(make_seq(11, 26))
+    assert not scheduler.has_unfinished()
+
+
+def test_chunked_prefill_splits_by_budget_and_samples_only_on_the_last_chunk():
+    scheduler = make_scheduler(num_blocks=8, max_model_len=100, max_num_batched_tokens=7)
+    seq = make_seq(20, 2)
+    scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler)
+
+    assert trace.chunks(seq) == [(7, False), (7, False), (6, True), (1, True)]
+    assert len(seq.output_token_ids) == 2
+
+
+def test_token_budget_and_every_chunk_positive():
+    scheduler = make_scheduler(
+        num_blocks=12, max_model_len=100, block_size=3, max_num_seqs=4, max_num_batched_tokens=9
+    )
+    for prompt_len, max_tokens in [(20, 5), (4, 6), (13, 3), (7, 5), (2, 6), (18, 4), (9, 5)]:
+        scheduler.add_sequence(make_seq(prompt_len, max_tokens))
+    trace = run_to_completion(scheduler)
+
+    assert trace.steps > 0
+    for output in trace.outputs:
+        assert output.num_batched_tokens <= 9
+        assert all(item.num_tokens >= 1 for item in output.scheduled)
+    # The long prompts could not have fit one step, so chunking really happened.
+    assert any(output.num_prefill for output in trace.outputs)
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+# --- fairness ---
+
+
+@pytest.mark.parametrize("max_num_seqs", [1, 3])
+def test_fcfs_admission_order(max_num_seqs):
+    scheduler = make_scheduler(
+        num_blocks=12, max_model_len=100, block_size=3, max_num_seqs=max_num_seqs
+    )
+    seqs = [make_seq(p, m) for p, m in [(8, 4), (3, 6), (11, 2), (5, 5), (2, 3), (9, 4)]]
+    for seq in seqs:
+        scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler)
+
+    assert trace.preemptions == 0  # so every admission is a first admission
+    assert [seq for record in trace.records for seq in record.admitted] == seqs
+    if max_num_seqs == 1:
+        assert trace.finished == seqs
+
+
+def test_head_of_line_is_not_bypassed():
+    # Chunking off, pool 7 blocks of 5. The runner holds 5 blocks, so 2 are free. The head
+    # needs 3 and a later request needs 2: it would fit, but it may not overtake the head.
+    scheduler = make_scheduler(num_blocks=7, max_model_len=200, enable_chunked_prefill=False)
+    engine = FakeEngine(scheduler)
+    runner = make_seq(24, 3, request_id="runner")
+    scheduler.add_sequence(runner)
+    engine.step()
+    assert scheduler.allocator.num_free_blocks == 2
+    head = make_seq(14, 2, request_id="head")
+    small = make_seq(7, 2, request_id="small")
+    scheduler.add_sequence(head)
+    scheduler.add_sequence(small)
+
+    output = engine.step()
+    assert [item.seq for item in output.scheduled] == [runner]
+    assert list(scheduler.waiting) == [head, small]
+    assert small.num_computed_tokens == 0
+
+    engine.run()
+    admitted = [seq for record in engine.trace.records for seq in record.admitted]
+    assert admitted == [runner, head, small]
+
+
+def test_running_decodes_scheduled_before_new_prefill():
+    scheduler = make_scheduler(
+        num_blocks=12, max_model_len=100, max_num_seqs=4, max_num_batched_tokens=12
+    )
+    engine = FakeEngine(scheduler)
+    a, b = make_seq(3, 8), make_seq(4, 8)
+    scheduler.add_sequence(a)
+    scheduler.add_sequence(b)
+    engine.step()  # both prefill
+    engine.step()  # both decode
+    long_prompt = make_seq(30, 2)
+    scheduler.add_sequence(long_prompt)
+
+    output = engine.step()
+    assert [(item.seq, item.num_tokens) for item in output.scheduled] == [
+        (a, 1),
+        (b, 1),
+        (long_prompt, 10),  # only what is left of the budget of 12
+    ]
+    assert not long_prompt.will_sample_this_step()
+    assert list(scheduler.running) == [a, b, long_prompt]
+
+
+def _contention_trio():
+    # Pool 6 blocks of 5; three prompts of 9 take 2 blocks each and fill the pool exactly.
+    scheduler = make_scheduler(num_blocks=6, max_model_len=200)
+    seqs = [make_seq(9, 12, request_id=name) for name in "abc"]
+    for seq in seqs:
+        scheduler.add_sequence(seq)
+    return scheduler, FakeEngine(scheduler), seqs
+
+
+def test_preemption_victim_is_the_newest_running():
+    scheduler, engine, (a, b, c) = _contention_trio()
+    engine.step()  # prefill: 2 blocks each
+    engine.step()  # decode: 10 tokens each, still 2 blocks
+    assert scheduler.allocator.num_free_blocks == 0
+
+    # The 11th token needs a third block. a asks first and the pool is empty.
+    output = engine.step()
+    assert output.num_preempted == 1
+    assert c.status is SequenceStatus.PREEMPTED
+    assert list(scheduler.waiting) == [c]
+    assert [item.seq for item in output.scheduled] == [a, b]
+    assert list(scheduler.running) == [a, b]
+    assert [seq for record in engine.trace.records for seq in record.preempted] == [c]
+
+
+def _preempted_b_scenario():
+    # Pool 6 blocks of 5, max_num_seqs 2. a and b run; c waited from the start. Both need
+    # a fourth block at the same step, and b (the newest running) is preempted for it.
+    scheduler = make_scheduler(num_blocks=6, max_model_len=200, max_num_seqs=2)
+    engine = FakeEngine(scheduler)
+    a, b, c = make_seq(9, 12, request_id="a"), make_seq(9, 12, request_id="b"), make_seq(4, 2, "c")
+    for seq in (a, b, c):
+        scheduler.add_sequence(seq)
+    for _ in range(30):  # a bound, so a scheduler that never preempts fails instead of hanging
+        engine.step()
+        if engine.trace.records[-1].preempted:
+            return scheduler, engine, (a, b, c)
+    pytest.fail("the scenario never preempted b")
+
+
+def test_preempted_sequence_keeps_output_and_resumes_before_newer_waiters():
+    scheduler, engine, (_, b, c) = _preempted_b_scenario()
+    preempting_step = engine.trace.steps - 1
+    assert engine.trace.records[-1].preempted == [b]
+
+    # c was waiting before b was evicted, and b goes ahead of it with its output intact.
+    assert list(scheduler.waiting) == [b, c]
+    assert b.status is SequenceStatus.PREEMPTED
+    assert b.block_table is None
+    assert b.num_computed_tokens == 0
+    kept = list(b.output_token_ids)
+    assert len(kept) == 7  # one from the prefill and six decodes
+    assert b.num_tokens_to_process == 9 + 7
+
+    engine.run()
+    records = engine.trace.records
+    after = [s for r in records if r.step > preempting_step for s in r.admitted]
+    assert after[0] is b  # b is re-admitted before c, which had been waiting longer
+    assert c in after
+    assert b.output_token_ids[:7] == kept
+    assert len(b.output_token_ids) == 12
+    assert b.status is SequenceStatus.FINISHED_LENGTH
+
+    # Whatever happened in between, the last re-prefill before b sampled again covers the
+    # prompt and every kept token: 9 + 7 tokens.
+    last_preempted = max(r.step for r in records if b in r.preempted)
+    resume = [
+        (item.num_tokens, sampled)
+        for record in records[last_preempted + 1 :]
+        for item, sampled in zip(record.output.scheduled, record.sampled, strict=True)
+        if item.seq is b
+    ]
+    first_sample = next(i for i, (_, sampled) in enumerate(resume) if sampled)
+    assert sum(n for n, _ in resume[: first_sample + 1]) == 9 + 7
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+def test_preempted_sequence_is_not_readmitted_in_the_same_step():
+    _, engine, (a, b, _) = _preempted_b_scenario()
+    record = engine.trace.records[-1]
+    assert record.preempted == [b]
+    # The step that preempts b schedules only older sequences, and admits nobody.
+    assert [item.seq for item in record.output.scheduled] == [a]
+    assert record.admitted == []
+    assert a.block_table.num_blocks == 4
+
+    engine.step()
+    assert b in [item.seq for item in engine.trace.records[-1].output.scheduled]
+
+
+def test_oldest_running_sequence_is_never_preempted_and_always_scheduled():
+    scheduler = make_scheduler(
+        num_blocks=8, max_model_len=100, block_size=3, max_num_seqs=4, max_num_batched_tokens=11
+    )
+    for prompt_len, max_tokens in [(5, 6), (8, 6), (6, 6), (7, 6), (5, 6), (8, 6)]:
+        scheduler.add_sequence(make_seq(prompt_len, max_tokens))
+    trace = run_to_completion(scheduler)
+
+    assert trace.preemptions > 0  # the premise: there was memory contention
+    for record in trace.records:
+        if record.oldest is not None:
+            assert record.oldest not in record.preempted
+            assert record.oldest in [item.seq for item in record.output.scheduled]
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+def test_oldest_cannot_preempt_itself_raises():
+    # R1 (b) says a request fits the pool alone. Take blocks by hand so that it no longer
+    # does: the oldest then has nobody to evict and must not evict itself or loop.
+    scheduler = make_scheduler(num_blocks=6, max_model_len=200)
+    seq = make_seq(20, 5)  # 24 tokens at most, 5 blocks
+    scheduler.add_sequence(seq)
+    engine = FakeEngine(scheduler)
+    engine.step()  # prefill: 4 blocks, 2 free
+    stolen = [scheduler.allocator.allocate(), scheduler.allocator.allocate()]
+    assert scheduler.allocator.num_free_blocks == 0
+
+    with pytest.raises(RuntimeError, match="invariant"):
+        scheduler.schedule()
+    assert len(stolen) == 2
+
+
+def test_max_num_seqs_is_a_resident_cap():
+    # This setup breaks R7's assumption on purpose, so that a running sequence goes
+    # unscheduled, which correct code makes impossible. Preemption is off, the budget is 15,
+    # and the pool has 14 blocks of 5. The stolen blocks are never given back.
+    scheduler = make_scheduler(
+        num_blocks=14,
+        max_model_len=200,
+        max_num_seqs=2,
+        max_num_batched_tokens=15,
+        enable_preemption=False,
+    )
+    engine = FakeEngine(scheduler, check=False)
+    stuck = make_seq(35, 2, request_id="stuck")
+    scheduler.add_sequence(stuck)
+    engine.step()  # a chunk of 15 tokens: 3 blocks, 11 free
+    stolen = [scheduler.allocator.allocate() for _ in range(9)]
+    assert scheduler.allocator.num_free_blocks == 2
+    waiters = [make_seq(2, 2, request_id=f"w{i}") for i in range(4)]
+    for seq in waiters:
+        scheduler.add_sequence(seq)
+
+    # stuck needs 3 more blocks for its next chunk and only 2 are free, so it stays
+    # resident and unscheduled. One resident slot is open and the 2 free blocks would
+    # admit two waiters, but the cap counts resident sequences, not scheduled ones.
+    output = engine.step()
+    assert stuck in scheduler.running
+    assert stuck not in [item.seq for item in output.scheduled]
+    assert list(scheduler.running) == [stuck, waiters[0]]
+    assert list(scheduler.waiting) == waiters[1:]
+    for _ in range(3):
+        engine.step()
+        assert len(scheduler.running) <= 2
+    assert len(stolen) == 9
+
+
+def test_no_preemption_contention_completes_without_preemption():
+    # Review Focus 2. Pool 10 blocks of 5; each request peaks at ceil(22 / 5) = 5 blocks, so
+    # two fit together exactly and three cannot. Without the reservation all three would be
+    # admitted (3 blocks each after the prefill), grow into each other, and wait for one
+    # another forever.
+    scheduler = make_scheduler(num_blocks=10, max_model_len=200, enable_preemption=False)
+    seqs = [make_seq(11, 12) for _ in range(3)]
+    for seq in seqs:
+        scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler, max_steps=40)
+
+    assert [len(seq.output_token_ids) for seq in seqs] == [12, 12, 12]
+    assert all(record.output.num_preempted == 0 for record in trace.records)
+    assert max(len(record.output.scheduled) for record in trace.records) == 2
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+def test_budget_exhausted_sequences_stay_resident_and_are_not_preempted():
+    # Four sequences are resident, then the budget is lowered by hand to 3 tokens: the
+    # three oldest take it and the newest keeps its place, its blocks, and its status.
+    scheduler = make_scheduler(num_blocks=10, max_model_len=200, max_num_seqs=4)
+    engine = FakeEngine(scheduler)
+    seqs = [make_seq(4, 5) for _ in range(4)]
+    for seq in seqs:
+        scheduler.add_sequence(seq)
+    engine.step()
+    assert list(scheduler.running) == seqs
+    scheduler.policy.max_num_batched_tokens = 3
+
+    output = engine.step()
+    assert [item.seq for item in output.scheduled] == seqs[:3]
+    assert output.num_preempted == 0
+    assert list(scheduler.running) == seqs
+    assert seqs[3].status is SequenceStatus.RUNNING
+    assert seqs[3].num_scheduled_tokens == 0
+
+    engine.run()
+    assert [len(seq.output_token_ids) for seq in seqs] == [5] * 4
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+@pytest.mark.parametrize("enable_preemption", [True, False])
+def test_chunking_off_waits_for_whole_prompt_blocks(enable_preemption):
+    # Pool 7 blocks of 5. The runner holds 5, so 2 are free. The head's prompt (14 tokens)
+    # fits the token budget and the pool, but not the blocks free right now: it waits whole
+    # instead of taking a partial chunk.
+    scheduler = make_scheduler(
+        num_blocks=7,
+        max_model_len=200,
+        enable_chunked_prefill=False,
+        enable_preemption=enable_preemption,
+    )
+    engine = FakeEngine(scheduler)
+    runner = make_seq(24, 3)
+    head = make_seq(14, 2)
+    scheduler.add_sequence(runner)
+    scheduler.add_sequence(head)
+
+    engine.step()
+    assert list(scheduler.running) == [runner]
+    engine.step()
+    assert head.num_computed_tokens == 0
+    assert head.block_table is None
+    engine.run()
+    assert engine.trace.chunks(head)[0] == (14, True)  # admitted whole, at once
+
+
+@pytest.mark.parametrize("enable_preemption", [True, False])
+def test_chunking_off_waits_for_whole_prompt_budget(enable_preemption):
+    # Budget 12. A running decode uses 1 token of it, so a head with 12 prompt tokens does
+    # not fit the 11 left. It waits; it is not admitted with 11 and chunked.
+    scheduler = make_scheduler(
+        num_blocks=12,
+        max_model_len=200,
+        max_num_batched_tokens=12,
+        enable_chunked_prefill=False,
+        enable_preemption=enable_preemption,
+    )
+    engine = FakeEngine(scheduler)
+    decoder = make_seq(2, 6)
+    scheduler.add_sequence(decoder)
+    engine.step()  # prefill of 2 tokens
+    head = make_seq(12, 1)
+    scheduler.add_sequence(head)
+
+    while not decoder.status.is_finished:
+        output = engine.step()
+        assert head not in [item.seq for item in output.scheduled]
+        assert head.num_computed_tokens == 0
+    engine.run()
+    assert engine.trace.chunks(head) == [(12, True)]  # whole, once the decoder is gone
+
+
+def test_out_of_blocks_never_escapes_schedule():
+    # The pool has exactly one block more than the largest peak, and many sequences compete
+    # for it, so the pre-check has to turn every shortage into a preemption.
+    shapes = [(11, 8), (7, 6), (9, 7), (6, 9), (8, 5), (11, 8), (5, 7), (9, 6), (10, 8)]
+    peak = max(-(-(p + m - 1) // BLOCK_SIZE) for p, m in shapes)
+    scheduler = make_scheduler(num_blocks=peak + 1, max_model_len=200, max_num_seqs=4)
+    seqs = [make_seq(p, m) for p, m in shapes]
+    for seq in seqs:
+        scheduler.add_sequence(seq)
+    trace = run_to_completion(scheduler)
+
+    assert trace.preemptions > 0
+    assert [len(seq.output_token_ids) for seq in seqs] == [m for _, m in shapes]
+    assert scheduler.allocator.num_used_blocks == 0
+
+
+def test_abort_mid_prefill_and_preempted():
+    # (a) Abort a running sequence in the middle of a chunked prefill.
+    scheduler = make_scheduler(num_blocks=12, max_model_len=100, max_num_batched_tokens=7)
+    engine = FakeEngine(scheduler)
+    long_prompt = make_seq(20, 3, request_id="long")
+    other = make_seq(4, 3, request_id="other")
+    scheduler.add_sequence(long_prompt)
+    scheduler.add_sequence(other)
+    engine.step()  # long prefills 7 of 20 tokens, other waits for budget
+    assert not long_prompt.will_sample_this_step() or long_prompt.num_computed_tokens == 7
+    assert long_prompt.block_table.num_blocks == 2
+    assert scheduler.abort("long") is True
+    assert scheduler.allocator.num_used_blocks == 0
+    assert long_prompt.status is SequenceStatus.FINISHED_ABORTED
+    assert long_prompt not in scheduler.running
+    engine.run()
+    assert len(other.output_token_ids) == 3
+    assert scheduler.allocator.num_used_blocks == 0
+
+    # (b) Abort a preempted sequence while it sits in ``waiting``.
+    scheduler, engine, (a, b, c) = _preempted_b_scenario()
+    assert b.status is SequenceStatus.PREEMPTED
+    assert scheduler.abort("b") is True
+    assert b.status is SequenceStatus.FINISHED_ABORTED
+    assert b.finish_reason == "abort"
+    assert b not in scheduler.waiting
+    assert list(scheduler.waiting) == [c]
+    engine.run()
+    assert len(a.output_token_ids) == 12
+    assert len(c.output_token_ids) == 2
+    assert scheduler.allocator.num_used_blocks == 0
+    check_invariants(scheduler)

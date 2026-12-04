@@ -11,6 +11,14 @@ refuses a request that could never run, ``abort`` cancels one wherever it sits, 
 ``free_finished`` returns a finished sequence's blocks. A request that can never run is
 refused when it arrives, with :class:`RequestTooLargeError`, because a request left in the
 queue that no step could ever schedule would hold up everything behind it.
+
+``schedule()`` decides one step in two phases. Phase A walks the running sequences,
+oldest first, and gives each its next chunk of tokens (one token for a decode, more for a
+prompt or a recompute) if the token budget and the free blocks allow; when the blocks run
+out it evicts the newest running sequence instead. Phase B then admits from the head of
+``waiting``, in arrival order and never skipping the head, with whatever budget and blocks
+are left. A step that evicted anything skips Phase B, so the sequence just evicted is not
+re-admitted into the memory shortage that evicted it.
 """
 
 from __future__ import annotations
@@ -19,6 +27,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from nanoserve.kv.block_allocator import BlockAllocator
+from nanoserve.kv.block_table import BlockTable
 from nanoserve.scheduler.policy import SchedulerPolicy
 from nanoserve.scheduler.request import Sequence, SequenceStatus
 
@@ -224,3 +233,113 @@ class Scheduler:
             self.running.remove(seq)
         if seq in self.waiting:
             self.waiting.remove(seq)
+
+    def _preempt(self, seq: Sequence) -> None:
+        """Evict a running sequence, keeping its output, and put it first in ``waiting``.
+
+        The table is freed before ``reset_for_recompute`` (which refuses a sequence that
+        still holds blocks), and the sequence goes to the front, so it is admitted before
+        every request that arrived after it.
+        """
+        if seq.block_table is not None:
+            seq.block_table.free()
+        seq.reset_for_recompute()
+        self.waiting.appendleft(seq)
+
+    # --- the scheduling step ---
+    def schedule(self) -> SchedulerOutput:
+        """Decide one step: which sequences run, and for how many tokens each.
+
+        The scheduled sequences come in this order: the running ones, oldest first, then
+        the newly admitted ones, in arrival order. Every sequence gets at least one
+        token, and the total stays within ``max_num_batched_tokens``. A sequence that is
+        left out of the output still keeps its place and its blocks, except those listed
+        as preempted. ``len(running)`` never exceeds ``max_num_seqs``.
+
+        Block pre-checks use ``blocks_needed_to_add`` against the free count, so
+        :class:`~nanoserve.kv.block_allocator.OutOfBlocksError` cannot escape, and
+        nothing here catches an error from the allocator. Raises ``RuntimeError`` if the
+        oldest running sequence cannot get its blocks even with every other sequence
+        evicted, which means the pool is smaller than admission promised.
+        """
+        policy = self.policy
+        allocator = self.allocator
+        output = SchedulerOutput()
+
+        for seq in (*self.running, *self.waiting):
+            seq.num_scheduled_tokens = 0
+
+        # Phase A: advance the running sequences, oldest first.
+        budget = policy.max_num_batched_tokens
+        unprocessed = deque(self.running)
+        self.running = []  # the sequences already walked; ``unprocessed`` is the rest
+        is_oldest = True
+        while unprocessed:
+            seq = unprocessed.popleft()
+            table = seq.block_table
+            assert table is not None
+            if budget <= 0:
+                # Resident but unscheduled; no one is evicted for a sequence with no budget.
+                self.running.append(seq)
+                is_oldest = False
+                continue
+
+            chunk = min(seq.num_tokens_to_process, budget)
+            need = table.blocks_needed_to_add(chunk)
+            while need > allocator.num_free_blocks and policy.enable_preemption and unprocessed:
+                self._preempt(unprocessed.pop())  # the newest running sequence
+                output.num_preempted += 1
+
+            if need <= allocator.num_free_blocks:
+                table.allocate_for(chunk)
+                seq.num_scheduled_tokens = chunk
+                output.scheduled.append(ScheduledSequence(seq, chunk))
+                self.running.append(seq)
+                budget -= chunk
+            elif not policy.enable_preemption:
+                self.running.append(seq)  # R7 makes this unreachable; wait for blocks
+            elif is_oldest:
+                raise RuntimeError(
+                    f"scheduler invariant broken: the oldest running sequence "
+                    f"{seq.request_id!r} needs {need} more blocks but only "
+                    f"{allocator.num_free_blocks} are free with every other sequence "
+                    "evicted, so the pool is smaller than admission assumed"
+                )
+            else:
+                self._preempt(seq)
+                output.num_preempted += 1
+            is_oldest = False
+
+        if output.num_preempted:
+            return output
+
+        # Phase B: admit from the head of ``waiting``, in order, never skipping the head.
+        reserved = sum(self.worst_case_blocks(seq) for seq in self.running)
+        while self.waiting and len(self.running) < policy.max_num_seqs and budget > 0:
+            seq = self.waiting[0]
+            if not policy.enable_preemption:
+                reserved_with_head = reserved + self.worst_case_blocks(seq)
+                if reserved_with_head > allocator.num_blocks:
+                    break
+            to_process = seq.num_tokens_to_process
+            if policy.enable_chunked_prefill:
+                room = allocator.num_free_blocks * self.block_size
+                chunk = min(to_process, budget, room)
+            else:
+                chunk = to_process
+                if chunk > budget or -(-chunk // self.block_size) > allocator.num_free_blocks:
+                    break
+            if chunk <= 0:
+                break
+
+            self.waiting.popleft()
+            seq.block_table = BlockTable(allocator, self.block_size)
+            seq.block_table.allocate_for(chunk)
+            seq.status = SequenceStatus.RUNNING
+            seq.num_scheduled_tokens = chunk
+            output.scheduled.append(ScheduledSequence(seq, chunk))
+            self.running.append(seq)
+            budget -= chunk
+            if not policy.enable_preemption:
+                reserved = reserved_with_head
+        return output
