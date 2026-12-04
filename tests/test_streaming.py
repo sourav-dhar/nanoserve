@@ -103,3 +103,31 @@ def test_first_output_token_keeps_its_leading_space():
     detok = IncrementalDetokenizer(hf, prompt_token_ids=[2])  # prompt "hello"
     assert _stream(detok, [3]) == " world"  # the reference emitted "world"
     assert hf.decode([2, 3])[len(hf.decode([2])) :] == " world"
+
+
+def test_four_byte_glyph_cut_off_inside_it_flushes_a_replacement_char(tiny):
+    # 'a' + U+1F600 is five byte-level tokens; stop after three bytes of the emoji.
+    ids = tiny.encode("a\N{GRINNING FACE}", add_special_tokens=False)
+    assert len(ids) == 5
+    cut = ids[:4]
+    detok = tiny.new_detokenizer([])
+    deltas = [detok.add_token(t, finished=(n == len(cut) - 1)) for n, t in enumerate(cut)]
+    assert deltas == ["a", "", "", "\N{REPLACEMENT CHARACTER}"]
+    assert detok.finished is True
+    assert "".join(deltas) == tiny.decode(cut) == "a\N{REPLACEMENT CHARACTER}"
+
+
+def test_four_byte_glyph_streamed_one_byte_per_token_completes(tiny):
+    ids = tiny.encode("a\N{GRINNING FACE}", add_special_tokens=False)
+    detok = tiny.new_detokenizer([])
+    deltas = [detok.add_token(t) for t in ids]
+    assert deltas == ["a", "", "", "", "\N{GRINNING FACE}"]
+
+
+def test_add_token_after_explicit_flush_raises():
+    detok = IncrementalDetokenizer(_fake([0x41, 0x42]), prompt_token_ids=[])
+    detok.add_token(0)
+    assert detok.flush() == ""
+    assert detok.finished is True
+    with pytest.raises(RuntimeError, match="already finished"):
+        detok.add_token(1)
