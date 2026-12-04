@@ -17,7 +17,7 @@ milestones:
       - id: S03
         title: Paged KV cache and reference attention
         status: in_progress
-        prs: [39]
+        prs: [39, 40]
       - id: S04
         title: Loader, layers, Qwen3 forward, HF parity
         status: todo
