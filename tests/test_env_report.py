@@ -19,6 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
         ("NVIDIA H100 80GB HBM3", 3350),
         ("NVIDIA H100 PCIe", None),
         ("NVIDIA GeForce RTX 4090", 1008),
+        ("NVIDIA GeForce RTX 4090 Laptop GPU", None),  # a different part from the pinned card
         ("Tesla T4", None),
         (None, None),
     ],

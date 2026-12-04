@@ -38,10 +38,16 @@ CREDENTIAL_VARS: tuple[str, ...] = ("HF_TOKEN", "KAGGLE_API_TOKEN")
 
 
 def match_bandwidth(gpu_name: str | None) -> int | None:
-    """Return the pinned bandwidth for a GPU name (case-insensitive substring), else None."""
+    """Return the pinned bandwidth for a GPU name (case-insensitive substring), else None.
+
+    Laptop parts share a name stem with the pinned desktop cards but have different memory,
+    so any name containing "laptop" is never matched.
+    """
     if not gpu_name:
         return None
     lowered = gpu_name.lower()
+    if "laptop" in lowered:
+        return None
     for key, bandwidth in PINNED_BANDWIDTH_GBPS.items():
         if key.lower() in lowered:
             return bandwidth
