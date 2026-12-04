@@ -207,8 +207,12 @@ def _check_default_rope(raw: dict[str, Any]) -> None:
         _check_default_rope_type(value, field_name)
 
 
-_RAW_LAYER_TYPES = ("full_attention", "sliding_attention")
-_SUPPORTED_TYPES = "gemma3_text, qwen3"
+# Defined here once: the Gemma model imports LAYER_TYPES, and the registry in
+# ``nanoserve.model`` is tested to hold exactly SUPPORTED_MODEL_TYPES (the loader cannot import
+# the registry: the models import this module).
+LAYER_TYPES = ("full_attention", "sliding_attention")
+SUPPORTED_MODEL_TYPES = ("gemma3_text", "qwen3")
+_SUPPORTED_TYPES = ", ".join(SUPPORTED_MODEL_TYPES)
 
 
 def _read_gemma_rope(raw: dict[str, Any]) -> tuple[float, float]:
@@ -233,7 +237,7 @@ def _read_gemma_rope(raw: dict[str, Any]) -> tuple[float, float]:
     full: dict[str, Any] | None = None
     sliding: dict[str, Any] | None = None
     if parameters:
-        for key in _RAW_LAYER_TYPES:
+        for key in LAYER_TYPES:
             if not isinstance(parameters.get(key), dict):
                 raise ValueError(  # noqa: TRY004
                     "rope_parameters must hold one object per layer type, 'full_attention' and "
@@ -304,7 +308,7 @@ def _read_gemma_layer_types(raw: dict[str, Any], num_layers: int) -> list[str]:
             f"layer_types has {len(layer_types)} entries but num_hidden_layers is {num_layers}"
         )
     for i, entry in enumerate(layer_types):
-        if entry not in _RAW_LAYER_TYPES:
+        if entry not in LAYER_TYPES:
             raise ValueError(
                 f"layer_types[{i}] is {entry!r}; expected 'full_attention' or 'sliding_attention'"
             )

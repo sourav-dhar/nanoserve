@@ -353,6 +353,21 @@ def test_layer_types_change_the_logits(checkpoints, hf_models):
         pytest.param({"sliding_window": 7.0}, "sliding_window", id="window-float"),
         pytest.param({"rope_local_theta": None}, "rope_local_theta", id="no-local-theta"),
         pytest.param({"query_pre_attn_scalar": None}, "query_pre_attn_scalar", id="no-attn-scalar"),
+        pytest.param({"query_pre_attn_scalar": 0}, "query_pre_attn_scalar", id="attn-scalar-zero"),
+        pytest.param({"query_pre_attn_scalar": -24}, "query_pre_attn_scalar", id="attn-scalar-neg"),
+        pytest.param(
+            {"query_pre_attn_scalar": float("nan")}, "query_pre_attn_scalar", id="attn-scalar-nan"
+        ),
+        pytest.param(
+            {"query_pre_attn_scalar": float("inf")}, "query_pre_attn_scalar", id="attn-scalar-inf"
+        ),
+        pytest.param(
+            {"query_pre_attn_scalar": True}, "query_pre_attn_scalar", id="attn-scalar-bool"
+        ),
+        pytest.param({"rope_local_theta": 0}, "rope_local_theta", id="local-theta-zero"),
+        pytest.param({"rope_local_theta": -1.0}, "rope_local_theta", id="local-theta-neg"),
+        pytest.param({"rope_local_theta": float("nan")}, "rope_local_theta", id="local-theta-nan"),
+        pytest.param({"rope_local_theta": True}, "rope_local_theta", id="local-theta-bool"),
     ],
 )
 def test_gemma3_rejects_inconsistent_config(changes, field, checkpoints):
@@ -360,6 +375,17 @@ def test_gemma3_rejects_inconsistent_config(changes, field, checkpoints):
     weights = load_weights(checkpoints[True], "cpu", torch.float32)
     with pytest.raises(ValueError, match=field):
         Gemma3ForCausalLM(weights, config, "cpu", torch.float32)
+
+
+def test_model_types_and_layer_types_are_defined_once():
+    """The registry and the loader's supported-type list cannot drift, and the Gemma model uses
+    the loader's layer-type tuple rather than its own copy."""
+    import nanoserve.model.gemma3 as gemma3_module
+    import nanoserve.model.loader as loader_module
+
+    assert set(model_package._REGISTRY) == set(loader_module.SUPPORTED_MODEL_TYPES)
+    assert gemma3_module.LAYER_TYPES is loader_module.LAYER_TYPES
+    assert set(loader_module.LAYER_TYPES) == {"full_attention", "sliding_attention"}
 
 
 def test_gemma3_rejects_a_qwen3_style_config(tmp_path_factory):

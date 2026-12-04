@@ -33,9 +33,7 @@ from nanoserve.model.layers import (
     rms_norm_gemma,
     scaled_embedding,
 )
-from nanoserve.model.loader import ModelConfig
-
-_LAYER_TYPES = ("sliding_attention", "full_attention")
+from nanoserve.model.loader import LAYER_TYPES, ModelConfig, _positive_finite
 
 _LAYER_KEYS = (
     "input_layernorm.weight",
@@ -67,9 +65,9 @@ def _check_gemma3_config(config: ModelConfig) -> None:
             f"{len(types)} entries but num_hidden_layers is {config.num_hidden_layers}"
         )
     for layer_type in types:
-        if layer_type not in _LAYER_TYPES:
+        if layer_type not in LAYER_TYPES:
             raise ValueError(
-                f"Gemma3 supports layer_types {_LAYER_TYPES}, but config.layer_types holds "
+                f"Gemma3 supports layer_types {LAYER_TYPES}, but config.layer_types holds "
                 f"{layer_type!r}"
             )
     window = config.sliding_window
@@ -77,10 +75,9 @@ def _check_gemma3_config(config: ModelConfig) -> None:
         raise ValueError(
             f"Gemma3 needs config.sliding_window to be an integer >= 1, got {window!r}"
         )
-    if config.rope_local_theta is None:
-        raise ValueError("Gemma3 needs config.rope_local_theta, which is None")
-    if config.query_pre_attn_scalar is None:
-        raise ValueError("Gemma3 needs config.query_pre_attn_scalar, which is None")
+    # the loader's check: a positive finite number (None, bool, 0, a negative and NaN raise)
+    _positive_finite(config.rope_local_theta, "Gemma3 config.rope_local_theta")
+    _positive_finite(config.query_pre_attn_scalar, "Gemma3 config.query_pre_attn_scalar")
 
 
 class Gemma3ForCausalLM(PagedCausalLM):
