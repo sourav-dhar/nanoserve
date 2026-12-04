@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps readme readme-check
+.PHONY: lint test test-mps readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -17,3 +17,11 @@ readme:
 
 readme-check:
 	uv run python scripts/readme_sync.py --check
+
+# Scan the full git history and the staged changes for secrets (needs the gitleaks binary).
+secrets:
+	gitleaks git --redact -v
+	gitleaks git --staged --redact -v
+
+# The local gate before opening a PR.
+check: lint test readme-check
