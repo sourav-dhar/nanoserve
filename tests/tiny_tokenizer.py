@@ -15,6 +15,8 @@ CHAT_TEMPLATE = (
 
 BYTEFALLBACK_ID_OFFSET = 2
 """The id of byte ``b`` in the ByteFallback fixture is ``b + BYTEFALLBACK_ID_OFFSET``."""
+BYTEFALLBACK_WORLD_ID = 258
+"""The id of the word token ``▁world`` in the ByteFallback fixture."""
 
 
 def build_tiny_tokenizer(path: pathlib.Path) -> pathlib.Path:
@@ -79,15 +81,17 @@ def build_cleanup_tokenizer(path: pathlib.Path) -> pathlib.Path:
 def build_bytefallback_tokenizer() -> PreTrainedTokenizerBase:
     """Build an in-memory SentencePiece-style tokenizer with ``<0xNN>`` byte-fallback tokens.
 
-    The vocabulary is ``<pad>`` (0), ``<eos>`` (1), and the 256 tokens ``<0x00>`` to ``<0xFF>``
-    (2 to 257), so byte ``b`` has id ``b + 2`` (``BYTEFALLBACK_ID_OFFSET``). The decoder is
+    The vocabulary is ``<pad>`` (0), ``<eos>`` (1), the 256 tokens ``<0x00>`` to ``<0xFF>``
+    (2 to 257), so byte ``b`` has id ``b + 2`` (``BYTEFALLBACK_ID_OFFSET``), and the word
+    ``▁world`` (258, ``BYTEFALLBACK_WORLD_ID``). The decoder is
     Replace + ByteFallback + Fuse, as in Gemma 3. ByteFallback renders a contiguous run of byte
-    tokens all at once: a run that ends in an invalid sequence turns every byte in it into
+    tokens all at once: a run that contains an invalid sequence turns every byte in it into
     U+FFFD, including bytes that decoded fine before the last one arrived.
     """
     vocab = {"<pad>": 0, "<eos>": 1}
     for byte in range(256):
         vocab[f"<0x{byte:02X}>"] = len(vocab)
+    vocab["▁world"] = len(vocab)
     raw = RawTokenizer(models.BPE(vocab=vocab, merges=[], byte_fallback=True))
     raw.decoder = decoders.Sequence(
         [decoders.Replace("\u2581", " "), decoders.ByteFallback(), decoders.Fuse()]

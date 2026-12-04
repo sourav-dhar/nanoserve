@@ -1,8 +1,9 @@
 """Incremental detokenization must equal a single full decode of the whole output.
 
-Streaming decodes token by token; the concatenation of those deltas must be byte-for-byte
-the same string a single decode of all the tokens would produce, even when a multi-byte
-glyph spans several tokens. We use a fake byte-level tokenizer, plus the tiny HF byte-level,
+Streaming decodes token by token. For a byte-level BPE decoder the concatenation of those
+deltas must be byte-for-byte the same string a single decode of all the tokens would produce,
+even when a multi-byte glyph spans several tokens. The ByteFallback tests pin the documented
+exceptions, where a re-rendered byte run makes the two strings differ. We use a fake byte-level tokenizer, plus the tiny HF byte-level,
 Metaspace, and ByteFallback tokenizers built offline in tests/tiny_tokenizer.py (no
 download), so the expected answer is unambiguous. Further tests check that a stream which
 finishes while text is held back (EOS, an explicit flush, an empty stream, an invalid byte
@@ -17,6 +18,7 @@ import pytest
 from nanoserve.tokenizer import IncrementalDetokenizer, Tokenizer
 from tests.tiny_tokenizer import (
     BYTEFALLBACK_ID_OFFSET,
+    BYTEFALLBACK_WORLD_ID,
     build_bytefallback_tokenizer,
     build_cleanup_tokenizer,
     build_metaspace_tokenizer,
@@ -196,18 +198,17 @@ def test_random_streams_match_the_one_shot_decode(tiny):
 
 def test_bytefallback_run_that_turns_invalid_can_add_replacement_chars():
     # A ByteFallback decoder re-renders a byte run when a later byte makes it invalid, so the
-    # stream carries more U+FFFD than the one-shot decode. No valid text is lost or repeated.
+    # stream repeats the already-emitted emoji bytes as U+FFFD and the whole string differs
+    # from the one-shot decode (5 U+FFFD plus the emoji against 6 U+FFFD). Nothing is repeated
+    # as text or lost.
     hf = build_bytefallback_tokenizer()
     offset = BYTEFALLBACK_ID_OFFSET
     # U+1F600 (F0 9F 98 80), then the first two bytes of another 4-byte glyph, cut by the end.
     ids = [b + offset for b in (0xF0, 0x9F, 0x98, 0x80, 0xF0, 0x9F)]
     detok = IncrementalDetokenizer(hf, prompt_token_ids=[])
     deltas = [detok.add_token(t, finished=(n == len(ids) - 1)) for n, t in enumerate(ids)]
-    streamed, one_shot = "".join(deltas), hf.decode(ids)
     assert deltas == ["", "", "", "\N{GRINNING FACE}", "", REPLACEMENT * 5]
-    assert one_shot == REPLACEMENT * 6  # the one-shot decode renders the whole run as invalid
-    assert _without_replacement(one_shot) == ""
-    assert _without_replacement(streamed) == "\N{GRINNING FACE}"
+    assert hf.decode(ids) == REPLACEMENT * 6  # the one-shot decode renders the whole run as invalid
 
 
 def test_bytefallback_one_shot_decode_can_lose_text_the_stream_keeps():
@@ -220,6 +221,20 @@ def test_bytefallback_one_shot_decode_can_lose_text_the_stream_keeps():
     deltas = [detok.add_token(t, finished=(n == len(ids) - 1)) for n, t in enumerate(ids)]
     assert deltas == ["A", "", "", "", "\N{GRINNING FACE}", "", "", "", REPLACEMENT * 7]
     assert hf.decode(ids) == REPLACEMENT * 9
+
+
+def test_bytefallback_stream_keeps_the_text_after_an_invalid_run():
+    # U+1F600, a lead byte, then a word token: the one-shot decode turns the byte run into
+    # U+FFFD but keeps " world", and every non-U+FFFD character of it is in the stream, in order.
+    hf = build_bytefallback_tokenizer()
+    ids = [b + BYTEFALLBACK_ID_OFFSET for b in (0xF0, 0x9F, 0x98, 0x80, 0xF0)]
+    ids.append(BYTEFALLBACK_WORLD_ID)
+    detok = IncrementalDetokenizer(hf, prompt_token_ids=[])
+    deltas = [detok.add_token(t, finished=(n == len(ids) - 1)) for n, t in enumerate(ids)]
+    assert deltas == ["", "", "", "\N{GRINNING FACE}", "", REPLACEMENT * 4 + " world"]
+    assert hf.decode(ids) == REPLACEMENT * 5 + " world"
+    kept = iter(_without_replacement("".join(deltas)))
+    assert all(ch in kept for ch in _without_replacement(hf.decode(ids)))  # in-order subsequence
 
 
 def test_bytefallback_valid_byte_runs_match_the_one_shot_decode():
@@ -236,7 +251,7 @@ def test_streaming_does_not_clean_up_spaces_before_punctuation(tmp_path):
     cleanup = Tokenizer(str(build_cleanup_tokenizer(tmp_path)))
     text = "say it . ok"
     ids = cleanup.encode(text, add_special_tokens=False)
-    assert cleanup.hf.decode(ids, clean_up_tokenization_spaces=True) == "say it. ok"  # premise
+    assert cleanup.hf.decode(ids) == "say it. ok"  # premise: cleanup is on by default here
     assert cleanup.decode(ids) == text
     assert _stream(cleanup.new_detokenizer([]), ids) == text
 
