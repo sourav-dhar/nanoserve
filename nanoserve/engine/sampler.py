@@ -30,8 +30,8 @@ import torch
 from nanoserve.config import SamplingParams, _require_seed
 
 _FP32_MAX = float(torch.finfo(torch.float32).max)
-# A temperature below this behaves as this value, so a near-zero temperature cannot divide
-# the logits into infinity.
+# A temperature below this behaves as this value. A temperature too small for float32 is
+# stored as 0.0, and dividing by it would turn the top logit's 0 into 0 / 0, which is NaN.
 _MIN_TEMPERATURE = 1e-5
 
 
@@ -41,7 +41,8 @@ class SamplingMetadata:
 
     All four are one-dimensional with one entry per row and live on the logits device:
     ``temperatures`` (float32), ``top_k`` (int64, where a value of zero or below disables the
-    cut), ``top_p`` (float32, where 1.0 disables the cut), and ``is_greedy`` (bool).
+    cut), ``top_p`` (float32, where any value of at least 1.0 disables the cut), and
+    ``is_greedy`` (bool).
     """
 
     temperatures: torch.Tensor
@@ -156,8 +157,9 @@ def _truncate_sorted(
     Top-k keeps the first ``k`` entries by rank, so ties never change the count. Top-p then
     works on the distribution renormalized over those survivors: an entry is removed when the
     probability mass before it already reaches ``top_p``, which keeps the smallest prefix
-    whose mass reaches ``top_p``. The first entry is never removed. A ``top_p`` of 1.0 skips
-    the cut, because the sum of the mass before a tail entry can round up to 1.0 and drop it.
+    whose mass reaches ``top_p``. The first entry is never removed. A ``top_p`` of at least
+    1.0 skips the cut, because the sum of the mass before a tail entry can round up to 1.0
+    and drop it.
     """
     vocab = sorted_logits.shape[-1]
     ranks = torch.arange(vocab, device=sorted_logits.device).unsqueeze(0)
