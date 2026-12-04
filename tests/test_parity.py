@@ -58,6 +58,9 @@ PARAGRAPH = (
 # result is bit-identical (the same on 1, 2 and 8 threads), so those are asserted with
 # ``torch.equal`` now. The one-token prompt is bit-identical on both devices (a one-token softmax
 # is exact).
+# Exact 0 was measured on this Mac (Apple Silicon; torch 2.15.0, transformers 5.22.2; the same
+# result on 1, 2 and 8 threads). On another machine or torch/transformers version a nonzero
+# difference means re-measure and record it per R11; do not loosen a tolerance by guess.
 MODELS = {
     "qwen3": {
         "id": "Qwen/Qwen3-0.6B",
@@ -144,6 +147,12 @@ def checkpoint(name: str) -> str:
 @pytest.fixture
 def model_path(model_name) -> str:
     return checkpoint(model_name)
+
+
+@pytest.fixture
+def gemma_path() -> str:
+    """Gemma's checkpoint for the Gemma-only window tests; a missing one is a setup ERROR."""
+    return checkpoint("gemma3")
 
 
 @functools.cache
@@ -261,6 +270,9 @@ def test_greedy_decode_steps_match_hf(model_name, device, model_path):
 # past the window.
 # Measured maximum absolute difference against HF (float32, eager, same device) at 512 / 513 / 640
 # tokens: CPU 0 / 0 / 0 (bit-identical); MPS 1.2e-4 / 4.7e-5 / 3.3e-5.
+# Exact 0 was measured on this Mac (Apple Silicon; torch 2.15.0, transformers 5.22.2; the same
+# result on 1, 2 and 8 threads). On another machine or torch/transformers version a nonzero
+# difference means re-measure and record it per R11; do not loosen a tolerance by guess.
 WINDOW_TOL = {
     ("cpu", 512): 0,
     ("cpu", 513): 0,
@@ -288,8 +300,8 @@ def window_prompt(path: str, length: int) -> list[int]:
 
 
 @pytest.mark.parametrize("length", [GEMMA_WINDOW, GEMMA_WINDOW + 1, 640])
-def test_window_boundary_prefill_matches_hf(length, device):
-    path = checkpoint("gemma3")
+def test_window_boundary_prefill_matches_hf(length, device, gemma_path):
+    path = gemma_path
     ids = window_prompt(path, length)
     model, _, _ = build_model(path, device=device, dtype=torch.float32)
     assert model.config.sliding_window == GEMMA_WINDOW
@@ -306,10 +318,10 @@ def test_window_boundary_prefill_matches_hf(length, device):
     )
 
 
-def test_long_prompt_decode_matches_hf(device):
+def test_long_prompt_decode_matches_hf(device, gemma_path):
     """A 640-token prefill, then 3 single-token decode steps that feed our own argmax: every
     step's context (640 to 643 tokens) is longer than the window."""
-    path = checkpoint("gemma3")
+    path = gemma_path
     ids = window_prompt(path, 640)
     steps = 3
     model, _, _ = build_model(path, device=device, dtype=torch.float32)
