@@ -12,7 +12,12 @@ import math
 
 import pytest
 import torch
-from transformers import Qwen3Config
+from transformers import Gemma3TextConfig, Qwen3Config
+from transformers.models.gemma3.modeling_gemma3 import (
+    Gemma3MLP,
+    Gemma3RMSNorm,
+    Gemma3TextScaledWordEmbedding,
+)
 from transformers.models.qwen3.modeling_qwen3 import (
     Qwen3MLP,
     Qwen3RMSNorm,
@@ -20,7 +25,16 @@ from transformers.models.qwen3.modeling_qwen3 import (
     apply_rotary_pos_emb,
 )
 
-from nanoserve.model.layers import apply_rope, build_rope_cache, linear, rms_norm, swiglu_mlp
+from nanoserve.model.layers import (
+    apply_rope,
+    build_rope_cache,
+    geglu_mlp,
+    linear,
+    rms_norm,
+    rms_norm_gemma,
+    scaled_embedding,
+    swiglu_mlp,
+)
 from tests.model_helpers import assert_close
 from tests.tiny_model import NORM_JITTER, TINY_DIMS
 
@@ -280,3 +294,127 @@ def test_linear_matches_hf_nn_linear(device):
     actual = linear(x.to(device), hf.weight.detach().to(device))
     assert actual.shape == (5, 64)
     assert_close(actual, expected, LINEAR_TOL[device])
+
+
+# ---------------------------------------------------------------------------------------
+# Gemma: rms_norm_gemma, geglu_mlp, scaled_embedding
+
+VOCAB = TINY_DIMS["vocab_size"]
+EMBED_SCALE = HIDDEN**0.5  # not a BF16-representable number, so the dtype of the scale matters
+
+
+def make_gemma_config() -> Gemma3TextConfig:
+    dims = {k: v for k, v in TINY_DIMS.items() if k != "rope_theta"}
+    return Gemma3TextConfig(**dims, sliding_window=7, query_pre_attn_scalar=24)
+
+
+def gemma_norm_weight(width: int, dtype=torch.float32) -> torch.Tensor:
+    """Gemma norms are ``1 + w``, so the weight is centred on 0, not on 1."""
+    return (NORM_JITTER * randn(width, seed=2)).to(dtype)
+
+
+def hf_rms_norm_gemma(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    hf = Gemma3RMSNorm(x.shape[-1], eps=EPS)
+    with torch.no_grad():
+        hf.weight.copy_(weight)
+    return hf.to(x.dtype)(x).detach()
+
+
+# Measured maximum absolute difference against HF in float32 (fixed seeds, eps 1e-5): 0 on CPU
+# for both shapes; 2.4e-7 on MPS for both.
+GEMMA_RMS_TOL = {
+    ("cpu", (5, HIDDEN)): 0,
+    ("cpu", (5, HQ, HEAD_DIM)): 0,
+    ("mps", (5, HIDDEN)): 3e-6,
+    ("mps", (5, HQ, HEAD_DIM)): 3e-6,
+}
+
+
+@pytest.mark.parametrize("shape", RMS_SHAPES, ids=str)
+def test_rms_norm_gemma_matches_hf(shape, device):
+    x = randn(*shape, seed=1)
+    weight = gemma_norm_weight(shape[-1])
+    expected = hf_rms_norm_gemma(x, weight)
+    actual = rms_norm_gemma(x.to(device), weight.to(device), EPS)
+    assert actual.shape == x.shape
+    assert_close(actual, expected, GEMMA_RMS_TOL[device, shape])
+
+
+@pytest.mark.parametrize("shape", RMS_SHAPES, ids=str)
+def test_rms_norm_gemma_bf16_matches_hf_op_order(shape):
+    """Gemma multiplies by ``1 + weight`` in float32 and casts to the input dtype last (R7).
+
+    Qwen3's order (cast, then multiply by the weight in BF16) rounds differently.
+    """
+    x = randn(*shape, seed=1, dtype=torch.bfloat16)
+    weight = gemma_norm_weight(shape[-1], torch.bfloat16)
+    expected = hf_rms_norm_gemma(x, weight)
+    actual = rms_norm_gemma(x, weight, EPS)
+    assert actual.dtype == torch.bfloat16
+    assert torch.equal(actual, expected)
+
+
+def test_rms_norm_gemma_differs_from_qwen_norm():
+    """The same input, weight and eps give clearly different results, so the wrong norm fails."""
+    x = randn(5, HIDDEN, seed=1)
+    weight = gemma_norm_weight(HIDDEN)
+    gemma = rms_norm_gemma(x, weight, EPS)
+    qwen = rms_norm(x, weight, EPS)
+    assert (gemma - qwen).abs().max().item() > 1e-3
+
+
+# Measured maximum absolute difference against HF (outputs reach about 11): 0 on CPU; 1.9e-6 on
+# MPS. The exact-GELU variant differs from HF by 1.3e-3 on CPU (measured), above ten times the
+# larger tolerance (2e-4).
+GEGLU_TOL = {"cpu": 0, "mps": 2e-5}
+
+
+def hf_geglu_mlp(device: str = "cpu"):
+    hf = Gemma3MLP(make_gemma_config())
+    with torch.no_grad():
+        for seed, proj in enumerate((hf.gate_proj, hf.up_proj, hf.down_proj), start=10):
+            proj.weight.copy_(0.2 * randn(*proj.weight.shape, seed=seed))
+    x = randn(5, HIDDEN, seed=5)
+    with torch.no_grad():
+        expected = hf(x)
+    weights = tuple(p.weight.detach() for p in (hf.gate_proj, hf.up_proj, hf.down_proj))
+    return x, expected, weights
+
+
+def test_geglu_mlp_matches_hf_mlp(device):
+    x, expected, (gate_w, up_w, down_w) = hf_geglu_mlp()
+    assert gate_w.shape == up_w.shape == (INTERMEDIATE, HIDDEN)  # (out, in), non-square
+    assert down_w.shape == (HIDDEN, INTERMEDIATE)
+    actual = geglu_mlp(x.to(device), gate_w.to(device), up_w.to(device), down_w.to(device))
+    assert actual.shape == x.shape
+    assert_close(actual, expected, GEGLU_TOL[device])
+
+
+def test_geglu_uses_the_tanh_approximation():
+    """The exact GELU gives a result that HF's ``gelu_pytorch_tanh`` MLP rules out."""
+    x, expected, (gate_w, up_w, down_w) = hf_geglu_mlp()
+    gelu = torch.nn.functional.gelu
+    gate = torch.nn.functional.linear(x, gate_w)
+    up = torch.nn.functional.linear(x, up_w)
+    exact = torch.nn.functional.linear(gelu(gate, approximate="none") * up, down_w)
+    diff = (exact - expected).abs().max().item()
+    assert diff > 10 * max(GEGLU_TOL.values())
+
+
+# Measured maximum absolute difference against HF: 0 for float32 and bfloat16 on CPU.
+EMBED_DTYPES = [torch.float32, torch.bfloat16]
+
+
+@pytest.mark.parametrize("dtype", EMBED_DTYPES, ids=str)
+def test_scaled_embedding_matches_hf(dtype):
+    hf = Gemma3TextScaledWordEmbedding(VOCAB, HIDDEN, padding_idx=0, embed_scale=EMBED_SCALE)
+    with torch.no_grad():
+        hf.weight.copy_(0.2 * randn(VOCAB, HIDDEN, seed=20))
+    hf = hf.to(dtype)
+    input_ids = torch.tensor([[3, 0, 96, 3, 41], [7, 7, 1, 50, 2]])
+    with torch.no_grad():
+        expected = hf(input_ids)
+    actual = scaled_embedding(input_ids, hf.weight.detach(), EMBED_SCALE)
+    assert actual.shape == (2, 5, HIDDEN)
+    assert actual.dtype == dtype
+    assert torch.equal(actual, expected)
