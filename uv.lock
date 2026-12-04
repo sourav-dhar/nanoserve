@@ -833,6 +833,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
+    { name = "tokenizers" },
 ]
 triton = [
     { name = "triton", marker = "sys_platform == 'linux'" },
@@ -850,6 +851,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "safetensors", specifier = ">=0.5" },
+    { name = "tokenizers", marker = "extra == 'dev'", specifier = ">=0.22" },
     { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.8" },
     { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.8", index = "https://download.pytorch.org/whl/cpu" },
     { name = "transformers", specifier = ">=4.56" },
