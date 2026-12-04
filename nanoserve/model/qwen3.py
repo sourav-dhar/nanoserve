@@ -41,6 +41,24 @@ _LAYER_KEYS = (
 )
 
 
+def _check_qwen3_config(config: ModelConfig) -> None:
+    """Raise ``ValueError`` naming the field if the config asks for a sliding window.
+
+    Every Qwen3 layer is full attention. ``ModelConfig`` has defaults for the Gemma fields, so
+    a hand-built config could carry sliding layers that this model would silently ignore.
+    An empty ``layer_types`` counts as all full attention.
+    """
+    bad = [t for t in config.layer_types if t != "full_attention"]
+    if bad:
+        raise ValueError(
+            f"Qwen3 supports only full_attention layers, but config.layer_types holds {bad[0]!r}"
+        )
+    if config.sliding_window is not None:
+        raise ValueError(
+            f"Qwen3 has no sliding window, but config.sliding_window is {config.sliding_window!r}"
+        )
+
+
 class Qwen3ForCausalLM(PagedCausalLM):
     """A from-scratch Qwen3 that reads and writes the paged KV cache.
 
@@ -67,6 +85,7 @@ class Qwen3ForCausalLM(PagedCausalLM):
         dtype: torch.dtype,
         attention_backend: str = "reference",
     ) -> None:
+        _check_qwen3_config(config)
         super().__init__(weights, config, device, dtype, attention_backend)
         self.scale = config.head_dim**-0.5
 

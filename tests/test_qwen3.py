@@ -13,6 +13,7 @@ at least ten times larger. A measured difference of exactly 0 is asserted with
 deviation of 1.5 and a range of 7.3.
 """
 
+import dataclasses
 import json
 import math
 import re
@@ -201,6 +202,36 @@ def test_compute_logits_selects_rows(tie, device, checkpoints, hf_models):
     assert logits.shape == (4, VOCAB)
     assert logits.dtype == model.dtype
     assert_close(logits.cpu(), expected, SELECT_TOL[device])
+
+
+# ---------------------------------------------------------------------------------------
+# the constructor refuses a config that is not Qwen3's
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        pytest.param(
+            {"layer_types": ["full_attention"] * 4 + ["sliding_attention"]},
+            "layer_types",
+            id="one-sliding-layer",
+        ),
+        pytest.param({"layer_types": ["linear_attention"]}, "layer_types", id="unknown-type"),
+        pytest.param({"sliding_window": 7}, "sliding_window", id="sliding-window"),
+    ],
+)
+def test_qwen3_rejects_sliding_layer_config(changes, field, checkpoints):
+    config = dataclasses.replace(load_config(checkpoints[True]), **changes)
+    weights = load_weights(checkpoints[True], "cpu", torch.float32)
+    with pytest.raises(ValueError, match=field):
+        Qwen3ForCausalLM(weights, config, "cpu", torch.float32)
+
+
+@pytest.mark.parametrize("layer_types", [[], ["full_attention"] * LAYERS])
+def test_qwen3_accepts_empty_or_all_full_layer_types(layer_types, checkpoints):
+    config = dataclasses.replace(load_config(checkpoints[True]), layer_types=layer_types)
+    weights = load_weights(checkpoints[True], "cpu", torch.float32)
+    assert Qwen3ForCausalLM(weights, config, "cpu", torch.float32).num_layers == LAYERS
 
 
 # ---------------------------------------------------------------------------------------
