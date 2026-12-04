@@ -21,6 +21,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
         ("NVIDIA H100 PCIe", None),
         ("NVIDIA GeForce RTX 4090", 1008),
         ("NVIDIA GeForce RTX 4090 Laptop GPU", None),  # a different part from the pinned card
+        ("NVIDIA GeForce RTX 4090 D", None),  # a sibling part, not a FACTS.md §3 row
+        ("NVIDIA A100-SXM4-40GB MIG 1g.5gb", None),  # a slice gets only part of the bandwidth
+        ("NVIDIA H100 80GB HBM3 MIG 1g.10gb", None),
+        ("nvidia a100-sxm4-40gb mig 3g.20gb", None),  # any letter case
+        ("NVIDIA A100-SXM4-40GB (MIG)", None),
+        ("nvidia a100-sxm4-40gb", 1555),  # the pinned names match in any letter case
+        ("  NVIDIA H100 80GB HBM3 ", 3350),
+        ("GeForce RTX 4090", 1008),  # without the vendor prefix
         ("Tesla T4", None),
         (None, None),
     ],
@@ -106,6 +114,10 @@ def test_main_user_bandwidth_wins_and_is_labelled_as_user_supplied(monkeypatch, 
             "--weight-gb",
         ),  # bandwidth missing
         (None, [], "--weight-gb", None),  # both missing
+        # A flag that was passed is never asked for again.
+        ("NVIDIA A100-SXM4-40GB", ["--bandwidth-gbps", "900"], "--weight-gb", "--bandwidth-gbps"),
+        ("Tesla T4", ["--bandwidth-gbps", "320"], "--weight-gb", "--bandwidth-gbps"),
+        (None, ["--bandwidth-gbps", "900"], "--weight-gb", "--bandwidth-gbps"),
     ],
 )
 def test_skipped_message_names_what_is_missing(
@@ -119,6 +131,27 @@ def test_skipped_message_names_what_is_missing(
     assert must_mention in line
     if must_not_mention:
         assert must_not_mention not in line
+
+
+def test_skipped_message_asks_for_both_flags_when_neither_was_passed():
+    both = env_report._skipped_message(None, "Tesla T4", None)
+    assert "--weight-gb" in both and "--bandwidth-gbps" in both
+    only_bandwidth = env_report._skipped_message(1.2, "Tesla T4", None)
+    assert "--bandwidth-gbps" in only_bandwidth and "--weight-gb" not in only_bandwidth
+
+
+def test_help_says_dot_env_is_not_loaded_automatically():
+    proc = subprocess.run(
+        [sys.executable, "-OO", "scripts/env_report.py", "--help"],  # survives stripped docstrings
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    help_text = " ".join(proc.stdout.split())  # argparse wraps the epilog
+    assert "does not load .env" in help_text
+    assert "--env-file .env" in help_text
 
 
 def test_env_report_never_prints_secret_values(monkeypatch, capfd):

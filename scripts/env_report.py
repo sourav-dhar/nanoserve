@@ -4,15 +4,16 @@ Two jobs. First, emit the environment stamp (GPU, driver, CUDA, torch, vLLM) tha
 accompany every measured number, plus whether the credentials a run may need are present.
 Second, compute the single-stream decode roofline: the per-token weight-read floor is
 ``weight_bytes / bandwidth``, which sets a ceiling on single-stream tokens/second. That is
-arithmetic from a datasheet bandwidth, not a benchmark, and it is labelled as such. The
-output records where the bandwidth came from: pinned in ``FACTS.md`` section 3, or the
-figure you passed with ``--bandwidth-gbps``. It exists to show why batching, not a faster single stream, is the only
-way to use the GPU.
+arithmetic from a datasheet bandwidth, not a benchmark, and it is labelled as such. The output records where the bandwidth came from: pinned in ``FACTS.md`` section 3, or
+the figure you passed with ``--bandwidth-gbps``. It exists to show why batching, not a
+faster single stream, is the only way to use the GPU.
 
 Only the GPUs pinned in ``FACTS.md`` section 3 are recognised. For any other GPU, including
 the Kaggle T4, pass ``--bandwidth-gbps`` from the datasheet.
 
 Credentials are reported as ``set`` or ``not set`` and nothing else: no value, no length.
+They are read from the process environment only. This script does not load ``.env``, so to
+use a filled-in ``.env`` run it as ``uv run --env-file .env python scripts/env_report.py``.
 
     python scripts/env_report.py
     python scripts/env_report.py --weight-gb 1.2 --bandwidth-gbps 1555   # A100 for Qwen3-0.6B
@@ -28,8 +29,15 @@ from collections.abc import Iterable
 
 from nanoserve.utils.logging import env_stamp
 
-# Datasheet HBM bandwidths (GB/s) from FACTS.md section 3, keyed by a substring of
-# torch.cuda.get_device_name(). Other GPUs are deliberately absent.
+# Kept as a constant, not read from the docstring, so --help still shows it under python -OO.
+ENV_FILE_NOTE = (
+    "Credentials are read from the process environment. This script does not load .env; "
+    "run it as: uv run --env-file .env python scripts/env_report.py"
+)
+
+# Datasheet HBM bandwidths (GB/s) from FACTS.md section 3, keyed by the full device name
+# that torch.cuda.get_device_name() reports, without its "NVIDIA " and "GeForce " prefix.
+# Other GPUs, including sibling parts and MIG slices, are deliberately absent.
 PINNED_BANDWIDTH_GBPS: dict[str, int] = {
     "A100-SXM4-40GB": 1555,
     "H100 80GB HBM3": 3350,
@@ -42,19 +50,30 @@ SOURCE_CLI = "--bandwidth-gbps"
 CREDENTIAL_VARS: tuple[str, ...] = ("HF_TOKEN", "KAGGLE_API_TOKEN")
 
 
-def match_bandwidth(gpu_name: str | None) -> int | None:
-    """Return the pinned bandwidth for a GPU name (case-insensitive substring), else None.
+def _bare_name(gpu_name: str) -> str:
+    """Lower-case the name, collapse spaces, and drop a leading "NVIDIA " and "GeForce "."""
+    name = " ".join(gpu_name.lower().split())
+    for prefix in ("nvidia ", "geforce "):
+        name = name.removeprefix(prefix)
+    return name
 
-    Laptop parts share a name stem with the pinned desktop cards but have different memory,
-    so any name containing "laptop" is never matched.
+
+def match_bandwidth(gpu_name: str | None) -> int | None:
+    """Return the pinned bandwidth for a GPU name (case-insensitive), else None.
+
+    The whole name must be a pinned one, apart from the "NVIDIA " and "GeForce " prefix,
+    so a sibling part such as "RTX 4090 D" never matches the 4090 row. Laptop parts and
+    MIG slices are excluded outright: they share a name stem with the pinned cards but
+    have different memory or only a share of the HBM bandwidth.
     """
     if not gpu_name:
         return None
     lowered = gpu_name.lower()
-    if "laptop" in lowered:
+    if "laptop" in lowered or "mig" in lowered:
         return None
+    name = _bare_name(gpu_name)
     for key, bandwidth in PINNED_BANDWIDTH_GBPS.items():
-        if key.lower() in lowered:
+        if name == key.lower():
             return bandwidth
     return None
 
@@ -96,8 +115,13 @@ def _positive_finite(value: float | None) -> bool:
     return value is None or (math.isfinite(value) and value > 0)
 
 
-def _skipped_message(weight_gb: float | None, gpu_name: str | None) -> str:
-    """Say which input the roofline lacks: the weights size, the bandwidth, or both."""
+def _skipped_message(
+    weight_gb: float | None, gpu_name: str | None, bandwidth_gbps: float | None
+) -> str:
+    """Say which input the roofline lacks: the weights size, the bandwidth, or both.
+
+    A flag the caller already passed is never asked for again.
+    """
     missing_weight = "the weights size (pass --weight-gb)"
     why = (
         f"GPU {gpu_name!r} is not pinned in FACTS.md section 3"
@@ -105,15 +129,18 @@ def _skipped_message(weight_gb: float | None, gpu_name: str | None) -> str:
         else "no CUDA GPU was detected"
     )
     missing_bandwidth = f"the bandwidth ({why}; pass --bandwidth-gbps from the datasheet)"
+    has_bandwidth = bandwidth_gbps is not None or match_bandwidth(gpu_name) is not None
+    if weight_gb is None and has_bandwidth:
+        return f"Roofline skipped. It needs {missing_weight}."
     if weight_gb is None:
-        if match_bandwidth(gpu_name) is not None:
-            return f"Roofline skipped. It needs {missing_weight}."
         return f"Roofline skipped. It needs {missing_weight} and {missing_bandwidth}."
     return f"Roofline skipped. It needs {missing_bandwidth}."
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n\n")[0], epilog=ENV_FILE_NOTE
+    )
     parser.add_argument(
         "--weight-gb",
         type=float,
@@ -145,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\n# Single-stream decode roofline")
         print(json.dumps(roofline(args.weight_gb, bandwidth, source), indent=2))
     else:
-        print("\n" + _skipped_message(args.weight_gb, stamp.get("gpu_name")))
+        print("\n" + _skipped_message(args.weight_gb, stamp.get("gpu_name"), args.bandwidth_gbps))
     return 0
 
 
