@@ -1,7 +1,7 @@
 import pytest
 
 from nanoserve.tokenizer import Tokenizer
-from tests.tiny_tokenizer import build_tiny_tokenizer
+from tests.tiny_tokenizer import build_metaspace_tokenizer, build_tiny_tokenizer
 
 
 @pytest.fixture
@@ -28,3 +28,9 @@ def test_apply_chat_template_returns_token_ids(tok):
     ids = tok.apply_chat_template([{"role": "user", "content": "hi"}])
     assert isinstance(ids, list) and all(isinstance(i, int) for i in ids)
     assert ids == tok.encode("<|user|>hi\n<|assistant|>", add_special_tokens=False)
+
+
+def test_metaspace_fixture_drops_the_leading_space_of_a_lone_token():
+    hf = build_metaspace_tokenizer()
+    assert hf.decode([3]) == "world"
+    assert hf.decode([2, 3]) == "hello world"
