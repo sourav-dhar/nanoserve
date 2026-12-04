@@ -96,6 +96,12 @@ def test_can_allocate():
     assert alloc.can_allocate(0) and alloc.can_allocate(2) and not alloc.can_allocate(3)
 
 
+@pytest.mark.parametrize("bad", [-1, True, 1.5, "1", None])
+def test_can_allocate_rejects_invalid_counts(bad):
+    with pytest.raises(ValueError, match="num_blocks"):
+        BlockAllocator(2).can_allocate(bad)
+
+
 def test_freed_block_goes_to_the_back_of_the_line():
     alloc = BlockAllocator(4)
     alloc.allocate()
@@ -161,6 +167,17 @@ def test_allocate_for_is_atomic_on_exhaustion():
     assert alloc.num_free_blocks == free_before
 
 
+def test_allocate_for_can_use_the_last_free_block():
+    alloc = BlockAllocator(2)
+    table = BlockTable(alloc, 4)
+    table.allocate_for(5)  # takes both blocks; the tail block holds 1 token
+    table.allocate_for(3)  # fills the tail, needs no new block
+    assert alloc.num_free_blocks == 0 and table.num_tokens == 8
+    with pytest.raises(OutOfBlocksError):
+        table.allocate_for(1)
+    assert table.num_tokens == 8 and table.num_blocks == 2
+
+
 @pytest.mark.parametrize("method", ["allocate_for", "blocks_needed_to_add"])
 def test_negative_token_count_raises(method):
     with pytest.raises(ValueError):
@@ -190,7 +207,7 @@ def test_slot_for_position_rejects_non_integer():
             table.slot_for_position(bad)
 
 
-@pytest.mark.parametrize("start,end", [(-1, 2), (3, 2), (0, 6)])
+@pytest.mark.parametrize("start,end", [(-1, 2), (3, 2), (0, 6), (6, 6)])
 def test_slots_for_range_bounds(start, end):
     table = BlockTable(BlockAllocator(4), 4)
     table.allocate_for(5)
@@ -235,6 +252,28 @@ def test_fork_then_append_into_shared_partial_block_raises():
         with pytest.raises(RuntimeError, match="shared"):
             t.allocate_for(1)
     assert parent.num_tokens == child.num_tokens == 5
+
+
+def test_allocate_zero_on_shared_partial_block_is_a_no_op():
+    alloc = BlockAllocator(8)
+    parent = BlockTable(alloc, 4)
+    parent.allocate_for(5)  # last block holds 1 of 4
+    child = parent.fork()
+    free_before, blocks_before = alloc.num_free_blocks, list(parent.blocks)
+    for t in (parent, child):
+        t.allocate_for(0)
+        assert t.num_tokens == 5 and t.blocks == blocks_before
+    assert alloc.num_free_blocks == free_before
+
+
+def test_append_succeeds_once_the_sibling_has_freed_the_shared_block():
+    alloc = BlockAllocator(8)
+    parent = BlockTable(alloc, 4)
+    parent.allocate_for(5)  # last block holds 1 of 4
+    child = parent.fork()
+    parent.free()  # the shared tail is back to one reference
+    child.allocate_for(1)
+    assert child.num_tokens == 6 and alloc.ref_count(child.blocks[-1]) == 1
 
 
 def test_fork_then_append_after_full_block_gets_a_private_block():

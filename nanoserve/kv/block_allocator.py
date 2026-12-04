@@ -22,11 +22,19 @@ def _is_int(value: object) -> bool:
     return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
+def _check_count(value: object, name: str) -> int:
+    """Return ``value`` as an ``int``, or raise ``ValueError`` if it is not a non-negative integer."""
+    if not _is_int(value) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+    return operator.index(value)
+
+
 class OutOfBlocksError(RuntimeError):
     """Raised when a sequence needs a block and the pool is exhausted.
 
-    The scheduler catches this to trigger preemption rather than crashing: it is a
-    normal, expected condition under load, not a bug.
+    This is a normal, expected condition under load, not a bug. The scheduler (S06) is
+    expected to avoid it by checking ``blocks_needed_to_add`` first, or to catch it
+    and preempt.
     """
 
 
@@ -36,9 +44,9 @@ class BlockAllocator:
     Free blocks are kept in a FIFO queue, so a fresh allocator hands out ids 0, 1, 2,
     and so on, and a freed block goes to the back of the line.
 
-    Reference counts let two sequences share a block (copy-on-write forking, used by
-    beam search and shared prefixes). A block is returned to the free list only when
-    its reference count reaches zero.
+    Reference counts let sequences share blocks. Copy-on-write, which lets a shared
+    block be written safely, arrives in S18. A block is returned to the free list only
+    when its reference count reaches zero.
     """
 
     def __init__(self, num_blocks: int) -> None:
@@ -101,4 +109,5 @@ class BlockAllocator:
 
     def can_allocate(self, num_blocks: int) -> bool:
         """True if at least ``num_blocks`` blocks are free."""
+        num_blocks = _check_count(num_blocks, "num_blocks")
         return self.num_free_blocks >= num_blocks

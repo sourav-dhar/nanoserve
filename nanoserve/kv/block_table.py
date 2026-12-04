@@ -11,14 +11,12 @@ from __future__ import annotations
 
 import operator
 
-from nanoserve.kv.block_allocator import BlockAllocator, OutOfBlocksError, _is_int
-
-
-def _check_count(value: object, name: str) -> int:
-    """Return ``value`` as an ``int``, or raise ``ValueError`` if it is not a non-negative integer."""
-    if not _is_int(value) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
-    return operator.index(value)
+from nanoserve.kv.block_allocator import (
+    BlockAllocator,
+    OutOfBlocksError,
+    _check_count,
+    _is_int,
+)
 
 
 class BlockTable:
@@ -50,6 +48,10 @@ class BlockTable:
 
         The scheduler asks this before admitting work, so it can preempt instead of
         hitting :class:`OutOfBlocksError` mid-forward.
+
+        A shared, partly filled last block is not counted here, and ``allocate_for``
+        raises :class:`RuntimeError` for it until copy-on-write exists. S18 must add
+        the copy block to this count.
         """
         num_new_tokens = _check_count(num_new_tokens, "num_new_tokens")
         target = self._num_blocks_for(self.num_tokens + num_new_tokens)
