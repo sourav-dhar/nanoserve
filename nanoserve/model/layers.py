@@ -51,7 +51,8 @@ def _check_rope_args(positions: torch.Tensor, head_dim: object, theta: object) -
         raise ValueError(f"positions must be 1-D, got shape {tuple(positions.shape)}")
     if positions.dtype is torch.bool or positions.is_floating_point() or positions.is_complex():
         raise ValueError(
-            f"positions must be an integer tensor ({_ACCEPTED_INTEGER_DTYPES}), got dtype {positions.dtype}"
+            f"positions must be an integer tensor ({_ACCEPTED_INTEGER_DTYPES}), "
+            f"got dtype {positions.dtype}"
         )
     if isinstance(theta, bool) or not isinstance(theta, numbers.Real):
         raise ValueError(f"theta must be a positive finite number, got {theta!r}")  # noqa: TRY004

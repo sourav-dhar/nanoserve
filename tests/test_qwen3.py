@@ -27,7 +27,7 @@ from nanoserve.config import default_dtype
 from nanoserve.kv import KVCache
 from nanoserve.model import Qwen3ForCausalLM, build_model
 from nanoserve.model.loader import load_config, load_weights
-from tests.model_helpers import PagedRunner, hf_last_logits
+from tests.model_helpers import PagedRunner, assert_close, blocks_for, hf_last_logits
 from tests.tiny_model import TINY_DIMS, load_hf_reference, random_token_ids, write_tiny_checkpoint
 
 HIDDEN = TINY_DIMS["hidden_size"]
@@ -70,22 +70,6 @@ def make_model(path, device, dtype=torch.float32, weights=None, **kwargs):
     return Qwen3ForCausalLM(weights, config, device, dtype, **kwargs)
 
 
-def blocks_for(*totals: int) -> int:
-    return sum(math.ceil(total / BLOCK) for total in totals) + 4
-
-
-def assert_close(actual: torch.Tensor, expected: torch.Tensor, tol: float) -> None:
-    """``torch.equal`` when the measured difference is 0, else a bound on the max abs difference."""
-    assert actual.shape == expected.shape
-    assert actual.dtype == expected.dtype == torch.float32
-    actual = actual.cpu()
-    if tol == 0:
-        assert torch.equal(actual, expected), (actual - expected).abs().max().item()
-    else:
-        diff = (actual - expected).abs().max().item()
-        assert diff <= tol, f"max abs diff {diff} exceeds tolerance {tol}"
-
-
 # ---------------------------------------------------------------------------------------
 # logits against HF
 
@@ -107,7 +91,7 @@ PREFILL_TOL = {
 def test_prefill_logits_match_hf(length, tie, device, checkpoints, hf_models):
     model = make_model(checkpoints[tie], device)
     ids = random_token_ids(length, seed=length)
-    runner = PagedRunner(model, num_blocks=blocks_for(length), block_size=BLOCK, seed=length)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, length), block_size=BLOCK, seed=length)
     actual = runner.step({0: ids})[0]
     assert actual.shape == (VOCAB,)
     assert_close(actual, hf_last_logits(hf_models[tie], ids), PREFILL_TOL[device, length])
@@ -144,7 +128,7 @@ def test_mixed_batch_matches_hf(tie, device, checkpoints, hf_models):
         1: random_token_ids(5, seed=11),  # fresh prefill
         2: random_token_ids(7, seed=12),  # chunk
     }
-    runner = PagedRunner(model, num_blocks=blocks_for(9, 5, 7), block_size=BLOCK, seed=5)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, 9, 5, 7), block_size=BLOCK, seed=5)
     runner.step({0: seqs[0][:8], 2: seqs[2][:4]})
     actual = runner.step({0: seqs[0][8:], 1: seqs[1], 2: seqs[2][4:]})
     assert set(actual) == {0, 1, 2}
@@ -168,7 +152,7 @@ def test_mixed_batch_with_a_chunk_resuming_mid_block_matches_hf(
         2: random_token_ids(9, seed=14),  # chunk: 6 tokens, then 3 more
         1: random_token_ids(5, seed=15),  # fresh prefill
     }
-    runner = PagedRunner(model, num_blocks=blocks_for(9, 5, 9), block_size=BLOCK, seed=6)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, 9, 5, 9), block_size=BLOCK, seed=6)
     runner.step({0: seqs[0][:8], 2: seqs[2][:6]})
     assert runner.tables[2].num_tokens % BLOCK == 2  # the next token lands mid-block
     actual = runner.step({0: seqs[0][8:], 2: seqs[2][6:], 1: seqs[1]})
@@ -187,8 +171,10 @@ def test_logits_do_not_depend_on_batch_composition(tie, device, checkpoints):
     ids = random_token_ids(11, seed=20)
     others = {1: random_token_ids(6, seed=21), 2: random_token_ids(13, seed=22)}
 
-    alone = PagedRunner(model, num_blocks=blocks_for(12), block_size=BLOCK, seed=1)
-    beside = PagedRunner(model, num_blocks=blocks_for(12, 6, 13) + 2, block_size=BLOCK, seed=2)
+    alone = PagedRunner(model, num_blocks=blocks_for(BLOCK, 12), block_size=BLOCK, seed=1)
+    beside = PagedRunner(
+        model, num_blocks=blocks_for(BLOCK, 12, 6, 13) + 2, block_size=BLOCK, seed=2
+    )
     prefill_alone = alone.step({0: ids})[0]
     # Sequence 0 sits between the others, so its rows start at a non-zero offset in the batch.
     prefill_beside = beside.step({1: others[1], 0: ids, 2: others[2]})[0]
@@ -205,7 +191,7 @@ SELECT_TOL = {"cpu": 1e-5, "mps": 6e-5}
 def test_compute_logits_selects_rows(tie, device, checkpoints, hf_models):
     model = make_model(checkpoints[tie], device)
     ids = random_token_ids(9, seed=30)
-    runner = PagedRunner(model, num_blocks=blocks_for(9), block_size=BLOCK, seed=4)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, 9), block_size=BLOCK, seed=4)
     hidden = runner.run({0: ids})
     assert hidden.shape == (9, HIDDEN)
     indices = [5, 2, 8, 0]  # not the last row, not sorted
@@ -240,10 +226,10 @@ def test_tied_checkpoint_with_equal_lm_head_matches_hf(checkpoints, hf_models):
     assert "lm_head.weight" not in model.weights
     assert "lm_head.weight" in weights  # the caller's dict is not mutated
     ids = random_token_ids(5, seed=40)
-    runner = PagedRunner(model, num_blocks=blocks_for(5), block_size=BLOCK)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, 5), block_size=BLOCK)
     actual = runner.step({0: ids})[0]
     assert_close(actual, hf_last_logits(hf_models[True], ids), EQUAL_HEAD_TOL)
-    plain = PagedRunner(make_model(path, "cpu"), num_blocks=blocks_for(5), block_size=BLOCK)
+    plain = PagedRunner(make_model(path, "cpu"), num_blocks=blocks_for(BLOCK, 5), block_size=BLOCK)
     assert torch.equal(actual, plain.step({0: ids})[0])
 
 
@@ -493,7 +479,7 @@ def test_build_model_from_checkpoint_dir(checkpoints, hf_models):
     assert config.model_type == "qwen3" and model.config is config
     assert model.device == "cpu" and model.dtype == torch.float32
     ids = random_token_ids(6, seed=70)
-    runner = PagedRunner(model, num_blocks=blocks_for(6), block_size=BLOCK)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, 6), block_size=BLOCK)
     assert_close(runner.step({0: ids})[0], hf_last_logits(hf_models[True], ids), BUILD_MODEL_TOL)
 
 
@@ -546,7 +532,7 @@ BF16_FRACTION = 0.2
 def test_bf16_forward_runs_on_mps(checkpoints, hf_models):
     ids = random_token_ids(17, seed=80)
     model = make_model(checkpoints[True], "mps", dtype=torch.bfloat16)
-    runner = PagedRunner(model, num_blocks=blocks_for(17), block_size=BLOCK)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, 17), block_size=BLOCK)
     actual = runner.step({0: ids})[0]
     expected = hf_last_logits(hf_models[True], ids)
     assert torch.isfinite(actual).all()

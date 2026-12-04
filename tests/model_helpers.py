@@ -4,14 +4,37 @@
 level: it owns a pool, an allocator whose free list is scrambled by a seed, and one block
 table per sequence, so physical blocks are scattered and interleaved across sequences. It
 is test code. The engine's own model runner is a later session's work.
+
+``blocks_for`` and ``assert_close`` are shared by the layer, model and parity tests
+(``conftest.py`` stays self-contained, so they live here). The ``device`` fixture stays in each
+test file: importing a fixture into a module trips ruff's F401 and F811.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 
 from nanoserve.attention import AttentionMetadata
 from nanoserve.kv import BlockAllocator, BlockTable, KVCache
+
+
+def blocks_for(block_size: int, *totals: int) -> int:
+    """Pool blocks for sequences of ``totals`` tokens: their blocks plus 4 that stay unused."""
+    return sum(math.ceil(total / block_size) for total in totals) + 4
+
+
+def assert_close(actual: torch.Tensor, expected: torch.Tensor, tol: float) -> None:
+    """``torch.equal`` when the measured difference is 0, else a bound on the max abs difference."""
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype == torch.float32
+    actual = actual.cpu()
+    if tol == 0:
+        assert torch.equal(actual, expected), (actual - expected).abs().max().item()
+    else:
+        diff = (actual - expected).abs().max().item()
+        assert diff <= tol, f"max abs diff {diff} exceeds tolerance {tol}"
 
 
 class PagedRunner:

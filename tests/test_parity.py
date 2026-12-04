@@ -15,7 +15,6 @@ of 3.0 and a range of 31.5 ("The capital of France is"), 2.0 and 18.5 ("Hello"),
 """
 
 import gc
-import math
 import os
 from pathlib import Path
 
@@ -24,7 +23,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from nanoserve.model import build_model
-from tests.model_helpers import PagedRunner, hf_last_logits
+from tests.model_helpers import PagedRunner, blocks_for, hf_last_logits
 
 pytestmark = pytest.mark.parity
 
@@ -53,7 +52,7 @@ def device(request):
 
 @pytest.fixture(scope="module")
 def model_path() -> str:
-    """The checkpoint directory (R13): ``$MODEL_DIR`` when set and non-empty, else ``<repo>/models``."""
+    """The checkpoint directory (R13): ``$MODEL_DIR`` if set, else ``<repo>/models``."""
     model_dir = os.environ.get("MODEL_DIR") or str(REPO_ROOT / "models")
     path = os.path.join(model_dir, MODEL.replace("/", "__"))
     if not os.path.isfile(os.path.join(path, "model.safetensors")):
@@ -88,10 +87,6 @@ def load_hf(path: str, device: str):
     return hf.eval().to(device)
 
 
-def blocks_for(total: int) -> int:
-    return math.ceil(total / BLOCK) + 4
-
-
 def max_abs_diff(actual: torch.Tensor, expected: torch.Tensor) -> float:
     return (actual - expected).abs().max().item()
 
@@ -110,7 +105,8 @@ def assert_logits_match(
         assert diff <= tol, f"{what}: max abs diff {diff} exceeds tolerance {tol}"
         assert torch.allclose(actual, expected, rtol=0, atol=tol), what
     assert actual.argmax() == expected.argmax(), f"{what}: argmax differs"
-    # Guards the case where the tolerance is later loosened: a loose allclose alone would let the ranking drift.
+    # Guards the case where the tolerance is later loosened: a loose allclose alone would let
+    # the ranking drift.
     # Every one of our top-5 ids is in HF's top-5, or within tol of HF's fifth-highest logit
     # (a rank-5/6 near-tie inside float32 noise must not flip the test).
     hf_top = expected.topk(TOP_K)
@@ -145,7 +141,7 @@ def test_first_token_logits_match_hf(name, device, model_path, tokenizer):
     if name == "single-token":
         assert len(ids) == 1
     model, _, _ = build_model(model_path, device=device, dtype=torch.float32)
-    runner = PagedRunner(model, num_blocks=blocks_for(len(ids)), block_size=BLOCK, seed=1)
+    runner = PagedRunner(model, num_blocks=blocks_for(BLOCK, len(ids)), block_size=BLOCK, seed=1)
     ours = runner.step({0: ids})[0]
     del runner, model
     free(device)
@@ -163,11 +159,14 @@ DECODE_TOL = {"cpu": 5e-4, "mps": 5e-4}
 
 
 def test_greedy_decode_steps_match_hf(device, model_path, tokenizer):
-    """Prefill, then 5 single-token decode steps that feed our own argmax; HF sees the whole sequence."""
+    """Prefill, then 5 single-token decode steps that feed our own argmax; HF sees the whole
+    sequence."""
     ids = prompt_ids(tokenizer, "france")
     steps = 5
     model, _, _ = build_model(model_path, device=device, dtype=torch.float32)
-    runner = PagedRunner(model, num_blocks=blocks_for(len(ids) + steps), block_size=BLOCK, seed=2)
+    runner = PagedRunner(
+        model, num_blocks=blocks_for(BLOCK, len(ids) + steps), block_size=BLOCK, seed=2
+    )
     sequence = list(ids)
     ours = []
     work = list(ids)

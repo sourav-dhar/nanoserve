@@ -21,6 +21,7 @@ from transformers.models.qwen3.modeling_qwen3 import (
 )
 
 from nanoserve.model.layers import apply_rope, build_rope_cache, linear, rms_norm, swiglu_mlp
+from tests.model_helpers import assert_close
 from tests.tiny_model import NORM_JITTER, TINY_DIMS
 
 HIDDEN = TINY_DIMS["hidden_size"]
@@ -44,17 +45,6 @@ def make_config(theta: float = TINY_DIMS["rope_theta"]) -> Qwen3Config:
 def randn(*shape, seed: int, dtype=torch.float32) -> torch.Tensor:
     generator = torch.Generator().manual_seed(seed)
     return torch.randn(*shape, generator=generator).to(dtype)
-
-
-def assert_close(actual: torch.Tensor, expected: torch.Tensor, tol: float) -> None:
-    """``torch.equal`` when the measured difference is 0, else a bound on the max abs difference."""
-    actual = actual.cpu()
-    assert actual.dtype == expected.dtype
-    if tol == 0:
-        assert torch.equal(actual, expected), (actual - expected).abs().max().item()
-    else:
-        diff = (actual - expected).abs().max().item()
-        assert diff <= tol, f"max abs diff {diff} exceeds tolerance {tol}"
 
 
 # ---------------------------------------------------------------------------------------

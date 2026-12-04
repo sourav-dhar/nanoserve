@@ -267,22 +267,23 @@ class Qwen3ForCausalLM:
     ) -> torch.Tensor:
         """Run every layer over a flat batch and return the last layer's hidden states.
 
-        ``input_ids`` (int32 or int64) and ``positions`` (any integer dtype) are 1-D tensors of the same non-zero length
-        ``T`` on the model's device type, ``T`` being the sum of ``meta.query_lens``. Each
-        token's key and value are written into ``kv_cache`` at ``meta.slot_mapping`` and
-        attention reads each sequence's whole context through ``meta.context_slots`` (see
-        ``AttentionMetadata`` for how the two must agree). Returns ``(T, hidden_size)``,
-        in the model's dtype and not final-normed: pass it to ``compute_logits``.
+        ``input_ids`` (int32 or int64) and ``positions`` (any integer dtype) are 1-D tensors of
+        the same non-zero length ``T`` on the model's device type, ``T`` being the sum of
+        ``meta.query_lens``. Each token's key and value are written into ``kv_cache`` at
+        ``meta.slot_mapping`` and attention reads each sequence's whole context through
+        ``meta.context_slots`` (see ``AttentionMetadata`` for how the two must agree). Returns
+        ``(T, hidden_size)``, in the model's dtype and not final-normed: pass it to
+        ``compute_logits``.
 
         ``block_tables`` and ``seq_lens`` are the interface of the kernel backends. The
         reference backend ignores them.
 
         Raises ``ValueError``, before anything is written, for ids or positions that are
-        not 1-D integer tensors (ids: int32 or int64) of equal non-zero length on the model's device type, and
-        for a pool whose layer count differs from the model's (too many fails as well as
-        too few), or whose KV head count, ``head_dim``, dtype, or device type differs. Only
-        tensor metadata and Python values are read, so no check synchronizes with the
-        device. The values in ``positions`` and ``meta.slot_mapping`` are not checked:
+        not 1-D integer tensors (ids: int32 or int64) of equal non-zero length on the model's
+        device type, and for a pool whose layer count differs from the model's (too many fails
+        as well as too few), or whose KV head count, ``head_dim``, dtype, or device type
+        differs. Only tensor metadata and Python values are read, so no check synchronizes
+        with the device. The values in ``positions`` and ``meta.slot_mapping`` are not checked:
         a position past what the weights were trained for gives a meaningless result, and
         a slot outside the pool can fail during the write and leave it partly written.
         """

@@ -214,10 +214,11 @@ def load_config(path: str | os.PathLike[str]) -> ModelConfig:
     False.
 
     The checkpoint must be what the engine's Qwen3 layers compute, so these raise
-    ``ValueError`` naming the field: any rope scaling (including nested per-layer rope parameters), ``attention_bias`` true, a
-    ``hidden_act`` other than ``silu``, ``use_sliding_window`` true, and any ``layer_types``
-    entry other than ``full_attention``. ``max_position_embeddings`` is stored as published
-    and is not checked against any context length.
+    ``ValueError`` naming the field: any rope scaling (including nested per-layer rope
+    parameters), ``attention_bias`` true, a ``hidden_act`` other than ``silu``,
+    ``use_sliding_window`` true, and any ``layer_types`` entry other than ``full_attention``.
+    ``max_position_embeddings`` is stored as published and is not checked against any context
+    length.
     """
     with open(os.path.join(path, "config.json")) as f:
         raw = json.load(f)
