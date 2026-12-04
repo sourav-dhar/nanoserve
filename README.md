@@ -1,1 +1,190 @@
-# nanoserve
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <img src="docs/assets/hero-light.svg" alt="nanoserve: a token loops through the five steps of the engine loop (schedule, build batch, forward, sample, stream and free)" width="100%">
+</picture>
+
+<h1 align="center">nanoserve</h1>
+
+<p align="center">A small LLM inference engine with a paged KV cache, continuous batching, and token streaming.</p>
+
+<p align="center">
+  <a href="https://github.com/sourav-dhar/nanoserve/actions/workflows/ci.yml"><img src="https://github.com/sourav-dhar/nanoserve/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/python-3.12-blue" alt="Python 3.12">
+</p>
+
+Started from the Vizuara AI Labs inference capstone spec.
+
+This project is built with AI assistance. Claude writes much of the code and reviews every pull
+request; the independent review is posted on each PR as a comment titled "Automated review
+(Claude Opus)". A human approves every merge.
+
+**Status.** The repository is being bootstrapped (session S01). The engine itself is not built
+yet: this commit holds the toolchain, CI, the specification documents, and this README. The
+sections below describe the goal and the plan, and they fill in as the sessions land.
+
+## Why this exists
+
+Single-stream decoding is memory-bandwidth bound: every generated token reads all of the model
+weights out of GPU memory once. For Qwen3-0.6B in BF16 the weights are about
+`0.6e9 params x 2 bytes = 1.2 GB`. On an A100 (1,555 GB/s) the weight-read floor is
+`1.2 GB / 1,555 GB/s = 0.77 ms` per token, which caps one stream at roughly 1.3k tokens per
+second before counting KV reads, kernel launches, or sampling. On an H100 (3.35 TB/s) the same
+floor is about 0.36 ms, a ceiling near 2.8k tokens per second.
+
+These two figures are arithmetic from pinned datasheet specs, not a measurement (see
+[FACTS.md](FACTS.md) section 4). They show why one stream leaves the GPU's compute mostly idle,
+and why the way to use the hardware is to batch many sequences so that one read of the weights
+serves many tokens. A paged KV cache and continuous batching are what make that batching
+practical, and building them is the purpose of this project.
+
+## Stack
+
+<!-- BEGIN:stack -->
+![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white&style=for-the-badge)
+![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white&style=for-the-badge)
+![CUDA](https://img.shields.io/badge/CUDA-76B900?logo=nvidia&logoColor=white&style=for-the-badge)
+![Triton](https://img.shields.io/badge/Triton-5C5C5C?style=for-the-badge)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white&style=for-the-badge)
+![Hugging Face](https://img.shields.io/badge/Hugging%20Face-FFD21E?logo=huggingface&logoColor=black&style=for-the-badge)
+![vLLM](https://img.shields.io/badge/vLLM-30A2FF?style=for-the-badge)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white&style=for-the-badge)
+![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white&style=for-the-badge)
+![Modal](https://img.shields.io/badge/Modal-7FEE64?logo=modal&logoColor=black&style=for-the-badge)
+![Kaggle](https://img.shields.io/badge/Kaggle-20BEFF?logo=kaggle&logoColor=white&style=for-the-badge)
+![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-555555?logo=apple&logoColor=white&style=for-the-badge)
+<!-- END:stack -->
+
+## The step loop
+
+Each engine step takes the requests that are ready, runs one forward pass over all of them, and
+streams what came out. Finished requests free their KV blocks, and the next step may admit new
+ones.
+
+```mermaid
+flowchart LR
+    A[schedule] --> B[build batch]
+    B --> C[forward]
+    C --> D[sample]
+    D --> E[stream / free]
+    E -. next step .-> A
+```
+
+## Progress
+
+<!-- BEGIN:progress -->
+**v0.1-baseline**
+
+| Session | Goal | Status | PRs |
+|---|---|---|---|
+| S01 | Bootstrap repo, CI, SDLC, README framework | 🚧 in progress | — |
+| S02 | Config, utils, env report, tokenizer, streaming | ⏳ todo | — |
+| S03 | Paged KV cache and reference attention | ⏳ todo | — |
+| S04 | Loader, layers, Qwen3 forward, HF parity | ⏳ todo | — |
+| S05 | Gemma 3 1B with real sliding window | ⏳ todo | — |
+| S06 | Scheduler and sampler | ⏳ todo | — |
+| S07 | Engine step loop and golden regression | ⏳ todo | — |
+| S08 | OpenAI-compatible server, examples, smoke test, first demo | ⏳ todo | — |
+| S09 | Benchmark harness and Mac MPS benchmark row | ⏳ todo | — |
+| S10 | CUDA path, Triton decode kernel, Kaggle runner | ⏳ todo | — |
+| S11 | Container, Modal runner, A100 baseline | ⏳ todo | — |
+| S12 | Docs, figures, explainer media, tag v0.1.0 | ⏳ todo | — |
+
+**v0.2-fast**
+
+| Session | Goal | Status | PRs |
+|---|---|---|---|
+| S13 | Profile, then tensorized batch prep | ⏳ todo | — |
+| S14 | Fast attention backends | ⏳ todo | — |
+| S15 | CUDA graphs for decode | ⏳ todo | — |
+| S16 | Fused and compiled small ops | ⏳ todo | — |
+| S17 | Engine core in its own process | ⏳ todo | — |
+| S18 | Prefix caching | ⏳ todo | — |
+| S19 | Consolidated A100 run, tag v0.2.0 | ⏳ todo | — |
+
+**v0.3-production**
+
+| Session | Goal | Status | PRs |
+|---|---|---|---|
+| S20 | Ops surface (metrics, health, limits, drain, logs) | ⏳ todo | — |
+| S21 | Soak test and release, tag v0.3.0 | ⏳ todo | — |
+<!-- END:progress -->
+
+## Results
+
+No benchmark has been run yet, so this table holds no numbers. The headline comparison is
+throughput at equal p95 TTFT against vLLM on the same GPU and model; each cell is filled in only
+from a run of the harness on its stated hardware.
+
+<!-- BEGIN:results -->
+| Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |
+|---|---|---|---|---|
+| nanoserve | any | measure with the harness | measure with the harness | `make bench` (arrives with the benchmark harness) |
+| vLLM | same GPU, same model | measure with the harness | measure with the harness | `make bench` (arrives with the benchmark harness) |
+<!-- END:results -->
+
+## Reproduce it yourself
+
+The engine arrives in later sessions. For now the steps below set up the development
+environment and run the test suite. Sections for Linux with CUDA, Kaggle, and Modal will be added
+as those paths are built.
+
+<details>
+<summary>Mac (Apple Silicon, MPS)</summary>
+
+```bash
+git clone https://github.com/sourav-dhar/nanoserve.git
+cd nanoserve
+uv sync --extra dev
+make test        # CPU tests
+make test-mps    # tests that need the Apple GPU (MPS)
+```
+
+[uv](https://docs.astral.sh/uv/) installs Python 3.12 and the locked dependencies. `make test-mps`
+selects tests marked `mps`; none exist until the first model code lands, so it may run zero tests
+for now.
+
+</details>
+
+## Contributing
+
+Each unit of work follows the same path:
+
+1. Open or pick a GitHub issue, then branch from `main` as `feat/<issue#>-<slug>` (or `fix/`,
+   `perf/`, `ci/`, `docs/`).
+2. Write the tests first, then the code, for that unit only.
+3. Run `make lint test` locally, plus the tests the change touches (`make test-mps`).
+4. Open a pull request using the template: the linked issue, what changed, how it was tested,
+   and the benchmark delta for performance changes.
+5. CI must pass. A fresh reviewer then reads the diff without the author's conclusions, and the
+   findings are posted as the comment "Automated review (Claude Opus)" and answered on the PR.
+6. The maintainer approves, and the PR is squash-merged into `main`.
+
+`main` requires a pull request, passing CI, and a linear history. The full workflow is in
+[the design document](docs/superpowers/specs/2026-12-04-nanoserve-design.md), section 6. Every PR
+that changes progress also updates `docs/progress.yml`, and `make readme` regenerates the marked
+sections of this README (`make readme-check` is the CI check).
+
+## Citations
+
+The mechanisms this project reimplements, and the systems it will be compared with:
+
+- Kwon et al., *Efficient Memory Management for Large Language Model Serving with
+  PagedAttention*, SOSP 2023. [arXiv:2309.06180](https://arxiv.org/abs/2309.06180);
+  [vLLM launch post](https://vllm.ai/blog/2023-06-20-vllm).
+- Yu et al., *Orca: A Distributed Serving System for Transformer-Based Generative Models*,
+  OSDI 2022. [Paper page](https://www.usenix.org/conference/osdi22/presentation/yu).
+- Zheng et al., *SGLang: Efficient Execution of Structured Language Model Programs* (RadixAttention),
+  NeurIPS 2024. [arXiv:2312.07104](https://arxiv.org/abs/2312.07104);
+  [LMSYS post](https://www.lmsys.org/blog/2024-01-17-sglang/).
+- The vLLM V1 engine. [Release post](https://vllm.ai/blog/2025-01-27-v1-alpha-release).
+- Served models: [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) and
+  [Gemma 3 1B](https://huggingface.co/blog/gemma3).
+
+Published figures from these sources, with the hardware each was measured on, are listed in
+[FACTS.md](FACTS.md); none of them is a result of this project.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). The license keeps the original Vizuara AI Labs copyright
+notice and adds the notice of this project's author.
