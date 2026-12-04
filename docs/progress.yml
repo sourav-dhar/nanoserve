@@ -1,0 +1,110 @@
+# Source for the generated README sections `progress` and `stack`.
+# Every PR updates this file; `python scripts/readme_sync.py` rewrites the README from it.
+# status: todo | in_progress | done
+milestones:
+  - id: v0.1-baseline
+    sessions:
+      - id: S01
+        title: Bootstrap repo, CI, SDLC, README framework
+        status: in_progress
+        prs: []
+      - id: S02
+        title: Config, utils, env report, tokenizer, streaming
+        status: todo
+        prs: []
+      - id: S03
+        title: Paged KV cache and reference attention
+        status: todo
+        prs: []
+      - id: S04
+        title: Loader, layers, Qwen3 forward, HF parity
+        status: todo
+        prs: []
+      - id: S05
+        title: Gemma 3 1B with real sliding window
+        status: todo
+        prs: []
+      - id: S06
+        title: Scheduler and sampler
+        status: todo
+        prs: []
+      - id: S07
+        title: Engine step loop and golden regression
+        status: todo
+        prs: []
+      - id: S08
+        title: OpenAI-compatible server, examples, smoke test, first demo
+        status: todo
+        prs: []
+      - id: S09
+        title: Benchmark harness and Mac MPS benchmark row
+        status: todo
+        prs: []
+      - id: S10
+        title: CUDA path, Triton decode kernel, Kaggle runner
+        status: todo
+        prs: []
+      - id: S11
+        title: Container, Modal runner, A100 baseline
+        status: todo
+        prs: []
+      - id: S12
+        title: Docs, figures, explainer media, tag v0.1.0
+        status: todo
+        prs: []
+  - id: v0.2-fast
+    sessions:
+      - id: S13
+        title: Profile, then tensorized batch prep
+        status: todo
+        prs: []
+      - id: S14
+        title: Fast attention backends
+        status: todo
+        prs: []
+      - id: S15
+        title: CUDA graphs for decode
+        status: todo
+        prs: []
+      - id: S16
+        title: Fused and compiled small ops
+        status: todo
+        prs: []
+      - id: S17
+        title: Engine core in its own process
+        status: todo
+        prs: []
+      - id: S18
+        title: Prefix caching
+        status: todo
+        prs: []
+      - id: S19
+        title: Consolidated A100 run, tag v0.2.0
+        status: todo
+        prs: []
+  - id: v0.3-production
+    sessions:
+      - id: S20
+        title: Ops surface (metrics, health, limits, drain, logs)
+        status: todo
+        prs: []
+      - id: S21
+        title: Soak test and release, tag v0.3.0
+        status: todo
+        prs: []
+
+# Badge colors are quoted so YAML keeps them as strings.
+# Triton and vLLM have no simple-icons logo, so their badges carry text only.
+stack:
+  - {name: Python, logo: python, color: "3776AB"}
+  - {name: PyTorch, logo: pytorch, color: "EE4C2C"}
+  - {name: CUDA, logo: nvidia, color: "76B900"}
+  - {name: Triton, color: "5C5C5C"}
+  - {name: FastAPI, logo: fastapi, color: "009688"}
+  - {name: Hugging Face, logo: huggingface, color: "FFD21E", logo_color: black}
+  - {name: vLLM, color: "30A2FF"}
+  - {name: Docker, logo: docker, color: "2496ED"}
+  - {name: GitHub Actions, logo: githubactions, color: "2088FF"}
+  - {name: Modal, logo: modal, color: "7FEE64", logo_color: black}
+  - {name: Kaggle, logo: kaggle, color: "20BEFF"}
+  - {name: Apple Silicon, logo: apple, color: "555555"}
