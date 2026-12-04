@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
+PROMPT_CONTEXT_TOKENS = 5
+"""How many trailing prompt token ids seed the detokenizer's decode window."""
+
 
 class Tokenizer:
     """A thin wrapper over a Hugging Face fast tokenizer.
@@ -62,3 +65,103 @@ class Tokenizer:
             skip_special_tokens=skip_special_tokens,
             clean_up_tokenization_spaces=False,
         )
+
+    def new_detokenizer(self, prompt_token_ids: list[int]) -> IncrementalDetokenizer:
+        """Start a streaming detokenizer for one sequence whose prompt is ``prompt_token_ids``."""
+        return IncrementalDetokenizer(self.hf, prompt_token_ids)
+
+
+class IncrementalDetokenizer:
+    """Turn generated token ids into text one token at a time, without splitting a glyph.
+
+    A BPE token boundary is not a character boundary, so decoding the newest token alone can
+    yield a replacement character (U+FFFD) in the middle of a multi-byte glyph. We keep the
+    ids in one list and two offsets into it that only move forward. ``read`` marks the end of
+    the text already emitted, and ``prefix`` sits behind it. On each new token we decode
+    ``ids[prefix:read]`` and ``ids[prefix:]``; the extra characters in the second string are the
+    newly stable text. Decoding from a little further back lets a merge or a glyph that spans a
+    token boundary resolve correctly. If the longer decode still ends in U+FFFD, a glyph is
+    incomplete, so we emit nothing and hold the text back until a later token completes it.
+
+    The list starts with the last ``PROMPT_CONTEXT_TOKENS`` prompt ids. Some decoders drop the
+    leading space of the first token they see (SentencePiece-style tokenizers do this), so
+    without the prompt tail the first output word would lose its space. With the tail in the
+    window, the space is part of the prefix and the delta keeps it.
+
+    Held-back text reaches the client only through the finishing call: ``add_token`` with
+    ``finished=True``, or ``flush``. A sequence that ends by EOS, a stop token id, or
+    ``max_tokens`` may end with text held back, for example after the first byte of a
+    multi-byte glyph. Without the flush, that text would be lost. Every decode passes
+    ``clean_up_tokenization_spaces=False``, so the concatenated deltas equal a one-shot decode
+    of the same ids.
+
+    Attributes:
+        finished: Whether the stream has been flushed. Adding a token afterwards is an error.
+    """
+
+    def __init__(self, hf_tokenizer: PreTrainedTokenizerBase, prompt_token_ids: list[int]) -> None:
+        """Seed the window with the prompt tail.
+
+        Args:
+            hf_tokenizer: The Hugging Face tokenizer used to decode.
+            prompt_token_ids: The sequence's prompt ids; only the last
+                ``PROMPT_CONTEXT_TOKENS`` are used.
+        """
+        self._hf = hf_tokenizer
+        self._ids: list[int] = list(prompt_token_ids[-PROMPT_CONTEXT_TOKENS:])
+        self._prefix = 0
+        self._read = len(self._ids)
+        self._finished = False
+
+    @property
+    def finished(self) -> bool:
+        """True once ``flush`` has run, directly or through ``add_token(finished=True)``."""
+        return self._finished
+
+    def add_token(self, token_id: int, finished: bool = False) -> str:
+        """Append one generated token id and return the newly stable text.
+
+        Args:
+            token_id: The generated token id.
+            finished: Pass True when this token ends the sequence. The call then also returns
+                every character still held back, so it is the flush.
+
+        Returns:
+            The text that became stable with this token, or an empty string while a glyph is
+            incomplete. When ``finished`` is True, the held-back text is appended.
+
+        Raises:
+            RuntimeError: If the detokenizer has already finished.
+        """
+        if self._finished:
+            raise RuntimeError("detokenizer already finished")
+        self._ids.append(token_id)
+        prefix_text, new_text = self._decode_window()
+        delta = ""
+        if len(new_text) > len(prefix_text) and not new_text.endswith("\N{REPLACEMENT CHARACTER}"):
+            delta = new_text[len(prefix_text) :]
+            self._prefix, self._read = self._read, len(self._ids)
+        return delta + (self.flush() if finished else "")
+
+    def flush(self) -> str:
+        """Return the text still held back and mark the stream finished.
+
+        The returned text can end in U+FFFD when a glyph never completed. A second call
+        returns an empty string.
+        """
+        if self._finished:
+            return ""
+        prefix_text, new_text = self._decode_window()
+        held = new_text[len(prefix_text) :] if len(new_text) > len(prefix_text) else ""
+        self._read = len(self._ids)
+        self._finished = True
+        return held
+
+    def _decode_window(self) -> tuple[str, str]:
+        """Decode the emitted part of the window and the whole window."""
+        prefix_text = self._decode(self._ids[self._prefix : self._read])
+        new_text = self._decode(self._ids[self._prefix :])
+        return prefix_text, new_text
+
+    def _decode(self, ids: list[int]) -> str:
+        return self._hf.decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
