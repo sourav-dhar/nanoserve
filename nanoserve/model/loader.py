@@ -1,0 +1,307 @@
+"""Read a Qwen3 checkpoint: its ``config.json`` and its safetensors weights.
+
+``load_config`` turns ``config.json`` (and ``generation_config.json``, when present) into a
+``ModelConfig``, and refuses anything the engine's Qwen3 layers do not implement, so a
+checkpoint with a different shape of model fails here, naming the field, and not later as a
+wrong answer. ``load_weights`` streams the safetensors shards into one flat
+``dict[str, Tensor]`` on the target device and dtype, with the checkpoint's own key names.
+Nothing here builds an ``nn.Module``.
+
+``build_model`` calls ``resolve_model_path``, ``load_config``, and ``load_weights`` in that
+order, so the config check comes before any weight is read.
+
+The rope theta is read from the top level of ``config.json`` (where Qwen3-0.6B publishes it)
+or from ``rope_parameters`` (where transformers 5 writes it); a missing theta is an error
+and not a silent default, because a wrong theta gives a plausible but wrong model.
+
+Importing this module touches no accelerator and no network. ``HF_TOKEN`` is read from the
+process environment by ``hf_token_from_env`` and passed on to ``huggingface_hub``; it is never
+logged or stored.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import math
+import numbers
+import operator
+import os
+from dataclasses import dataclass, field
+from typing import Any
+
+import torch
+from huggingface_hub import snapshot_download
+from safetensors import safe_open
+
+from nanoserve.config import _is_int
+
+_DOWNLOAD_PATTERNS = ["*.safetensors", "*.json", "*.model", "*.txt", "tokenizer*"]
+"""``*.txt`` brings Qwen3's ``merges.txt``."""
+
+
+@dataclass
+class ModelConfig:
+    """The hyperparameters of a Qwen3 checkpoint, as ``load_config`` read them.
+
+    ``max_position_embeddings`` is the checkpoint's own field, not a promise about the
+    context length the engine serves: Qwen3-0.6B publishes 40960 in it, while ``FACTS.md``
+    section 1 quotes 32,768. ``rope_theta`` is always a float.
+
+    ``eos_token_ids`` holds the ids that end generation: those of ``generation_config.json``
+    first, then those of ``config.json``, without repeats. It is empty when neither file
+    names one. ``extra`` keeps the whole ``config.json`` for fields this class does not
+    model.
+    """
+
+    model_type: str
+    vocab_size: int
+    hidden_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    intermediate_size: int
+    rms_norm_eps: float
+    rope_theta: float
+    max_position_embeddings: int
+    tie_word_embeddings: bool
+    eos_token_ids: list[int] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def num_query_groups(self) -> int:
+        """The number of query heads that share each KV head."""
+        return self.num_attention_heads // self.num_key_value_heads
+
+
+def _require_key(raw: dict[str, Any], name: str) -> Any:
+    if name not in raw:
+        raise ValueError(f"config.json has no {name!r}")
+    return raw[name]
+
+
+def _positive_int(raw: dict[str, Any], name: str) -> int:
+    value = _require_key(raw, name)
+    if not _is_int(value) or operator.index(value) < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return operator.index(value)
+
+
+def _theta(value: object, where: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"rope_theta in {where} must be a positive finite number, got {value!r}")
+    return float(value)
+
+
+def _read_rope_theta(raw: dict[str, Any]) -> float:
+    """The theta from the top level or from ``rope_parameters``; both must agree if both exist."""
+    parameters = raw.get("rope_parameters")
+    if parameters is not None and not isinstance(parameters, dict):
+        raise ValueError(f"rope_parameters must be an object or null, got {parameters!r}")
+    top = raw.get("rope_theta")
+    nested = None if parameters is None else parameters.get("rope_theta")
+    if top is None and nested is None:
+        raise ValueError(
+            "config.json has no rope_theta: expected it at the top level or in rope_parameters"
+        )
+    top_theta = None if top is None else _theta(top, "config.json")
+    nested_theta = None if nested is None else _theta(nested, "rope_parameters")
+    if top_theta is not None and nested_theta is not None and top_theta != nested_theta:
+        raise ValueError(
+            f"rope_theta is {top_theta} at the top level but {nested_theta} in rope_parameters"
+        )
+    return top_theta if top_theta is not None else nested_theta  # type: ignore[return-value]
+
+
+def _check_default_rope(raw: dict[str, Any]) -> None:
+    """Refuse any rope scaling: only plain (``default``) rotary embeddings are implemented."""
+    for field_name in ("rope_scaling", "rope_parameters"):
+        value = raw.get(field_name)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ValueError(f"{field_name} must be an object or null, got {value!r}")  # noqa: TRY004
+        for key in ("rope_type", "type"):
+            if value.get(key, "default") != "default":
+                raise ValueError(
+                    f"{field_name}[{key!r}] is {value[key]!r}; only the default rope "
+                    "(no scaling) is supported"
+                )
+
+
+def _eos_ids(source: str, value: object) -> list[int]:
+    items = value if isinstance(value, list) else [value]
+    ids: list[int] = []
+    for item in items:
+        if not _is_int(item) or operator.index(item) < 0:
+            raise ValueError(
+                f"eos_token_id in {source} must be a non-negative integer or a list of them, "
+                f"got {value!r}"
+            )
+        ids.append(operator.index(item))
+    return ids
+
+
+def _read_eos_ids(path: str | os.PathLike[str], raw: dict[str, Any]) -> list[int]:
+    """The generation config's eos ids first, then the config's, without repeats."""
+    sources: list[tuple[str, object]] = []
+    generation_path = os.path.join(path, "generation_config.json")
+    if os.path.isfile(generation_path):
+        with open(generation_path) as f:
+            generation = json.load(f)
+        if not isinstance(generation, dict):
+            raise ValueError("generation_config.json must hold a JSON object")
+        sources.append(("generation_config.json", generation.get("eos_token_id")))
+    sources.append(("config.json", raw.get("eos_token_id")))
+    merged: list[int] = []
+    for source, value in sources:
+        if value is None:
+            continue
+        merged.extend(i for i in _eos_ids(source, value) if i not in merged)
+    return merged
+
+
+def load_config(path: str | os.PathLike[str]) -> ModelConfig:
+    """Read ``<path>/config.json`` (and ``generation_config.json`` if present).
+
+    A missing required key raises ``ValueError`` naming it. The required keys are
+    ``model_type``, ``vocab_size``, ``hidden_size``, ``num_hidden_layers``,
+    ``num_attention_heads``, ``num_key_value_heads``, ``head_dim``, ``intermediate_size``,
+    ``max_position_embeddings``, and a ``rope_theta`` (top level or in ``rope_parameters``).
+    The sizes must be positive integers, and the number of query heads must be a multiple of
+    the number of KV heads. ``rms_norm_eps`` defaults to 1e-6 and ``tie_word_embeddings`` to
+    False.
+
+    The checkpoint must be what the engine's Qwen3 layers compute, so these raise
+    ``ValueError`` naming the field: any rope scaling, ``attention_bias`` true, a
+    ``hidden_act`` other than ``silu``, ``use_sliding_window`` true, and any ``layer_types``
+    entry other than ``full_attention``. ``max_position_embeddings`` is stored as published
+    and is not checked against any context length.
+    """
+    with open(os.path.join(path, "config.json")) as f:
+        raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise ValueError("config.json must hold a JSON object")  # noqa: TRY004
+
+    model_type = _require_key(raw, "model_type")
+    if not isinstance(model_type, str):
+        raise ValueError(f"model_type must be a string, got {model_type!r}")  # noqa: TRY004
+    sizes = {
+        name: _positive_int(raw, name)
+        for name in (
+            "vocab_size",
+            "hidden_size",
+            "num_hidden_layers",
+            "num_attention_heads",
+            "num_key_value_heads",
+            "head_dim",
+            "intermediate_size",
+            "max_position_embeddings",
+        )
+    }
+    if sizes["num_attention_heads"] % sizes["num_key_value_heads"] != 0:
+        raise ValueError(
+            f"num_attention_heads ({sizes['num_attention_heads']}) must be a multiple of "
+            f"num_key_value_heads ({sizes['num_key_value_heads']})"
+        )
+
+    eps = raw.get("rms_norm_eps", 1e-6)
+    if isinstance(eps, bool) or not isinstance(eps, numbers.Real) or not 0 < eps < math.inf:
+        raise ValueError(f"rms_norm_eps must be a positive finite number, got {eps!r}")
+    tie = raw.get("tie_word_embeddings", False)
+    if not isinstance(tie, bool):
+        raise ValueError(f"tie_word_embeddings must be a bool, got {tie!r}")  # noqa: TRY004
+
+    rope_theta = _read_rope_theta(raw)
+    _check_default_rope(raw)
+    if raw.get("attention_bias"):
+        raise ValueError(f"attention_bias is {raw['attention_bias']!r}; only no bias is supported")
+    if raw.get("hidden_act", "silu") != "silu":
+        raise ValueError(f"hidden_act is {raw['hidden_act']!r}; only 'silu' is supported")
+    if raw.get("use_sliding_window"):
+        raise ValueError("use_sliding_window is true; sliding-window attention is not supported")
+    layer_types = raw.get("layer_types")
+    if layer_types is not None and (
+        not isinstance(layer_types, list) or any(t != "full_attention" for t in layer_types)
+    ):
+        raise ValueError(
+            f"layer_types must be a list of 'full_attention' entries, got {layer_types!r}"
+        )
+
+    return ModelConfig(
+        model_type=model_type,
+        rms_norm_eps=float(eps),
+        rope_theta=rope_theta,
+        tie_word_embeddings=tie,
+        eos_token_ids=_read_eos_ids(path, raw),
+        extra=raw,
+        **sizes,
+    )
+
+
+def load_weights(
+    path: str | os.PathLike[str], device: str, dtype: torch.dtype
+) -> dict[str, torch.Tensor]:
+    """Load every ``*.safetensors`` shard in ``path`` into one dict on ``device`` as ``dtype``.
+
+    Shards are read in sorted order, one tensor at a time with ``safe_open`` (not
+    ``load_file``, which holds a whole shard in memory), and each tensor is moved and cast
+    as it is read, so peak host memory is one tensor. No shard raises ``FileNotFoundError``,
+    and a key that appears in two shards raises ``ValueError``.
+    """
+    shards = sorted(glob.glob(os.path.join(path, "*.safetensors")))
+    if not shards:
+        raise FileNotFoundError(f"no .safetensors weights found in {os.fspath(path)}")
+
+    weights: dict[str, torch.Tensor] = {}
+    for shard in shards:
+        with safe_open(shard, framework="pt", device="cpu") as handle:
+            for name in handle.keys():  # noqa: SIM118 (safe_open's handle is not a mapping)
+                if name in weights:
+                    raise ValueError(f"weight {name!r} appears in more than one shard ({shard})")
+                weights[name] = handle.get_tensor(name).to(device=device, dtype=dtype)
+    return weights
+
+
+def _local_dir(model: str, model_dir: str) -> str:
+    return os.path.join(model_dir, model.replace("/", "__"))
+
+
+def download_model(model: str, model_dir: str, token: str | None = None) -> str:
+    """Download ``model`` from the Hub into ``<model_dir>/<model with "/" as "__">``.
+
+    Only weights, JSON files, tokenizer files, and ``*.txt`` (Qwen3's ``merges.txt``) are
+    fetched. Returns the local path.
+    """
+    return snapshot_download(
+        repo_id=model,
+        local_dir=_local_dir(model, model_dir),
+        token=token,
+        allow_patterns=_DOWNLOAD_PATTERNS,
+    )
+
+
+def resolve_model_path(model: str, model_dir: str, token: str | None = None) -> str:
+    """Return a local directory holding the checkpoint, downloading it if needed.
+
+    ``model`` itself is returned when it is a directory. Otherwise the cached
+    ``<model_dir>/<model with "/" as "__">`` is returned when it holds a ``*.safetensors``
+    file, and anything else downloads through ``download_model``.
+    """
+    if os.path.isdir(model):
+        return model
+    cached = _local_dir(model, model_dir)
+    if glob.glob(os.path.join(cached, "*.safetensors")):
+        return cached
+    return download_model(model, model_dir, token)
+
+
+def hf_token_from_env() -> str | None:
+    """The ``HF_TOKEN`` environment variable, or ``None`` when it is unset or empty."""
+    return os.environ.get("HF_TOKEN") or None
