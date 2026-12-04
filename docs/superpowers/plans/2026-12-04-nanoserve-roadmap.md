@@ -27,7 +27,7 @@ addendum). Every session reads it.
 - Python **3.12** via uv; never the system Python 3.15.
 - License Apache-2.0; `LICENSE` keeps `Copyright 2026 Vizuara AI Labs` and adds `Copyright 2026 Sourav Dhar`.
 - README line: "Started from the Vizuara AI Labs inference capstone spec." README states the project was built with AI assistance.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; PR bodies end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+- Commits end with `Co-Authored-By: Claude <noreply@anthropic.com>`; PR bodies end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 - Review comment title: `Automated review (Claude Opus)`.
 - `FACTS.md` §0 honesty rule governs code, README, docs, website, media, and PR text.
 - No file from the reference tree is copied without review; `.env.example` is never copied (placeholders only).
@@ -56,7 +56,7 @@ addendum). Every session reads it.
 
 **During**
 4. TDD per unit; one branch and one PR per issue.
-5. Local gates: `uv run ruff check . && uv run ruff format --check . && uv run pytest -m "not mps and not cuda"`, then `uv run pytest -m mps` on the Mac when the unit touches the model.
+5. Local gates: `make check` (lint, tests, README check), or `uv run ruff check . && uv run ruff format --check . && uv run pytest -m "not mps and not cuda and not parity"`; then `make test-mps` on the Mac when the unit touches the model.
 6. CUDA gate (when listed): `python scripts/kaggle_run.py --branch <branch> --marker cuda`; attach the log to the PR.
 7. Independent review (fresh Opus reviewer, given the diff only), posted as the PR comment `Automated review (Claude Opus)`; fix or answer every finding.
 8. Ask Sourav to merge.

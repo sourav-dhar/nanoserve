@@ -4,8 +4,8 @@ State as of 2026-12-04, S01 in progress on branch `ci/1-bootstrap`.
 
 ## State
 
-- S01 Tasks 1 to 5 are done. Task 6 is pending: open PR #34, wait for the first green CI, run the
-  independent review, merge, apply branch protection, and close out.
+- S01 Tasks 1 to 5 are done. PR #34 is open; CI is green; it awaits review and merge. Branch
+  protection and close-out are pending.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. Only `main` (LICENSE and README)
   is pushed so far; the bootstrap work lives on `ci/1-bootstrap`.
 - Task 5 created 33 issues (#1 to #33) in four milestones: v0.1-baseline 18, v0.2-fast 8,
@@ -42,7 +42,11 @@ Later milestones have no design row number:
 - Sourav confirmed design section 13 (v1.0-companion) after the S01 plan was written, so there are
   four milestones.
 - Branch protection is applied after the first green CI (see State).
-- gitleaks runs as a pinned CLI over the full history; `GITLEAKS_VERSION` is bumped by hand.
+- gitleaks runs as a pinned CLI over the full history with `.gitleaks.toml` (default rules plus
+  Kaggle and Modal tokens); `GITLEAKS_VERSION` and `GITLEAKS_SHA256` are bumped together by hand.
+  `make secrets` runs the same scan locally.
+- `requirements.txt` (listed in design section 7 #0 and SPEC Part A) is replaced by
+  `pyproject.toml` plus `uv.lock`.
 - Hero files are `hero-dark.svg` and `hero-light.svg` (the roadmap's single `hero.svg` is
   superseded). Triton and vLLM badges carry no logo because simple-icons has no slug for them.
 - The README results section shows only "measure with the harness" rows until S09 extends
@@ -54,20 +58,23 @@ Later milestones have no design row number:
    would also receive CPU-only torch from the lock, and tests marked `cuda` would skip silently.
    S10 and S11 must add a GPU extra or conflicts group, or install the host's CUDA torch, and
    should consider an environment flag that turns a cuda skip into a failure.
-2. The `bench` extra (`vllm>=0.10`, Linux only) holds back the resolved versions of
-   transformers, fastapi, torch, and numpy in the lock. Torch also differs by platform: 2.14.0+cpu
-   on Linux and 2.15.0 on macOS.
+2. `vllm` is no longer in the lock (it had pinned torch 2.14 and numpy 2.3 on Linux while macOS
+   resolved newer ones). Linux and macOS now resolve the same torch (2.15.0, `+cpu` on Linux),
+   numpy, transformers, and fastapi. S11 must install the pinned vLLM inside its own Modal image,
+   or as an extra behind `[tool.uv] conflicts` with its own CUDA torch index.
 3. A command-line `-m` replaces the `-m 'not parity'` in pytest `addopts`, so every command must
    spell out `not parity` itself (the Makefile targets and CI do).
 4. Issue-body polish is deferred to each session's plan: #20 lacks the GPU logit-tolerance gate;
    #25 lacks "golden ids unchanged"; the S10 `scripts/kaggle_run.py` has no issue line; #6 should
    mention `ModelConfig.eos_token_ids`; #17 and #18 both mention the v0.1.0 tag; #26 should cite
    design section 12 (not section 3) for the compute policy.
-5. The first public commit `f89be9b` carries the author's personal git email. Pending Sourav's
-   decision.
-6. Robustness items in the hand-rolled README generator are deferred: broken inputs exit 1 rather
-   than 2, badge colors are not validated, pipes are not escaped in table cells, and file reads do
-   not set an explicit utf-8 encoding.
+5. Every commit on the PR branch (not only `f89be9b`) carries the same non-noreply author
+   identity. Commits already pushed stay reachable after a squash merge and branch deletion, so
+   they cannot be fully scrubbed. If this is to change, change the local git author email before
+   any further push. Pending Sourav's decision.
+6. `scripts/readme_sync.py` now validates its inputs (exit 2 with a one-line message; exit 1 means
+   only a stale README), escapes pipes, rejects `<!--` in source values, and reads and writes
+   utf-8. Badge colors must be quoted six-hex strings; an unquoted number is rejected.
 
 ## Close-out order (in the closing PR)
 

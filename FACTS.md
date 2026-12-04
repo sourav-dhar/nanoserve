@@ -172,7 +172,7 @@ Until a run exists, those rows read `measure with the harness` next to their rep
 
 ## 6. Tools and versions (record the exact build at run time)
 
-- **Python** 3.11+, **PyTorch** 2.x, **CUDA** 12.x, on Linux + NVIDIA.
+- **Python** 3.12+, **PyTorch** 2.x, **CUDA** 12.x, on Linux + NVIDIA.
 - **Reference engine:** vLLM (V1 default engine, 0.8.x line and later, 2025). Pin and print the exact
   installed version in every benchmark log.
 - **Model loading:** Hugging Face `transformers` + `safetensors` for weights and the fast tokenizer

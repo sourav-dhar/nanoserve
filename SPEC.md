@@ -24,7 +24,8 @@ mini-inference-engine/
 ├── FACTS.md                      Pinned source of truth (models, published numbers, hardware)
 ├── SPEC.md                       This blueprint
 ├── STYLE.md                      Figure color grammar + the house writing voice, for all agents
-├── LICENSE                       Apache-2.0 (matches the served models)
+├── LICENSE                       Apache-2.0 for this code (Qwen3 is Apache-2.0; Gemma 3 is under
+│                                 the Gemma Terms of Use)
 ├── pyproject.toml                Package metadata + deps (torch, transformers, safetensors, fastapi)
 ├── requirements.txt              Pinned dependency versions for a reproducible env
 ├── .env.example                  HF_TOKEN, MODEL_ID, HOST/PORT — copied to .env, never committed
@@ -122,8 +123,8 @@ harness drives the server. Tests gate each layer. Figures render after `docs/*.m
 
 ## Part B — The website content spine
 
-A single-file static site (`website/index.html`), same house aesthetic as the other Vizuara project
-sites: Inter for text, JetBrains Mono for code, a `:root` token block, hero, stat cards, two-column
+A single-file static site (`website/index.html`), same house aesthetic as the README and the slides:
+Inter for text, JetBrains Mono for code, a `:root` token block, hero, stat cards, two-column
 figure sections, dark code blocks, honest results table, reproduce block, citations. One media query
 for mobile. Deployed as its own Vercel project.
 
