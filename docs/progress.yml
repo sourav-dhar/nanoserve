@@ -1,6 +1,8 @@
 # Source for the generated README sections `progress` and `stack`.
 # Every PR updates this file; `python scripts/readme_sync.py` rewrites the README from it.
 # status: todo | in_progress | done
+# Stack items need `name` and `color`; `logo` (a simple-icons slug) and `logo_color` are optional,
+# and `logo_color` defaults to white.
 milestones:
   - id: v0.1-baseline
     sessions:
@@ -90,6 +92,32 @@ milestones:
         prs: []
       - id: S21
         title: Soak test and release, tag v0.3.0
+        status: todo
+        prs: []
+  - id: v1.0-companion
+    sessions:
+      - id: S22
+        title: Companion website and GitHub Pages
+        status: todo
+        prs: []
+      - id: S23
+        title: Slide deck
+        status: todo
+        prs: []
+      - id: S24
+        title: Book Parts I-II (ch. 1-6)
+        status: todo
+        prs: []
+      - id: S25
+        title: Book Parts III-IV (ch. 7-14)
+        status: todo
+        prs: []
+      - id: S26
+        title: Book Parts V-VI (ch. 15-22)
+        status: todo
+        prs: []
+      - id: S27
+        title: Book Part VII (ch. 23-25), final polish, tag v1.0.0
         status: todo
         prs: []
 

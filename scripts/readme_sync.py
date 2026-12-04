@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -54,6 +55,14 @@ def render_sections(readme: str, sources: dict[str, str]) -> str:
         if stop < start:
             raise MarkerError(f"marker {end!r} comes before {begin!r}")
         spans[name] = (start, stop)
+
+    ordered = sorted(spans.items(), key=lambda item: item[1][0])
+    for (prev_name, (_, prev_end)), (name, (start, _)) in pairwise(ordered):
+        if start < prev_end:
+            raise MarkerError(
+                f"sections {prev_name!r} and {name!r} overlap; "
+                "each BEGIN/END pair must be closed before the next one opens"
+            )
 
     out = readme
     for name, (start, stop) in sorted(spans.items(), key=lambda item: -item[1][0]):

@@ -41,3 +41,47 @@ def test_check_detects_drift(tmp_path, capsys):
     )
     assert main(["--check"], root=tmp_path) == 1
     assert "README section 'progress' is out of date" in capsys.readouterr().err
+
+
+def _two_sections(first_end_after_second: bool) -> str:
+    if first_end_after_second:  # nested: results sits inside progress
+        return (
+            "<!-- BEGIN:progress -->\n<!-- BEGIN:results -->\nx\n"
+            "<!-- END:results -->\n<!-- END:progress -->\n"
+        )
+    # crossing: progress ends inside results
+    return (
+        "<!-- BEGIN:progress -->\n<!-- BEGIN:results -->\nx\n"
+        "<!-- END:progress -->\n<!-- END:results -->\n"
+    )
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_overlapping_markers_error_names_both_sections(nested):
+    readme = _two_sections(nested)
+    with pytest.raises(MarkerError) as err:
+        render_sections(readme, {"progress": "a", "results": "b"})
+    assert "progress" in str(err.value)
+    assert "results" in str(err.value)
+
+
+def _overlap_repo(root, nested):
+    (root / "docs").mkdir()
+    (root / "docs/progress.yml").write_text("milestones: []\nstack: []\n")
+    readme = _two_sections(nested) + "<!-- BEGIN:stack -->\n<!-- END:stack -->\n"
+    (root / "README.md").write_text(readme)
+    return readme
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_write_mode_leaves_overlapping_readme_untouched(tmp_path, nested):
+    readme = _overlap_repo(tmp_path, nested)
+    before = (tmp_path / "README.md").read_bytes()
+    assert main([], root=tmp_path) == 2
+    assert (tmp_path / "README.md").read_bytes() == before == readme.encode()
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_check_returns_2_for_overlapping_markers(tmp_path, nested):
+    _overlap_repo(tmp_path, nested)
+    assert main(["--check"], root=tmp_path) == 2

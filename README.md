@@ -108,6 +108,17 @@ flowchart LR
 |---|---|---|---|
 | S20 | Ops surface (metrics, health, limits, drain, logs) | ⏳ todo | — |
 | S21 | Soak test and release, tag v0.3.0 | ⏳ todo | — |
+
+**v1.0-companion**
+
+| Session | Goal | Status | PRs |
+|---|---|---|---|
+| S22 | Companion website and GitHub Pages | ⏳ todo | — |
+| S23 | Slide deck | ⏳ todo | — |
+| S24 | Book Parts I-II (ch. 1-6) | ⏳ todo | — |
+| S25 | Book Parts III-IV (ch. 7-14) | ⏳ todo | — |
+| S26 | Book Parts V-VI (ch. 15-22) | ⏳ todo | — |
+| S27 | Book Part VII (ch. 23-25), final polish, tag v1.0.0 | ⏳ todo | — |
 <!-- END:progress -->
 
 ## Results
