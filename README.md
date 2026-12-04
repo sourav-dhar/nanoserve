@@ -82,7 +82,7 @@ flowchart LR
 | S03 | Paged KV cache and reference attention | ✅ done | [#39](https://github.com/sourav-dhar/nanoserve/pull/39), [#40](https://github.com/sourav-dhar/nanoserve/pull/40), [#41](https://github.com/sourav-dhar/nanoserve/pull/41) |
 | S04 | Loader, layers, Qwen3 forward, HF parity | ✅ done | [#42](https://github.com/sourav-dhar/nanoserve/pull/42), [#43](https://github.com/sourav-dhar/nanoserve/pull/43) |
 | S05 | Gemma 3 1B with real sliding window | ✅ done | [#44](https://github.com/sourav-dhar/nanoserve/pull/44), [#45](https://github.com/sourav-dhar/nanoserve/pull/45) |
-| S06 | Scheduler and sampler | 🚧 in progress | [#46](https://github.com/sourav-dhar/nanoserve/pull/46) |
+| S06 | Scheduler and sampler | 🚧 in progress | [#46](https://github.com/sourav-dhar/nanoserve/pull/46), [#47](https://github.com/sourav-dhar/nanoserve/pull/47) |
 | S07 | Engine step loop and golden regression | ⏳ todo | — |
 | S08 | OpenAI-compatible server, examples, smoke test, first demo | ⏳ todo | — |
 | S09 | Benchmark harness and Mac MPS benchmark row | ⏳ todo | — |
