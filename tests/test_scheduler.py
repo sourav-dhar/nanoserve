@@ -8,8 +8,11 @@ table and queue slot by hand. The ``schedule()`` tests run the fake engine loop 
 ``scheduler_helpers.py``, which also asserts the scheduler's invariants on every step.
 """
 
+import random
+from dataclasses import dataclass
+
 import pytest
-from scheduler_helpers import FakeEngine, check_invariants, run_to_completion
+from scheduler_helpers import FakeEngine, check_invariants, default_sample_token, run_to_completion
 
 from nanoserve.config import SamplingParams
 from nanoserve.kv import BlockAllocator, BlockTable
@@ -972,3 +975,142 @@ def test_abort_mid_prefill_and_preempted():
     assert len(c.output_token_ids) == 2
     assert scheduler.allocator.num_used_blocks == 0
     check_invariants(scheduler)
+
+
+# --- the liveness property, over random workloads ---
+
+RANDOM_SEEDS = range(11, 71)
+# (enable_preemption, enable_chunked_prefill); seeds are consecutive, so each combination
+# gets the same number of cases.
+POLICY_COMBINATIONS = [(True, True), (True, False), (False, True), (False, False)]
+STOP_TOKEN_POOL = range(11)  # the values default_sample_token can produce
+
+
+@dataclass
+class CaseResult:
+    accepted: int
+    rejected: int
+    preemptions: int
+    aborted: int
+    steps: int
+
+
+def run_random_case(seed) -> CaseResult | None:
+    """Drive one random workload through the fake engine; None when nothing was admitted.
+
+    The seed's ``random.Random`` draws the configuration and the workload; ``seed % 4``
+    fixes the policy combination. Requests arrive over time as well as at the start, and
+    one request is aborted at a random step.
+    """
+    rng = random.Random(seed)
+    block_size = rng.choice((3, 5))
+    num_blocks = rng.randint(6, 14)
+    max_num_seqs = rng.choice((2, 3, 8))
+    max_num_batched_tokens = rng.choice((7, 16, 64))
+    enable_preemption, enable_chunked_prefill = POLICY_COMBINATIONS[seed % 4]
+    scheduler = make_scheduler(
+        num_blocks,
+        max_model_len=200,
+        max_num_batched_tokens=max_num_batched_tokens,
+        max_num_seqs=max_num_seqs,
+        block_size=block_size,
+        enable_preemption=enable_preemption,
+        enable_chunked_prefill=enable_chunked_prefill,
+    )
+
+    arrivals: dict[int, list[Sequence]] = {}
+    requests = []
+    for i in range(rng.randint(3, 14)):
+        stops = rng.sample(STOP_TOKEN_POOL, rng.randint(1, 3)) if rng.random() < 0.4 else []
+        seq = make_seq(
+            rng.randint(1, 30), rng.randint(1, 12), request_id=f"s{seed}-{i}", stop_token_ids=stops
+        )
+        arrival = 0 if rng.random() < 0.5 else rng.randint(1, 25)
+        arrivals.setdefault(arrival, []).append(seq)
+        requests.append(seq)
+    abort_target = rng.choice(requests)
+    abort_tick = rng.randint(0, 20)
+    last_arrival = max(arrivals)
+    step_cap = 100 * sum(s.prompt_len + s.sampling_params.max_tokens for s in requests)
+
+    sampled: dict[str, list[int]] = {}
+
+    def sample_token(seq, step):
+        token = default_sample_token(seq, step)
+        sampled.setdefault(seq.request_id, []).append(token)
+        return token
+
+    engine = FakeEngine(scheduler, sample_token=sample_token)
+    accepted, rejected, abort_tried, aborted = [], 0, False, False
+    tick = 0
+    while tick <= last_arrival or scheduler.has_unfinished():
+        for seq in arrivals.get(tick, []):
+            try:
+                scheduler.add_sequence(seq)
+            except RequestTooLargeError:
+                rejected += 1
+            else:
+                accepted.append(seq)
+        if tick >= abort_tick and abort_target in accepted and not abort_tried:
+            # False when the target had already finished: it is then checked like the rest.
+            aborted = scheduler.abort(abort_target.request_id)
+            abort_tried = True
+        if scheduler.has_unfinished():
+            engine.step()
+            assert engine.trace.steps <= step_cap, f"no end within {step_cap} steps"
+        tick += 1
+
+    if not accepted:
+        return None
+    assert not scheduler.has_unfinished()
+    assert scheduler.allocator.num_used_blocks == 0, "blocks leaked"
+    check_invariants(scheduler)
+    for seq in accepted:
+        out = seq.output_token_ids
+        assert out == sampled.get(seq.request_id, []), f"{seq.request_id}: a token was lost"
+        if aborted and seq is abort_target:
+            assert seq.status is SequenceStatus.FINISHED_ABORTED
+            assert seq.finish_reason == "abort"
+            continue
+        stops = seq.sampling_params.stop_token_ids
+        max_tokens = seq.sampling_params.max_tokens
+        assert not any(t in stops for t in out[:-1]), f"{seq.request_id}: ran past a stop token"
+        if out[-1] in stops:
+            assert seq.status is SequenceStatus.FINISHED_STOPPED
+            assert len(out) <= max_tokens
+        else:
+            assert seq.status is SequenceStatus.FINISHED_LENGTH
+            assert len(out) == max_tokens
+    preemptions = engine.trace.preemptions
+    assert enable_preemption or preemptions == 0
+    for record in engine.trace.records:
+        if record.output.num_preempted:
+            # R6: a step that evicted someone admits nobody, so the evicted sequence is
+            # not taken straight back into the shortage that evicted it (a sequence that
+            # was evicted and re-admitted in one step would not be in record.preempted).
+            assert not record.admitted, f"step {record.step} preempted and then admitted"
+            assert len(record.preempted) == record.output.num_preempted, (
+                f"step {record.step} evicted {record.output.num_preempted} but "
+                f"{len(record.preempted)} left running"
+            )
+    return CaseResult(len(accepted), rejected, preemptions, int(aborted), engine.trace.steps)
+
+
+def test_random_workloads_always_complete_without_leaks():
+    # The net under the named tests: whatever the pool, the caps, the budget and the two
+    # switches, every admitted request finishes (or is aborted), the pool ends empty, and
+    # check_invariants holds on every step (it includes the liveness checks).
+    results = []
+    for seed in RANDOM_SEEDS:
+        try:
+            results.append(run_random_case(seed))
+        except Exception as exc:
+            raise AssertionError(f"seed {seed} failed: {type(exc).__name__}: {exc}") from exc
+
+    ran = [r for r in results if r is not None]
+    skipped = len(results) - len(ran)
+    assert skipped < len(results) / 5, f"{skipped} of {len(results)} cases admitted nothing"
+    # The matrix is not vacuous: contention really happened, and an abort really landed.
+    assert sum(r.preemptions for r in ran) > 0
+    assert sum(r.aborted for r in ran) > 0
+    assert sum(r.rejected for r in ran) > 0
