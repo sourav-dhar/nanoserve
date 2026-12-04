@@ -77,29 +77,42 @@ Rulings from the S02 plan (R1 to R10):
 - R7: `env_report` prints credentials as `set` or `not set` only, never a value or length; the
   bandwidth table keeps the `FACTS.md` §3 rows only.
 - R8: `tokenizers` is in the `dev` extra.
-- R9: Part B was not stacked on Part A, so the two PRs do not conflict on `docs/progress.yml`.
+- R9: Part B is cut from `main` after the Part A PR merges, because both PRs edit the S02 entry in
+  `docs/progress.yml` and the README, and branch protection is strict. In practice PR #37's branch
+  was cut from `main` early, while #36 was open (not stacked on it); `main` was merged into it
+  after #36 merged; and `progress.yml` and the README were edited only after that merge. That
+  ordering is why there was no conflict. Two branches cut together that both edit the same
+  `progress.yml` entry would conflict.
 - R10: `EngineConfig.from_env` also reads `NANOSERVE_DEVICE`.
 
 Decisions made during the S02 session:
 
-- `match_bandwidth` matches only the whole pinned device name from `FACTS.md` §3 (minus the
-  `NVIDIA ` and `GeForce ` prefix). MIG slices, laptop parts, the RTX 4090 D, and other sibling
-  SKUs return None. `FACTS.md` §0 outranked the plan's substring key, and the plan file was
-  updated to match.
+- `match_bandwidth` matches only a whole pinned device name. The `PINNED_BANDWIDTH_GBPS` keys
+  (`A100-SXM4-40GB`, `H100 80GB HBM3`, `RTX 4090`) are the spellings `torch.cuda.get_device_name()`
+  reports (minus a leading `NVIDIA ` and `GeForce `), not `FACTS.md` §3's wording; the values are
+  the §3 figures. The match is case-insensitive and collapses whitespace. A name containing `mig`
+  or `laptop` returns None, and so do the RTX 4090 D, other sibling SKUs, and an A100 80GB name;
+  those need `--bandwidth-gbps`. `FACTS.md` §0 outranked the plan's substring key, and the plan
+  file was updated to match.
 - The roofline output carries `bandwidth_source` (`FACTS.md section 3` or `--bandwidth-gbps`).
 - `RequestTiming.arrival` reads the clock through the module at call time (`lambda: now()`), so a
   patched `timing.now` takes effect. This deliberately differs from the reference.
 - Integer config fields accept `numbers.Integral` but never `bool`.
 - The `SamplingParams.seed` and `EngineConfig.seed` range is -2**63 to 2**64-1, what
-  `torch.Generator.manual_seed` accepts; -1 and 2**64-1 give the same generator state. `top_k` is
+  `torch.Generator.manual_seed` accepts. Torch takes the seed modulo 2**64, so every negative seed
+  `s` gives the same generator state as `s + 2**64` (checked with a probe on `-1`, `-5`, `-12345`,
+  and `-2**63`). `top_k` is
   bounded by int64 max; `stop_token_ids` entries by 0 to 2**63-1.
 - `EngineConfig` is mutable on purpose: `num_kv_blocks` and `max_model_len` are filled at load
-  time. `dtype` stays typed `torch.dtype | None`; after construction it is never None (the
+  time. Validation runs only at construction, so whoever fills those fields later must check
+  `>= 1` themselves. `dtype` stays typed `torch.dtype | None`; after construction it is never None (the
   docstring says so). No type checker is configured.
-- An empty `NANOSERVE_LOG_LEVEL` means INFO. `.env.example` documents that `.env` is not
+- An empty or unset `NANOSERVE_LOG_LEVEL` means INFO (the stale `.env.example` comment that said
+  otherwise is fixed in this PR). `.env.example` documents that `.env` is not
   auto-loaded; use `uv run --env-file .env`.
-- PR #37 was brought up to date by merging `main` into the branch (a force push was blocked); the
-  squash flattened it.
+- PR #37 was brought up to date by merging `main` into the branch (the session's permission check
+  declined a force push; branch protection blocks force pushes only on `main`); the squash
+  flattened it.
 
 ## Interfaces now frozen for S03 to S09
 
@@ -149,9 +162,10 @@ Scripts and test helpers:
 1. Linux CI installs CPU torch (`uv.lock` resolves `+cpu` there). GPU hosts (Kaggle T4, Modal)
    would also receive CPU-only torch from the lock, and tests marked `cuda` would skip silently.
    S10 and S11 must add a GPU extra or conflicts group, or install the host's CUDA torch, and
-   should consider an environment flag that turns a cuda skip into a failure. `tokenizers` now
-   sits in the `dev` extra, so a GPU host needs `uv sync --all-extras` (or the `dev` extra) to run
-   the tests.
+   should consider an environment flag that turns a cuda skip into a failure. A GPU host also
+   needs the `dev` extra to run the tests, because `pytest` and `pytest-asyncio` live there (CI uses
+   `uv sync --locked --extra dev`); `tokenizers` comes with `transformers` regardless, and the
+   `dev` extra lists it too.
 2. `vllm` is not in the lock. Linux and macOS resolve the same torch (2.15.0, `+cpu` on Linux),
    numpy, transformers, and fastapi. S11 must install the pinned vLLM inside its own Modal image,
    or as an extra behind `[tool.uv] conflicts` with its own CUDA torch index.
@@ -173,13 +187,18 @@ Scripts and test helpers:
 
 New to-dos from S02, by session:
 
-1. S05 (parity tests): do not assume streamed text equals `decode(output_ids)` for
-   SentencePiece or Metaspace-style tokenizers. The stream equals
-   `decode(prompt_tail + output) - decode(prompt_tail)`, so the first output token keeps its
-   leading space.
-2. S06 (sampler, scheduler): the seed range is -2**63 to 2**64-1, and -1 and 2**64-1 give the same
-   generator state, so per-request seeds -1 and 2**64-1 are the same seed. `stop_token_ids`
-   entries are bounded 0 to 2**63-1 and are not checked against the vocab size.
+1. S05, and every later text comparison (the S04 and S05 parity gates compare logits; text
+   comparisons first appear in S07 golden tests and S08 server tests): do not assume streamed text
+   equals `decode(output_ids)`.
+   - For a Metaspace-style tokenizer the stream equals
+     `decode(prompt_tail + output) - decode(prompt_tail)`, and the first output token keeps its
+     leading space only if the prompt tail decodes to non-empty text (a tail of only special tokens
+     is skipped, so the space is still dropped).
+   - That equality holds for byte-level BPE (Qwen3). It does not hold for a ByteFallback decoder
+     (Gemma 3): the stream and the one-shot decode can differ on invalid byte runs.
+2. S06 (sampler, scheduler): torch takes a seed modulo 2**64, so every negative seed `s` is the
+   same seed as `s + 2**64` (for example -1 and 2**64-1); do not special-case only -1.
+   `stop_token_ids` entries are bounded 0 to 2**63-1 and are not checked against the vocab size.
 3. S07 (engine):
    - Call `log_step` for the per-step log. If its arguments force a device sync (for example
      `.item()`), guard the call with `logger.isEnabledFor(logging.DEBUG)`.
@@ -195,26 +214,42 @@ New to-dos from S02, by session:
      streams cost quadratic time. Advancing only `read` would not bound it, and advancing `prefix`
      onto a skipped special token re-breaks Metaspace leading-space handling. Lone continuation
      bytes or a literal U+FFFD need a cap on the held window instead.
-   - A token-id prompt that ends mid-glyph merges with the first output bytes. This matters only
-     if `/v1/completions` accepts token ids.
+   - A token-id prompt that ends mid-glyph merges with the first output bytes. This is reachable
+     from the engine API (the reference `add_request(..., prompt_token_ids=...)` takes token ids)
+     as well as from a server path such as `/v1/completions` if it accepts token ids.
    - `log_json` and `log_step` reserve the keyword names `level`, `event`, and `logger`; do not
      use them as field names.
 4. S08 (server): a tokenizer without a chat template makes `apply_chat_template` raise
    transformers' `ValueError`; map it to HTTP 400.
-5. S09 (bench): add a `git_commit` key to the env stamp (from `git rev-parse HEAD`, None outside a
-   checkout) before the results-JSON schema is fixed, because the S19 chart has one point per
-   merged commit.
+5. S09 (bench): add a `git_commit` key to the env stamp (from `git rev-parse HEAD`) before the
+   results-JSON schema is fixed, because the S19 chart has one point per merged commit. This
+   changes `ENV_STAMP_KEYS` on purpose, so the "exactly those keys" line above is amended there.
+   `git rev-parse HEAD` returns None outside a checkout, and Modal or Kaggle images built from
+   copied sources usually have no `.git`, so the runner should pass the commit in (for example
+   through an environment variable set from the host's checkout).
 6. S10 (CUDA, Kaggle): pass `dtype=torch.float16` explicitly on the T4. Add a `@pytest.mark.cuda`
    twin of `test_import_without_triton` that asserts `torch.cuda.is_initialized()` stays False
-   after importing `nanoserve`; the unmarked test can never catch that on a GPU host.
-7. S11: confirm the A100 device-name string that `torch.cuda.get_device_name` reports against
-   `PINNED_BANDWIDTH_GBPS` (a whole-name match).
+   after importing `nanoserve`; the Kaggle run (`-m cuda`) deselects the unmarked test, so
+   nothing checks it on a GPU host otherwise.
+7. S11: compare the string `torch.cuda.get_device_name` reports on Modal with the
+   `PINNED_BANDWIDTH_GBPS` keys (a whole-name match, not `FACTS.md` §3's wording). If Modal
+   provides the A100 80GB part, its name returns None by design and the run needs
+   `--bandwidth-gbps`.
+8. S17: building an `EngineConfig` or calling `env_stamp` initializes CUDA in the calling process
+   (see the `nanoserve/config.py` module docstring), which matters when the engine core moves
+   into its own process: build them in the process that owns the device.
 
 ## Next session
 
 S03: paged KV cache and reference attention (design rows #3 and #4 = issues #4 and #5), so its
-branches are `feat/4-<slug>` and `feat/5-<slug>`. It includes the GQA fix
-(`num_kv_heads = key.shape[1]`). Read this file, the S03 row of the roadmap, and the design
-sections it cites; write the S03 plan first; branch from `main`. Each PR updates
-`docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`, then commits (a stale
-README fails the `readme` check). Every pytest command must spell out `not parity`.
+branches are `feat/4-<slug>` and `feat/5-<slug>`. Issue #5 carries the GQA fix
+(`num_kv_heads = key.shape[1]`, not `key.shape[2]`); its acceptance criteria are: the fix applied,
+`tests/test_paged_attention.py` covering prefill, decode, and mixed batches, GQA group sizes 2 and
+8 covered, and mixed prefill+decode parity with a plain attention reference. Read this file, the
+S03 row of the roadmap, and the design sections it cites; write the S03 plan first; branch from
+`main`. Both S03 PRs edit the S03 entry in `docs/progress.yml` and the README, so cut `feat/5-...`
+after #4's PR merges, or defer its `progress.yml` and README edit until after `main` has been
+merged into it. Each PR updates `docs/progress.yml` first, then runs
+`uv run python scripts/readme_sync.py`, then commits (a stale README fails the `readme` check).
+`compute_num_kv_blocks` results written into `EngineConfig.num_kv_blocks` skip validation, so check
+that the value is at least 1. Every pytest command must spell out `not parity`.
