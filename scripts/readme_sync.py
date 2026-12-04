@@ -58,7 +58,7 @@ def render_sections(readme: str, sources: dict[str, str]) -> str:
 
     ordered = sorted(spans.items(), key=lambda item: item[1][0])
     for (prev_name, (_, prev_end)), (name, (start, _)) in pairwise(ordered):
-        if start < prev_end:
+        if start <= prev_end:
             raise MarkerError(
                 f"sections {prev_name!r} and {name!r} overlap; "
                 "each BEGIN/END pair must be closed before the next one opens"

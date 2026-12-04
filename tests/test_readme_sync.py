@@ -43,45 +43,58 @@ def test_check_detects_drift(tmp_path, capsys):
     assert "README section 'progress' is out of date" in capsys.readouterr().err
 
 
-def _two_sections(first_end_after_second: bool) -> str:
-    if first_end_after_second:  # nested: results sits inside progress
-        return (
-            "<!-- BEGIN:progress -->\n<!-- BEGIN:results -->\nx\n"
-            "<!-- END:results -->\n<!-- END:progress -->\n"
-        )
-    # crossing: progress ends inside results
-    return (
-        "<!-- BEGIN:progress -->\n<!-- BEGIN:results -->\nx\n"
-        "<!-- END:progress -->\n<!-- END:results -->\n"
-    )
+def _overlapping(kind: str, first: str, second: str) -> str:
+    b1, e1 = f"<!-- BEGIN:{first} -->", f"<!-- END:{first} -->"
+    b2, e2 = f"<!-- BEGIN:{second} -->", f"<!-- END:{second} -->"
+    if kind == "nested":
+        return f"{b1}\n{b2}\nx\n{e2}\n{e1}\n"
+    if kind == "crossing":
+        return f"{b1}\n{b2}\nx\n{e1}\n{e2}\n"
+    # zero gap: the second BEGIN is written directly against the first END
+    return f"{b1}\nkeep\n{b2}{e1}\nhand-written\n{e2}\n"
 
 
-@pytest.mark.parametrize("nested", [True, False])
-def test_overlapping_markers_error_names_both_sections(nested):
-    readme = _two_sections(nested)
+OVERLAPS = [
+    pytest.param(kind, first, second, id=f"{kind}-{first}-first")
+    for kind in ("nested", "crossing", "zero-gap-crossing")
+    for first, second in (("progress", "results"), ("results", "progress"))
+]
+
+
+@pytest.mark.parametrize(("kind", "first", "second"), OVERLAPS)
+def test_overlapping_markers_error_names_both_sections(kind, first, second):
+    readme = _overlapping(kind, first, second)
     with pytest.raises(MarkerError) as err:
         render_sections(readme, {"progress": "a", "results": "b"})
     assert "progress" in str(err.value)
     assert "results" in str(err.value)
 
 
-def _overlap_repo(root, nested):
+def _overlap_repo(root, kind, first, second):
     (root / "docs").mkdir()
     (root / "docs/progress.yml").write_text("milestones: []\nstack: []\n")
-    readme = _two_sections(nested) + "<!-- BEGIN:stack -->\n<!-- END:stack -->\n"
+    readme = _overlapping(kind, first, second) + "<!-- BEGIN:stack -->\n<!-- END:stack -->\n"
     (root / "README.md").write_text(readme)
     return readme
 
 
-@pytest.mark.parametrize("nested", [True, False])
-def test_write_mode_leaves_overlapping_readme_untouched(tmp_path, nested):
-    readme = _overlap_repo(tmp_path, nested)
-    before = (tmp_path / "README.md").read_bytes()
+@pytest.mark.parametrize(("kind", "first", "second"), OVERLAPS)
+def test_write_mode_leaves_overlapping_readme_untouched(tmp_path, kind, first, second):
+    readme = _overlap_repo(tmp_path, kind, first, second)
     assert main([], root=tmp_path) == 2
-    assert (tmp_path / "README.md").read_bytes() == before == readme.encode()
+    assert (tmp_path / "README.md").read_bytes() == readme.encode()
 
 
-@pytest.mark.parametrize("nested", [True, False])
-def test_check_returns_2_for_overlapping_markers(tmp_path, nested):
-    _overlap_repo(tmp_path, nested)
+@pytest.mark.parametrize(("kind", "first", "second"), OVERLAPS)
+def test_check_returns_2_for_overlapping_markers(tmp_path, kind, first, second):
+    _overlap_repo(tmp_path, kind, first, second)
     assert main(["--check"], root=tmp_path) == 2
+
+
+def test_adjacent_pairs_with_no_gap_still_render():
+    readme = "<!-- BEGIN:progress -->\nold\n<!-- END:progress --><!-- BEGIN:results -->\nold\n<!-- END:results -->\n"
+    out = render_sections(readme, {"progress": "a", "results": "b"})
+    assert out == (
+        "<!-- BEGIN:progress -->\na\n<!-- END:progress --><!-- BEGIN:results -->\nb\n"
+        "<!-- END:results -->\n"
+    )
