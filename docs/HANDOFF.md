@@ -5,7 +5,7 @@ State as of 2026-12-04: S01 is done and merged. Next is S02.
 ## State
 
 - S01 merged as PR #34 (squash commit `1f1541c` on `main`). Issue #1 was closed by it. This
-  close-out PR (`Refs #1`) sets S01 to done in `docs/progress.yml` and carries the review
+  close-out PR #35 (`Refs #1`) sets S01 to done in `docs/progress.yml` and carries the review
   follow-ups.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
   (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
@@ -13,7 +13,9 @@ State as of 2026-12-04: S01 is done and merged. Next is S02.
   `docs/superpowers/`, and the README framework (`scripts/readme_sync.py`, `docs/progress.yml`,
   `docs/assets/hero-{dark,light}.svg`).
 - Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
-  request is required; linear history; 0 required approvals. Squash-only merges and delete-on-merge
+  request is required; linear history; 0 required approvals; `strict: true` (a branch must be up
+  to date with `main` before merging); admins are not enforced, so the owner can bypass protection
+  (pull requests stay the norm). Squash-only merges and delete-on-merge
   are on. The remote branch `ci/1-bootstrap` is deleted.
 - The repo description (changed by the owner): "A PyTorch LLM serving engine: paged KV cache,
   continuous batching, streaming. Benchmarks against vLLM are planned."
@@ -82,7 +84,8 @@ Later milestones have no design row number:
 ## Next session
 
 S02: config, utils, env report, tokenizer, streaming (design section 7 #1 and #2 = issues #2 and
-#3). Read this file, the S02 row of the roadmap, and the design sections it cites; write the S02
-plan first; branch from `main` as `feat/2-<slug>`. Each PR updates `docs/progress.yml` first, then
+#3). S02 covers two issues (#2 config and utils, #3 tokenizer and streaming), so its branches are
+`feat/2-<slug>` and `feat/3-<slug>`. Read this file, the S02 row of the roadmap, and the design
+sections it cites; write the S02 plan first; branch from `main`. Each PR updates `docs/progress.yml` first, then
 runs `uv run python scripts/readme_sync.py`, then commits (a stale README fails the `readme`
 check).
