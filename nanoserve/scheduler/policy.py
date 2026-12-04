@@ -9,7 +9,9 @@ decode steps short, and long prompts fill in over several steps (chunked prefill
 capstone measures this tension; the policy only states the limits.
 
 ``SchedulerPolicy`` validates every field when it is built, so a bad value fails at
-construction and names the field, as ``EngineConfig`` and ``SamplingParams`` do.
+construction and names the field, as ``EngineConfig`` and ``SamplingParams`` do. It is
+frozen, so a limit cannot be changed afterwards and skip that validation: build a new
+policy instead.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 from nanoserve.config import EngineConfig, _require_bool, _require_int
 
 
-@dataclass
+@dataclass(frozen=True)
 class SchedulerPolicy:
     """Batch-shaping limits, derived from :class:`~nanoserve.config.EngineConfig`.
 
@@ -55,7 +57,7 @@ class SchedulerPolicy:
             value = _require_int(name, getattr(self, name))
             if value < 1:
                 raise ValueError(f"{name} must be at least 1, got {value}")
-            setattr(self, name, value)
+            object.__setattr__(self, name, value)
         _require_bool("enable_preemption", self.enable_preemption)
         _require_bool("enable_chunked_prefill", self.enable_chunked_prefill)
         if self.preemption_mode == "swap":

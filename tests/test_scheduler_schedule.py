@@ -259,6 +259,34 @@ def test_preemption_victim_is_the_newest_running():
     assert [seq for record in engine.trace.records for seq in record.preempted] == [c]
 
 
+def test_second_oldest_needing_a_block_evicts_the_newest_not_the_oldest():
+    # The victim is the newest running sequence, whoever asks. Pool 6 blocks of 5, every
+    # sequence one token short of its next decode: a has room in its block, b needs a third
+    # block, c is the newest. The pool is empty when b asks, so c goes and a is untouched.
+    scheduler = make_scheduler(num_blocks=6, max_model_len=200)
+    a, b, c = make_seq(2, 12, request_id="a"), make_seq(10, 12, "b"), make_seq(10, 12, "c")
+    for seq, num_tokens in ((a, 2), (b, 10), (c, 10)):
+        place_running(scheduler, seq, num_tokens)
+        seq.append_output_token(7)  # the token the next decode step feeds in
+    stolen = [scheduler.allocator.allocate()]  # leaves no free block
+    assert scheduler.allocator.num_free_blocks == 0
+    assert [s.block_table.num_blocks for s in (a, b, c)] == [1, 2, 2]
+
+    output = scheduler.schedule()
+
+    assert output.num_preempted == 1
+    assert c.status is SequenceStatus.PREEMPTED
+    assert list(scheduler.waiting) == [c]
+    assert list(scheduler.running) == [a, b]
+    assert [(item.seq, item.num_tokens) for item in output.scheduled] == [(a, 1), (b, 1)]
+    assert a.status is SequenceStatus.RUNNING
+    assert a.block_table.num_blocks == 1
+    assert b.block_table.num_blocks == 3
+    for block in stolen:
+        scheduler.allocator.free(block)
+    check_invariants(scheduler, output, oldest=a)
+
+
 def _preempted_b_scenario(**b_sampling):
     # Pool 6 blocks of 5, max_num_seqs 2. a and b run; c waited from the start. Both need
     # a fourth block at the same step, and b (the newest running) is preempted for it.
@@ -326,9 +354,9 @@ def test_preempted_sequence_is_not_readmitted_in_the_same_step():
 
 
 def test_preemption_with_chunking_off_recomputes_whole():
-    # The contention trio again, with chunked prefill off and a budget of 30: R1 (c) needs
-    # P + M - 1 = 20 tokens of budget (preemption is on, so a recompute re-prefills
-    # everything), and the three prompts of 9 fit one step together. When c is evicted its
+    # The contention trio again, with chunked prefill off and a budget of 30: admission
+    # needs a budget of P + M - 1 = 20 tokens for a request (preemption is on, so a
+    # recompute re-prefills everything), and the three prompts of 9 fit one step together. When c is evicted its
     # recompute is admitted whole, sized prompt plus the tokens it kept, and samples at once.
     scheduler = make_scheduler(
         num_blocks=6, max_model_len=200, max_num_batched_tokens=30, enable_chunked_prefill=False
@@ -445,10 +473,11 @@ def test_oldest_running_sequence_is_never_preempted_and_always_scheduled():
 
 
 def test_oldest_cannot_preempt_itself_raises():
-    # R1 (b) says a request fits the pool alone. Take blocks by hand so that it no longer
-    # does: the oldest then has nobody to evict and must not evict itself or loop.
+    # Admission guarantees that a request fits the pool alone. Take blocks by hand so that
+    # it no longer does: the oldest then has nobody to evict and must not evict itself or
+    # loop. It raises, and the oldest is left where the engine can still reach it.
     scheduler = make_scheduler(num_blocks=6, max_model_len=200)
-    seq = make_seq(20, 5)  # 24 tokens at most, 5 blocks
+    seq = make_seq(20, 5, request_id="a")  # 24 tokens at most, 5 blocks
     scheduler.add_sequence(seq)
     engine = FakeEngine(scheduler)
     engine.step()  # prefill: 4 blocks, 2 free
@@ -459,11 +488,53 @@ def test_oldest_cannot_preempt_itself_raises():
         scheduler.schedule()
     assert len(stolen) == 2
 
+    # Nothing is lost: the oldest is still running, with its blocks, and can be aborted.
+    assert list(scheduler.running) == [seq]
+    assert list(scheduler.waiting) == []
+    assert seq.status is SequenceStatus.RUNNING
+    assert seq.block_table.num_blocks == 4
+    assert scheduler.has_unfinished()
+    for block in stolen:  # the hand-taken blocks are in no table; give them back first
+        scheduler.allocator.free(block)
+    check_invariants(scheduler)
+    assert scheduler.abort("a") is True
+    assert seq.block_table is None
+    assert scheduler.allocator.num_used_blocks == 0
+    assert not scheduler.has_unfinished()
+
+
+def test_oldest_cannot_preempt_itself_keeps_newer_evictions_waiting():
+    # Same breakdown with a newer sequence resident: it is evicted before the error, so it
+    # sits in ``waiting`` (not in both queues, not lost) and the oldest stays running.
+    scheduler = make_scheduler(num_blocks=8, max_model_len=200)
+    a, b = make_seq(26, 2, request_id="a"), make_seq(4, 2, request_id="b")
+    place_running(scheduler, a, 5)  # 1 block; the rest of the prompt needs 5 more
+    place_running(scheduler, b, 4)
+    b.append_output_token(7)  # ready to decode, so it is a real running sequence
+    stolen = [scheduler.allocator.allocate() for _ in range(scheduler.allocator.num_free_blocks)]
+    assert scheduler.allocator.num_free_blocks == 0
+
+    with pytest.raises(RuntimeError, match="invariant"):
+        scheduler.schedule()
+
+    assert list(scheduler.running) == [a]
+    assert list(scheduler.waiting) == [b]
+    assert b.status is SequenceStatus.PREEMPTED
+    assert b.block_table is None
+    for block in stolen:
+        scheduler.allocator.free(block)
+    check_invariants(scheduler)
+    assert scheduler.abort("a") is True
+    assert scheduler.abort("b") is True
+    assert scheduler.allocator.num_used_blocks == 0
+    assert not scheduler.has_unfinished()
+
 
 def test_max_num_seqs_is_a_resident_cap():
-    # This setup breaks R7's assumption on purpose, so that a running sequence goes
-    # unscheduled, which correct code makes impossible. Preemption is off, the budget is 15,
-    # and the pool has 14 blocks of 5. The stolen blocks are never given back.
+    # With preemption off, admission reserves every running sequence's worst case, so a
+    # running sequence is never left unscheduled. This setup breaks that on purpose, by
+    # taking blocks by hand. The budget is 15 and the pool has 14 blocks of 5. The stolen
+    # blocks are never given back.
     scheduler = make_scheduler(
         num_blocks=14,
         max_model_len=200,
@@ -513,16 +584,18 @@ def test_no_preemption_contention_completes_without_preemption():
 
 
 def test_budget_exhausted_sequences_stay_resident_and_are_not_preempted():
-    # Four sequences are resident, then the budget is lowered by hand to 3 tokens: the
-    # three oldest take it and the newest keeps its place, its blocks, and its status.
-    scheduler = make_scheduler(num_blocks=10, max_model_len=200, max_num_seqs=4)
+    # The budget is 3 tokens and four decode-ready sequences are resident (placed by hand,
+    # as a larger budget would have admitted them): the three oldest take it and the
+    # newest keeps its place, its blocks, and its status.
+    scheduler = make_scheduler(
+        num_blocks=10, max_model_len=200, max_num_seqs=4, max_num_batched_tokens=3
+    )
     engine = FakeEngine(scheduler)
     seqs = [make_seq(4, 5) for _ in range(4)]
     for seq in seqs:
-        scheduler.add_sequence(seq)
-    engine.step()
+        place_running(scheduler, seq, 4)
+        seq.append_output_token(7)  # the prefill's sampled token, so the next step decodes
     assert list(scheduler.running) == seqs
-    scheduler.policy.max_num_batched_tokens = 3
 
     output = engine.step()
     assert [item.seq for item in output.scheduled] == seqs[:3]
@@ -539,8 +612,8 @@ def test_budget_exhausted_sequences_stay_resident_and_are_not_preempted():
 def test_chunking_off_waits_for_whole_prompt_blocks():
     # Pool 7 blocks of 5. The runner holds 5, so 2 are free. The head's prompt (14 tokens)
     # fits the token budget and the pool, but not the blocks free right now: it waits whole
-    # instead of taking a partial chunk. Preemption stays on: with it off, R7's reservation
-    # (6 + 3 blocks against a pool of 7) would hold the head back and the test would not
+    # instead of taking a partial chunk. Preemption stays on: with it off, the worst-case
+    # reservation (6 + 3 blocks against a pool of 7) would hold the head back and the test would not
     # reach the block check at all.
     scheduler = make_scheduler(num_blocks=7, max_model_len=200, enable_chunked_prefill=False)
     engine = FakeEngine(scheduler)
@@ -640,7 +713,7 @@ def test_abort_mid_prefill_and_preempted():
 
 # --- the liveness property, over random workloads ---
 
-RANDOM_SEEDS = range(11, 71)
+RANDOM_SEEDS = range(400)
 # (enable_preemption, enable_chunked_prefill); seeds are consecutive, so each combination
 # gets the same number of cases.
 POLICY_COMBINATIONS = [(True, True), (True, False), (False, True), (False, False)]
@@ -664,14 +737,17 @@ def run_random_case(seed) -> CaseResult | None:
     one request is aborted at a random step.
     """
     rng = random.Random(seed)
-    block_size = rng.choice((3, 5))
-    num_blocks = rng.randint(6, 14)
+    block_size = rng.randint(1, 6)
+    num_blocks = rng.randint(3, 16)
     max_num_seqs = rng.choice((2, 3, 8))
-    max_num_batched_tokens = rng.choice((7, 16, 64))
+    max_num_batched_tokens = rng.randint(1, 64)
+    # Small enough that the length check fires for some requests (prompts reach 30 tokens
+    # and ``max_tokens`` 12), large enough that most workloads still admit something.
+    max_model_len = rng.randint(8, 200)
     enable_preemption, enable_chunked_prefill = POLICY_COMBINATIONS[seed % 4]
     scheduler = make_scheduler(
         num_blocks,
-        max_model_len=200,
+        max_model_len=max_model_len,
         max_num_batched_tokens=max_num_batched_tokens,
         max_num_seqs=max_num_seqs,
         block_size=block_size,
@@ -746,7 +822,7 @@ def run_random_case(seed) -> CaseResult | None:
     assert enable_preemption or preemptions == 0
     for record in engine.trace.records:
         if record.output.num_preempted:
-            # R6: a step that evicted someone admits nobody, so the evicted sequence is
+            # A step that evicted someone admits nobody, so the evicted sequence is
             # not taken straight back into the shortage that evicted it (a sequence that
             # was evicted and re-admitted in one step would not be in record.preempted).
             assert not record.admitted, f"step {record.step} preempted and then admitted"

@@ -267,8 +267,10 @@ class Scheduler:
         :class:`~nanoserve.kv.block_allocator.OutOfBlocksError` cannot escape, and
         nothing here catches an error from the allocator. Raises ``RuntimeError`` if the
         oldest running sequence cannot get its blocks even with every other sequence
-        evicted, which means the pool is smaller than admission promised, and, before
-        changing anything, if a finished sequence is still in ``running``: the engine must
+        evicted, which means the pool is smaller than admission promised (the oldest then
+        stays at the front of ``running`` and the newer sequences stay evicted in
+        ``waiting``, so the engine can still ``abort`` it), and, before changing
+        anything, if a finished sequence is still in ``running``: the engine must
         call ``free_finished`` right after ``check_stop``.
         """
         policy = self.policy
@@ -281,7 +283,9 @@ class Scheduler:
                     f"finished sequence {seq.request_id!r} ({seq.status.value}) is still in "
                     "running: the engine must call free_finished right after check_stop"
                 )
-        for seq in (*self.running, *self.waiting):
+        # Waiting sequences need no reset: a fresh one starts at zero and
+        # ``reset_for_recompute`` zeroes an evicted one.
+        for seq in self.running:
             seq.num_scheduled_tokens = 0
 
         # Phase A: advance the running sequences, oldest first.
@@ -312,8 +316,14 @@ class Scheduler:
                 self.running.append(seq)
                 budget -= chunk
             elif not policy.enable_preemption:
-                self.running.append(seq)  # R7 makes this unreachable; wait for blocks
+                # Admission reserves every running sequence's worst case when preemption is
+                # off, so this branch is unreachable; the sequence waits for blocks.
+                self.running.append(seq)
             elif is_oldest:
+                # Nothing is lost on the way out: the oldest goes back to the front of
+                # ``running`` (it is empty here, as the oldest is walked first), and the
+                # newer sequences evicted above are already at the front of ``waiting``.
+                self.running.insert(0, seq)
                 raise RuntimeError(
                     f"scheduler invariant broken: the oldest running sequence "
                     f"{seq.request_id!r} needs {need} more blocks but only "

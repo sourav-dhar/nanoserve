@@ -1,11 +1,11 @@
 """Scheduler queues, admission control, and abort.
 
 Two fixtures let each admission limit fire alone, both built from ``FIXTURES`` in
-``scheduler_helpers.py``. The *length fixture* has a pool of 12 blocks of 5 (60 tokens) and
-``max_model_len`` 40, so the pool never binds below the model length. The *pool fixture*
-has a pool of 7 blocks (35 tokens) and ``max_model_len`` 200, so the model length never
-binds. The tests here place a running sequence's table and queue slot by hand; the
-``schedule()`` tests are in ``test_scheduler_schedule.py``.
+``scheduler_helpers.py``, which holds their sizes. In the *length fixture* the pool never
+binds below ``max_model_len``, so only the model length can refuse a request; in the
+*pool fixture* ``max_model_len`` never binds, so only the pool can. The tests here place a
+running sequence's table and queue slot by hand; the ``schedule()`` tests are in
+``test_scheduler_schedule.py``.
 """
 
 import pytest
@@ -69,7 +69,7 @@ def test_scheduler_output_properties():
     [(7, 4, 2), (6, 1, 2), (11, 25, 7), (11, 26, 8), (1, 1, 1), (2, 4, 1), (3, 5, 2)],
 )
 def test_worst_case_blocks(length_fixture, prompt_len, max_tokens, expected):
-    # ceil((P + M - 1) / 5): the last sampled token's KV is never written.
+    # ceil((P + M - 1) / BLOCK_SIZE): the last sampled token's KV is never written.
     assert length_fixture.worst_case_blocks(make_seq(prompt_len, max_tokens)) == expected
 
 
@@ -86,7 +86,8 @@ def test_worst_case_blocks(length_fixture, prompt_len, max_tokens, expected):
         # or above max_model_len: any max_tokens >= 1 puts P + M above it.
         ("length", 40, 1, "exceeds max_model_len"),
         ("length", 43, 1, "exceeds max_model_len"),
-        # More blocks than the pool (pool fixture): 11 + 26 - 1 = 36 tokens, 8 blocks of 7.
+        # More blocks than the pool (pool fixture): 11 + 26 - 1 = 36 tokens, which is 8 blocks
+        # against a pool of 7.
         ("pool", 11, 26, "exceeds the KV pool"),
         ("pool", 33, 20, "exceeds the KV pool"),
     ],
@@ -109,10 +110,10 @@ def test_oversize_request_rejected(fixture, prompt_len, max_tokens, message):
 @pytest.mark.parametrize(
     ("fixture", "prompt_len", "max_tokens", "accepted"),
     [
-        # Length fixture: P + M == 40 is accepted, 41 is rejected.
+        # Length fixture: P + M equal to max_model_len is accepted, one more is rejected.
         ("length", 13, 27, True),
         ("length", 13, 28, False),
-        # Pool fixture: P + M - 1 == 35 is exactly the pool, 36 is one over.
+        # Pool fixture: P + M - 1 tokens that exactly fill the pool are accepted, one more is not.
         ("pool", 11, 25, True),
         ("pool", 11, 26, False),
     ],

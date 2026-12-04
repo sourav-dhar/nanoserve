@@ -105,3 +105,15 @@ def test_from_engine_config_requires_max_model_len():
     assert cfg.max_model_len is None
     with pytest.raises(ValueError, match="max_model_len"):
         SchedulerPolicy.from_engine_config(cfg)
+
+
+@pytest.mark.parametrize("field", [f.name for f in dataclasses.fields(SchedulerPolicy)])
+def test_policy_is_immutable(field):
+    # A limit changed after construction would skip validation (a budget below a request
+    # the scheduler already admitted can leave the engine with nothing to run), so the
+    # policy is frozen and a change means building a new one.
+    policy = make_policy()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(policy, field, getattr(policy, field))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        policy.max_num_batched_tokens = 3
