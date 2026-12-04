@@ -170,9 +170,12 @@ def test_env_stamp_without_cuda_is_quiet(monkeypatch, capfd):
     assert capfd.readouterr().err == ""  # the reference's os.popen printed "not found" here
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Apple chip name comes from sysctl")
-def test_env_stamp_names_the_apple_chip():
-    assert env_stamp()["chip"].startswith("Apple")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the chip name comes from sysctl")
+def test_env_stamp_names_the_chip():
+    chip = env_stamp()["chip"]
+    assert chip
+    if platform.machine() == "arm64":  # an Intel Mac reports its Intel CPU string instead
+        assert chip.startswith("Apple")
 
 
 def test_request_timing_metrics():

@@ -4,9 +4,13 @@ The engine records raw event timestamps per request, and the benchmark code turn
 into metrics. Keeping the timing primitive small and in one place means the engine and
 the harness measure the same way.
 
-Every timestamp is a monotonic clock reading in seconds. We never compare wall-clock
-readings across a process boundary; each request carries its own arrival and event times,
-so out-of-order streaming stays correct.
+Every timestamp is a monotonic clock reading in seconds. A monotonic clock has an
+arbitrary zero that differs between processes and machines, so readings from two processes
+are never compared. The engine side owns ``RequestTiming``: ``arrival`` is stamped by the
+engine process when it receives the request, and every other time in the same record comes
+from that same process's clock. Each request carries its own arrival and event times, so
+out-of-order streaming stays correct. A harness that sends requests from another process
+keeps its own send and receive timestamps, and does not subtract them from engine times.
 """
 
 from __future__ import annotations
@@ -25,7 +29,8 @@ def now() -> float:
 class RequestTiming:
     """The event times of one request, from arrival to finish.
 
-    - ``arrival``: when the request entered the engine, or when the harness sent it.
+    - ``arrival``: when the engine process received the request, read from the engine's
+      own clock. A harness-side send time belongs in the harness's own timestamps, not here.
       TTFT is the gap from here to ``first_token``.
     - ``first_token``: when the first output token was produced.
     - ``token_times``: the time of every output token, in order. Successive gaps are the

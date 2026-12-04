@@ -94,8 +94,8 @@ def _run(cmd: list[str]) -> str | None:
     """Run a command and return its stripped stdout, or None when it cannot be read.
 
     None covers a missing executable, a non-zero exit, a timeout, output that is not valid
-    text, and empty output. The
-    lookup goes through ``shutil`` at call time so tests can replace it.
+    text, and empty output. The lookup goes through ``shutil`` at call time so tests can
+    replace it.
     """
     if shutil.which(cmd[0]) is None:
         return None
