@@ -12,6 +12,7 @@ from __future__ import annotations
 import torch
 
 from nanoserve.config import _ALLOWED_DTYPES, default_dtype, resolve_device
+from nanoserve.model.base import _check_attention_backend
 from nanoserve.model.loader import (
     ModelConfig,
     hf_token_from_env,
@@ -19,7 +20,7 @@ from nanoserve.model.loader import (
     load_weights,
     resolve_model_path,
 )
-from nanoserve.model.qwen3 import Qwen3ForCausalLM, _check_attention_backend
+from nanoserve.model.qwen3 import Qwen3ForCausalLM
 
 _REGISTRY = {"qwen3": Qwen3ForCausalLM}
 
