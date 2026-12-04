@@ -19,16 +19,17 @@ This project is built with AI assistance. Claude writes much of the code and rev
 request; the independent review is posted on each PR as a comment titled "Automated review
 (Claude Opus)". A human approves every merge.
 
-**Status.** The repository is being bootstrapped (session S01). The engine itself is not built
-yet: this commit holds the toolchain, CI, the specification documents, and this README. The
-sections below describe the goal and the plan, and they fill in as the sessions land.
+**Status.** The repository is being bootstrapped (session S01). At this stage it holds the
+toolchain, CI, the specification documents, and this README; the engine itself arrives in later
+sessions. The sections below describe the goal and the plan, and they fill in as the sessions
+land.
 
 ## Why this exists
 
 Single-stream decoding is memory-bandwidth bound: every generated token reads all of the model
 weights out of GPU memory once. For Qwen3-0.6B in BF16 the weights are about
-`0.6e9 params x 2 bytes = 1.2 GB`. On an A100 (1,555 GB/s) the weight-read floor is
-`1.2 GB / 1,555 GB/s = 0.77 ms` per token, which caps one stream at roughly 1.3k tokens per
+`0.6e9 params x 2 bytes ≈ 1.2 GB`. On an A100 (1,555 GB/s) the weight-read floor is
+`1.2 GB / 1,555 GB/s ≈ 0.77 ms` per token, which caps one stream at roughly 1.3k tokens per
 second before counting KV reads, kernel launches, or sampling. On an H100 (3.35 TB/s) the same
 floor is about 0.36 ms, a ceiling near 2.8k tokens per second.
 
@@ -77,7 +78,7 @@ flowchart LR
 
 | Session | Goal | Status | PRs |
 |---|---|---|---|
-| S01 | Bootstrap repo, CI, SDLC, README framework | 🚧 in progress | — |
+| S01 | Bootstrap repo, CI, SDLC, README framework | 🚧 in progress | [#34](https://github.com/sourav-dhar/nanoserve/pull/34) |
 | S02 | Config, utils, env report, tokenizer, streaming | ⏳ todo | — |
 | S03 | Paged KV cache and reference attention | ⏳ todo | — |
 | S04 | Loader, layers, Qwen3 forward, HF parity | ⏳ todo | — |
@@ -152,8 +153,7 @@ make test-mps    # tests that need the Apple GPU (MPS)
 ```
 
 [uv](https://docs.astral.sh/uv/) installs Python 3.12 and the locked dependencies. `make test-mps`
-selects tests marked `mps`; none exist until the first model code lands, so it may run zero tests
-for now.
+selects tests marked `mps`; one MPS smoke test exists today, and more arrive with the model code.
 
 </details>
 
@@ -165,13 +165,15 @@ Each unit of work follows the same path:
    `perf/`, `ci/`, `docs/`).
 2. Write the tests first, then the code, for that unit only.
 3. Run `make lint test` locally, plus the tests the change touches (`make test-mps`).
+   Units that need CUDA also run on Kaggle (T4) or Modal, and the log goes in the PR.
 4. Open a pull request using the template: the linked issue, what changed, how it was tested,
    and the benchmark delta for performance changes.
 5. CI must pass. A fresh reviewer then reads the diff without the author's conclusions, and the
    findings are posted as the comment "Automated review (Claude Opus)" and answered on the PR.
 6. The maintainer approves, and the PR is squash-merged into `main`.
 
-`main` requires a pull request, passing CI, and a linear history. The full workflow is in
+Branch protection on `main` is applied at the end of S01; it requires a pull request, passing CI,
+and a linear history. The full workflow is in
 [the design document](docs/superpowers/specs/2026-12-04-nanoserve-design.md), section 6. Every PR
 that changes progress also updates `docs/progress.yml`, and `make readme` regenerates the marked
 sections of this README (`make readme-check` is the CI check).

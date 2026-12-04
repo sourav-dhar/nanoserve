@@ -9,7 +9,7 @@ milestones:
       - id: S01
         title: Bootstrap repo, CI, SDLC, README framework
         status: in_progress
-        prs: []
+        prs: [34]
       - id: S02
         title: Config, utils, env report, tokenizer, streaming
         status: todo
