@@ -9,8 +9,15 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 import pytest
 import torch
+from huggingface_hub.errors import (
+    GatedRepoError,
+    HfHubHTTPError,
+    IncompleteSnapshotError,
+    RepositoryNotFoundError,
+)
 from safetensors.torch import save_file
 from transformers import Gemma3TextConfig
 
@@ -988,10 +995,16 @@ def test_hf_token_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Pa
     assert fake.calls[0]["token"] == SENTINEL_TOKEN
 
 
+def _dir_with_weights(path: pathlib.Path) -> pathlib.Path:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "model.safetensors").write_bytes(b"")
+    return path
+
+
 def test_download_script(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    fake = _Download(result=str(tmp_path / "x__y"))
+    fake = _Download(result=str(_dir_with_weights(tmp_path / "x__y")))
     monkeypatch.setattr(loader, "snapshot_download", fake)
     monkeypatch.setenv("HF_TOKEN", SENTINEL_TOKEN)
     assert download_script.main(["--model", "x/y", "--model-dir", str(tmp_path)]) == 0
@@ -1004,7 +1017,7 @@ def test_download_script(
 
 
 def test_download_script_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    fake = _Download(result="/p")
+    fake = _Download(result=str(_dir_with_weights(tmp_path / "downloaded")))
     monkeypatch.setattr(loader, "snapshot_download", fake)
     monkeypatch.delenv("HF_TOKEN", raising=False)
 
@@ -1028,3 +1041,107 @@ def test_download_script_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: pat
     monkeypatch.setenv("MODEL_ID", "env/model")
     assert download_script.main(["--model", "cli/model", "--model-dir", str(tmp_path)]) == 0
     assert fake.calls[-1]["repo_id"] == "cli/model"
+
+
+# Probe (S05 Task 7), run with HF_HUB_DISABLE_IMPLICIT_TOKEN=1 and HF_TOKEN unset against an
+# empty directory: ``download_model("google/gemma-3-1b-it", <fresh tmp dir>, None)`` raised
+# ``huggingface_hub.errors.GatedRepoError`` (HTTP 401) and wrote no weights. The same hub
+# version can also swallow a refusal and return a non-empty ``local_dir``
+# (``_snapshot_download.py``), which is the second case below.
+_GATED_URL = "https://huggingface.co/google/gemma-3-1b-it/resolve/main/model.safetensors"
+
+
+def _http_error(cls: type[HfHubHTTPError], status: int) -> HfHubHTTPError:
+    response = httpx.Response(status, request=httpx.Request("GET", _GATED_URL))
+    return cls("refused", response=response)
+
+
+def _refuse(error: BaseException) -> Callable[..., str]:
+    def refuse(**kwargs: Any) -> str:
+        raise error
+
+    return refuse
+
+
+def test_download_script_gated_model_without_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr(loader, "snapshot_download", _refuse(_http_error(GatedRepoError, 401)))
+    argv = ["--model", "google/gemma-3-1b-it", "--model-dir", str(tmp_path)]
+    assert download_script.main(argv) == 1
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert "google/gemma-3-1b-it" in err
+    assert "HF_TOKEN" in err
+    assert "license" in err
+    assert "not set" in err
+    assert "--env-file .env" in err
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _http_error(RepositoryNotFoundError, 404),
+        _http_error(HfHubHTTPError, 401),
+        _http_error(HfHubHTTPError, 403),
+        IncompleteSnapshotError("incomplete", "/snapshot"),
+    ],
+    ids=["not-found", "http-401", "http-403", "incomplete-snapshot"],
+)
+def test_download_script_every_refusal_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    capfd: pytest.CaptureFixture[str],
+    error: BaseException,
+) -> None:
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr(loader, "snapshot_download", _refuse(error))
+    assert download_script.main(["--model", "a/b", "--model-dir", str(tmp_path)]) == 1
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert "a/b" in err and "HF_TOKEN" in err
+
+
+def test_download_script_refused_download_that_returns_a_directory_without_weights(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # What ``snapshot_download`` does when the Hub refuses and ``local_dir`` is not empty.
+    config_only = tmp_path / "google__gemma-3-1b-it"
+    config_only.mkdir()
+    (config_only / "config.json").write_text("{}")
+    (config_only / "tokenizer_config.json").write_text("{}")
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr(loader, "snapshot_download", _Download(result=str(config_only)))
+    argv = ["--model", "google/gemma-3-1b-it", "--model-dir", str(tmp_path)]
+    assert download_script.main(argv) == 1
+    out, err = capfd.readouterr()
+    assert "Downloaded" not in out
+    assert "google/gemma-3-1b-it" in err
+    assert "HF_TOKEN" in err
+
+
+def test_download_script_gated_model_with_token_never_prints_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", SENTINEL_TOKEN)
+    monkeypatch.setattr(loader, "snapshot_download", _refuse(_http_error(GatedRepoError, 403)))
+    argv = ["--model", "google/gemma-3-1b-it", "--model-dir", str(tmp_path)]
+    assert download_script.main(argv) == 1
+    out, err = capfd.readouterr()
+    assert SENTINEL_TOKEN not in out + err
+    assert str(len(SENTINEL_TOKEN)) not in err
+    assert "HF_TOKEN" in err
+    assert "is set" in err and "not set" not in err
+    assert "license" in err
+
+
+def test_download_script_other_errors_propagate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    for error in (OSError("disk full"), _http_error(HfHubHTTPError, 500)):
+        monkeypatch.setattr(loader, "snapshot_download", _refuse(error))
+        with pytest.raises(OSError) as raised:
+            download_script.main(["--model", "a/b", "--model-dir", str(tmp_path)])
+        assert raised.value is error

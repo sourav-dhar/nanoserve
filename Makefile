@@ -12,7 +12,10 @@ test:
 test-mps:
 	uv run pytest -m "mps and not parity"
 
-# Needs the real Qwen3-0.6B weights: uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B
+# Needs the real weights of both models in ./models/: Qwen/Qwen3-0.6B and google/gemma-3-1b-it.
+#   uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B
+# Gemma is gated: accept its license on huggingface.co and put HF_TOKEN in .env, then
+#   uv run --env-file .env python scripts/download_model.py --model google/gemma-3-1b-it
 test-parity:
 	uv run pytest -m "parity and not cuda" -rs tests/test_parity.py
 
