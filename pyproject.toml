@@ -56,6 +56,10 @@ explicit = true
 line-length = 100
 target-version = "py312"
 
+[tool.ruff.format]
+# docs embed non-formatted example snippets (plans); do not reformat them
+exclude = ["*.md"]
+
 [tool.pytest.ini_options]
 addopts = "-q -m 'not parity'"
 pythonpath = ["."]
