@@ -1,5 +1,6 @@
 """Tiny tokenizers built locally, so tokenizer tests need no network, weights, or HF token."""
 
+import json
 import pathlib
 
 from tokenizers import Tokenizer as RawTokenizer
@@ -10,6 +11,10 @@ CHAT_TEMPLATE = (
     "{% for m in messages %}<|{{ m['role'] }}|>{{ m['content'] }}\n{% endfor %}"
     "{% if add_generation_prompt %}<|assistant|>{% endif %}"
 )
+
+
+BYTEFALLBACK_ID_OFFSET = 2
+"""The id of byte ``b`` in the ByteFallback fixture is ``b + BYTEFALLBACK_ID_OFFSET``."""
 
 
 def build_tiny_tokenizer(path: pathlib.Path) -> pathlib.Path:
@@ -52,3 +57,44 @@ def build_metaspace_tokenizer() -> PreTrainedTokenizerBase:
     raw.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="always")
     raw.decoder = decoders.Metaspace(replacement="▁", prepend_scheme="always")
     return PreTrainedTokenizerFast(tokenizer_object=raw, eos_token="<eos>", pad_token="<pad>")
+
+
+def build_cleanup_tokenizer(path: pathlib.Path) -> pathlib.Path:
+    """Write the byte-level BPE tokenizer with cleanup of tokenization spaces forced on.
+
+    transformers 4.x applied ``clean_up_tokenization_spaces`` to BPE tokenizers, and 5.x does
+    so again only through ``clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output``.
+    With both set in the saved config, ``decode`` turns ``"it ."`` into ``"it."`` unless the
+    caller passes ``clean_up_tokenization_spaces=False``.
+    """
+    build_tiny_tokenizer(path)
+    config_path = path / "tokenizer_config.json"
+    config = json.loads(config_path.read_text())
+    config["clean_up_tokenization_spaces"] = True
+    config["clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output"] = True
+    config_path.write_text(json.dumps(config))
+    return path
+
+
+def build_bytefallback_tokenizer() -> PreTrainedTokenizerBase:
+    """Build an in-memory SentencePiece-style tokenizer with ``<0xNN>`` byte-fallback tokens.
+
+    The vocabulary is ``<pad>`` (0), ``<eos>`` (1), and the 256 tokens ``<0x00>`` to ``<0xFF>``
+    (2 to 257), so byte ``b`` has id ``b + 2`` (``BYTEFALLBACK_ID_OFFSET``). The decoder is
+    Replace + ByteFallback + Fuse, as in Gemma 3. ByteFallback renders a contiguous run of byte
+    tokens all at once: a run that ends in an invalid sequence turns every byte in it into
+    U+FFFD, including bytes that decoded fine before the last one arrived.
+    """
+    vocab = {"<pad>": 0, "<eos>": 1}
+    for byte in range(256):
+        vocab[f"<0x{byte:02X}>"] = len(vocab)
+    raw = RawTokenizer(models.BPE(vocab=vocab, merges=[], byte_fallback=True))
+    raw.decoder = decoders.Sequence(
+        [decoders.Replace("\u2581", " "), decoders.ByteFallback(), decoders.Fuse()]
+    )
+    return PreTrainedTokenizerFast(
+        tokenizer_object=raw,
+        eos_token="<eos>",
+        pad_token="<pad>",
+        clean_up_tokenization_spaces=False,
+    )

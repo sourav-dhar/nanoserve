@@ -2,16 +2,28 @@
 
 Streaming decodes token by token; the concatenation of those deltas must be byte-for-byte
 the same string a single decode of all the tokens would produce, even when a multi-byte
-glyph spans several tokens. We use a fake byte-level tokenizer, plus the tiny HF byte-level
-and Metaspace tokenizers built offline in tests/tiny_tokenizer.py (no download), so the
-expected answer is unambiguous. The review-focus tests check that a stream
-which finishes while text is held back still delivers that text.
+glyph spans several tokens. We use a fake byte-level tokenizer, plus the tiny HF byte-level,
+Metaspace, and ByteFallback tokenizers built offline in tests/tiny_tokenizer.py (no
+download), so the expected answer is unambiguous. Further tests check that a stream which
+finishes while text is held back (EOS, an explicit flush, an empty stream, an invalid byte
+sequence) still delivers that text, that a seeded random fuzz matches the one-shot decode,
+and that a decoder which re-renders a byte run (ByteFallback) loses no valid text.
 """
+
+import random
 
 import pytest
 
 from nanoserve.tokenizer import IncrementalDetokenizer, Tokenizer
-from tests.tiny_tokenizer import build_metaspace_tokenizer, build_tiny_tokenizer
+from tests.tiny_tokenizer import (
+    BYTEFALLBACK_ID_OFFSET,
+    build_bytefallback_tokenizer,
+    build_cleanup_tokenizer,
+    build_metaspace_tokenizer,
+    build_tiny_tokenizer,
+)
+
+REPLACEMENT = "\N{REPLACEMENT CHARACTER}"
 
 
 class _FakeByteTokenizer:
@@ -36,6 +48,10 @@ def _stream(detok: IncrementalDetokenizer, ids: list[int]) -> str:
 @pytest.fixture
 def tiny(tmp_path) -> Tokenizer:
     return Tokenizer(str(build_tiny_tokenizer(tmp_path)))
+
+
+def _without_replacement(text: str) -> str:
+    return text.replace(REPLACEMENT, "")
 
 
 def _roundtrip(byte_seq: list[int]) -> tuple[str, str]:
@@ -131,3 +147,102 @@ def test_add_token_after_explicit_flush_raises():
     assert detok.finished is True
     with pytest.raises(RuntimeError, match="already finished"):
         detok.add_token(1)
+
+
+def test_empty_stream_flushes_to_nothing(tiny):
+    detok = tiny.new_detokenizer([])
+    assert detok.flush() == ""
+    assert detok.finished is True
+
+
+def test_eos_after_held_text_flushes_the_held_text(tiny):
+    caf_partial, _ = tiny.encode("café", add_special_tokens=False)
+    detok = tiny.new_detokenizer([])
+    deltas = [detok.add_token(caf_partial), detok.add_token(tiny.eos_token_id, finished=True)]
+    assert deltas == ["", "caf" + REPLACEMENT]
+    assert "".join(deltas) == tiny.decode([caf_partial, tiny.eos_token_id])
+
+
+@pytest.mark.parametrize(
+    "byte_seq",
+    [
+        [0xFF, 0x41],  # a byte that never starts a glyph, then ASCII
+        [0x80, 0x80, 0x41],  # lone continuation bytes
+        [0x41, 0xE2, 0x82, 0x41],  # a 3-byte glyph cut by ASCII
+        [0xC3, 0xC3, 0xA9],  # a lead byte followed by a complete glyph
+        [0xF0, 0x9F, 0x98],  # a truncated 4-byte glyph at the end
+    ],
+)
+def test_invalid_byte_sequences_match_the_one_shot_decode(byte_seq):
+    streamed, full = _roundtrip(byte_seq)
+    assert streamed == full
+    assert REPLACEMENT in streamed
+
+
+def test_random_streams_match_the_one_shot_decode(tiny):
+    # Ids 0 and 1 are special tokens (skipped); 2 to 260 are bytes and merges, so random
+    # streams hold back text, cut glyphs, and finish mid-glyph.
+    rng = random.Random(1234)
+    for n in range(300):
+        out = [rng.randrange(0, 261) for _ in range(rng.randrange(1, 13))]
+        detok = tiny.new_detokenizer([])
+        if n % 2:
+            streamed = _stream(detok, out)  # finished=True on the last token
+        else:
+            streamed = "".join(detok.add_token(t) for t in out) + detok.flush()
+        assert detok.finished is True
+        assert streamed == tiny.decode(out), out
+
+
+def test_bytefallback_run_that_turns_invalid_can_add_replacement_chars():
+    # A ByteFallback decoder re-renders a byte run when a later byte makes it invalid, so the
+    # stream carries more U+FFFD than the one-shot decode. No valid text is lost or repeated.
+    hf = build_bytefallback_tokenizer()
+    offset = BYTEFALLBACK_ID_OFFSET
+    # U+1F600 (F0 9F 98 80), then the first two bytes of another 4-byte glyph, cut by the end.
+    ids = [b + offset for b in (0xF0, 0x9F, 0x98, 0x80, 0xF0, 0x9F)]
+    detok = IncrementalDetokenizer(hf, prompt_token_ids=[])
+    deltas = [detok.add_token(t, finished=(n == len(ids) - 1)) for n, t in enumerate(ids)]
+    streamed, one_shot = "".join(deltas), hf.decode(ids)
+    assert deltas == ["", "", "", "\N{GRINNING FACE}", "", REPLACEMENT * 5]
+    assert one_shot == REPLACEMENT * 6  # the one-shot decode renders the whole run as invalid
+    assert _without_replacement(one_shot) == ""
+    assert _without_replacement(streamed) == "\N{GRINNING FACE}"
+
+
+def test_bytefallback_one_shot_decode_can_lose_text_the_stream_keeps():
+    # Every ASCII byte here is itself a byte token, so it joins the byte run. One invalid
+    # sequence turns the whole run, 'A' included, into U+FFFD in the one-shot decode, while
+    # the stream has already emitted 'A' and U+1F600 and so keeps them.
+    hf = build_bytefallback_tokenizer()
+    ids = [b + BYTEFALLBACK_ID_OFFSET for b in b"A\xf0\x9f\x98\x80\xf0\x9fBC"]
+    detok = IncrementalDetokenizer(hf, prompt_token_ids=[])
+    deltas = [detok.add_token(t, finished=(n == len(ids) - 1)) for n, t in enumerate(ids)]
+    assert deltas == ["A", "", "", "", "\N{GRINNING FACE}", "", "", "", REPLACEMENT * 7]
+    assert hf.decode(ids) == REPLACEMENT * 9
+
+
+def test_bytefallback_valid_byte_runs_match_the_one_shot_decode():
+    hf = build_bytefallback_tokenizer()
+    ids = [b + BYTEFALLBACK_ID_OFFSET for b in "A€B\N{GRINNING FACE}".encode()]
+    detok = IncrementalDetokenizer(hf, prompt_token_ids=[])
+    assert _stream(detok, ids) == hf.decode(ids) == "A€B\N{GRINNING FACE}"
+
+
+def test_streaming_does_not_clean_up_spaces_before_punctuation(tmp_path):
+    # With cleanup forced on in the saved config, a decode that does not pass
+    # clean_up_tokenization_spaces=False drops the space in "it ." and the length-based slice
+    # then shifts and loses the next character.
+    cleanup = Tokenizer(str(build_cleanup_tokenizer(tmp_path)))
+    text = "say it . ok"
+    ids = cleanup.encode(text, add_special_tokens=False)
+    assert cleanup.hf.decode(ids, clean_up_tokenization_spaces=True) == "say it. ok"  # premise
+    assert cleanup.decode(ids) == text
+    assert _stream(cleanup.new_detokenizer([]), ids) == text
+
+
+def test_zero_prompt_context_seeds_nothing(monkeypatch):
+    # ids[-0:] is the whole list, so a constant of 0 must be guarded to seed no prompt ids.
+    monkeypatch.setattr("nanoserve.tokenizer.PROMPT_CONTEXT_TOKENS", 0)
+    hf = build_metaspace_tokenizer()
+    assert _stream(IncrementalDetokenizer(hf, prompt_token_ids=[2]), [3]) == "world"

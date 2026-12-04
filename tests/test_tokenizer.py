@@ -55,3 +55,13 @@ def test_apply_chat_template_without_generation_prompt(tok):
     assert "<|assistant|>" not in tok.decode(ids, skip_special_tokens=False)
     with_prompt = tok.apply_chat_template(messages, add_generation_prompt=True)
     assert with_prompt[: len(ids)] == ids and len(with_prompt) > len(ids)
+
+
+def test_apply_chat_template_without_a_template_raises_value_error(tmp_path):
+    with_template, bare = tmp_path / "with", tmp_path / "bare"
+    hf = AutoTokenizer.from_pretrained(str(build_tiny_tokenizer(with_template)))
+    hf.chat_template = None
+    hf.save_pretrained(bare)
+    no_template = Tokenizer(str(bare))
+    with pytest.raises(ValueError, match="chat_template"):
+        no_template.apply_chat_template([{"role": "user", "content": "hi"}])
