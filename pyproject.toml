@@ -27,7 +27,6 @@ Homepage = "https://github.com/sourav-dhar/nanoserve"
 
 [project.optional-dependencies]
 bench = [
-    "vllm>=0.10; sys_platform == 'linux'",
     "matplotlib>=3.8",
 ]
 triton = [
