@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 2026-12-04: S01, S02, S03, and S04 are done and merged. Next is S05.
+State as of 2026-12-04: S01, S02, S03, S04, and S05 are done and merged. Next is S06.
 
 ## State
 
@@ -16,63 +16,106 @@ State as of 2026-12-04: S01, S02, S03, and S04 are done and merged. Next is S05.
   to done in `docs/progress.yml`.
 - S04 merged as PR #42 (squash commit `36c3e1a`) and closed issue #6: the Qwen3 loader, the layer
   functions, the forward over the paged KV cache, and Hugging Face parity on the real
-  Qwen3-0.6B. This close-out PR (`Refs #6`) rewrites this file and sets S04 to done in
-  `docs/progress.yml`.
-- Test counts on `main` at `36c3e1a`, run for this PR:
-  - `make check` passes with 649 tests (`uv run pytest -m "not mps and not cuda and not parity"`:
-    649 passed, 64 deselected), plus lint, format, and the README check.
-  - `uv run pytest -m "mps and not parity" -rs`: 56 passed, 657 deselected, no skips.
-  - `make test-parity` (needs the downloaded weights): 8 passed, no skips. The 64 deselected tests
-    in the first line are these 56 and 8.
+  Qwen3-0.6B. Its close-out PR #43 (`Refs #6`) rewrote this file and set S04 to done.
+- S05 merged as PR #44 (squash commit `1727947`) and closed issue #7: Gemma 3 1B with a real
+  sliding window (the window in the reference paged attention, the Gemma config and layer
+  functions, a shared `PagedCausalLM` base class, `Gemma3ForCausalLM`, the gated-download
+  message), with Hugging Face parity on both real models. This close-out PR #45 (`Refs #7`)
+  rewrites this file and sets S05 to done in `docs/progress.yml`.
+- Test counts on `main` at `1727947` (this branch adds docs only), run for this PR:
+  - `make check` passes with 955 tests (`uv run pytest -m "not mps and not cuda and not parity"`:
+    955 passed, 228 deselected), plus lint, format, and the README check.
+  - `uv run pytest -m "mps and not parity" -rs`: 204 passed, 979 deselected, no skips.
+  - `make test-parity` (needs both downloaded checkpoints): 24 passed, no skips, in about 36 s.
+    The 228 deselected tests in the first line are these 204 and 24. The 24 are 2 models x (3
+    first-token cases + 1 greedy decode) x 2 devices, plus the Gemma window tests (3 prefill
+    lengths + 1 long decode) x 2 devices.
 - The S03 GQA regression was proven: with the fix reverted to `key.shape[2]`, 13 of the 16
   selected attention tests fail with a matmul shape error. The 3 that pass are the group size 1
   cases, where the wrong axis gives the same answer.
 - The measured differences against Hugging Face (FP32, max absolute difference over the full
-  vocabulary), from the PR #42 body and the comments in `tests/test_parity.py`. On the real
-  Qwen3-0.6B, HF runs on the same device as our model. The logit range is about 18 to 34
-  depending on the prompt.
+  vocabulary; HF runs eager on the same device as our model), from the task 8 and PR fix-wave
+  reports and the comments in `tests/test_parity.py`, on Apple M6, torch 2.15.0, transformers
+  5.22.2. Every tolerance is the smallest one-digit number at least 10 times the measurement
+  (plan rule R11), and a measured 0 is asserted with `torch.equal` (shown as 0). Both models were
+  also run for this PR: all 24 cases pass inside these tolerances.
 
   | Case | CPU measured | MPS measured | Tolerance (CPU / MPS) |
   |---|---|---|---|
-  | first token, "The capital of France is" (5 tokens) | 2.77e-5 | 1.21e-5 | 3e-4 / 2e-4 |
-  | first token, "Hello" (1 token) | 0 | 0 | `torch.equal` |
-  | first token, 75-token paragraph | 2.38e-5 | 3.34e-5 | 3e-4 / 4e-4 |
-  | prefill and 5 greedy decode steps, "The capital of France is" | 4.72e-5 | 4.82e-5 | 5e-4 / 5e-4 |
+  | Qwen3 "The capital of France is" (5 tokens) | 0 | 1.14e-5 | 0 / 2e-4 |
+  | Qwen3 "Hello" (1 token) | 0 | 0 | 0 / 0 |
+  | Qwen3 75-token paragraph | 0 | 3.10e-5 | 0 / 4e-4 |
+  | Qwen3 prefill and 5 greedy decode steps (max) | 4.48e-5 | 4.58e-5 | 5e-4 / 5e-4 |
+  | Gemma "The capital of France is" (6 tokens, BOS first) | 0 | 9.5e-6 | 0 / 1e-4 |
+  | Gemma `[BOS]` alone (1 token) | 0 | 0 | 0 / 0 |
+  | Gemma 76-token paragraph | 0 | 2.86e-5 | 0 / 3e-4 |
+  | Gemma prefill and 5 greedy decode steps (max) | 7.39e-5 | 4.39e-5 | 8e-4 / 5e-4 |
+  | Gemma window, 512 tokens | 0 | 1.17e-4 | 0 / 2e-3 |
+  | Gemma window, 513 tokens | 0 | 4.67e-5 | 0 / 5e-4 |
+  | Gemma window, 640 tokens | 0 | 3.34e-5 | 0 / 4e-4 |
+  | Gemma 640-token prefill and 3 decode steps (max) | 5.34e-5 | 1.030e-4 | 6e-4 / 2e-3 |
 
-  Each tolerance is the smallest one-digit number at least 10 times the measurement (plan rule
-  R11), and a measured 0 is asserted with `torch.equal`. The tiny-model tolerances are in the
-  comment next to each constant in `tests/test_qwen3.py` and `tests/test_layers.py`. The fix wave
-  re-measured them after the tiny `rms_norm_eps` changed, so the PR body's tiny-model table is
-  out of date and the test comments are the record. The layer functions against HF are exactly 0
-  on CPU. On MPS the worst case is RoPE at position 30000 with theta 10000 (measured 2.4e-4 for
-  the cache and 4.7e-4 for the rotation). The CPU full-model difference is not exactly 0, except
-  for the 1-token case, because our paged attention takes a different softmax path.
+  - The Qwen CPU first-token tolerances were 3e-4 in S04 (measured 2.8e-5, 0, 2.4e-5) and are now
+    exact 0. The cause: `hf_last_logits` now passes `logits_to_keep=1`, so HF projects one row
+    exactly as our model does, where S04's HF projected every position. R11 (a measured 0 is
+    asserted with `torch.equal`) outranked the plan's "S04 numbers verbatim"; nothing was
+    loosened. The Qwen MPS tolerances are unchanged. The 1-token Qwen case in S04 was already 0.
+  - The CPU exact 0 covers every prefill and window case. CPU decode is not exact (the cached KV
+    against HF recomputing the whole sequence), which is why the decode rows carry a bound. The
+    prefill cases were identical on 1, 2, and 8 threads; the long decode and greedy decode
+    were measured at those thread counts too (cleanup report item 24).
+  - The exact 0 is machine-specific: Apple M6, torch 2.15.0, transformers 5.22.2. The Linux CI
+    runner passes the tiny-model exact-0 cases but does not run parity.
+  - The MPS long-decode maximum is 1.030e-4 unrounded; a reviewer used the rounded 1.0e-4 and
+    asked for 1e-3. The unrounded number gives 2e-3, so the tolerance stays.
+  - The tiny-model tolerances (Gemma and Qwen3) are in the comment next to each constant in
+    `tests/test_gemma3.py`, `tests/test_qwen3.py`, `tests/test_layers.py`, and
+    `tests/test_paged_attention.py`. After the fix wave the CPU tiny-model prefill cases are
+    exact 0 for both models. The attention window cases against the dense oracle are
+    4.77e-7 on CPU and MPS (atol 5e-6), and 0 for window 1 (`torch.equal`).
 - Mutants checked (each applied alone, seen failing, then reverted):
-  - On the real model: theta hard-coded to 10000.0 and QK-Norm dropped. The first-token tests
-    failed on CPU and MPS by 2.256 and 2.780 (theta; "France" and the paragraph) and by 19.54 and
-    21.15 (no QK-Norm), against tolerances of 3e-4 to 4e-4. The single-token prompt passes both
-    mutants: with one token, position 0 has zero rotation and the softmax over one key is 1, so
-    attention ignores q and k. The 5- and 75-token prompts carry that signal.
-  - On the tiny model: no QK-Norm, layer 0 weights in every layer, positions ignored, theta
-    hard-coded to 10000, K viewed with the query head count, no final norm, an untied model that
-    falls back to the embeddings, a different `lm_head` ignored on a tied checkpoint,
-    `num_kv_heads` returning the group size, and the cache check moved after the layer loop. Each
-    failed at least one test; the PR #42 body lists the tests and the sizes. The positions mutant
-    is invisible to prefill-only tests and is caught only by the chunked and mixed-batch tests.
-  - On the layers: the RMSNorm weight multiplied before the dtype cast (fails the BF16 test only),
-    swapped `_rotate_half` halves, and theta hard-coded in `build_rope_cache`.
-  - On the loader: theta read from one location only, a theta default, eos ids from `config.json`
-    only, and any rope scaling accepted.
+  - On the real Gemma model (CPU, the window tests; the failure size is the maximum difference
+    at 512 / 513 / 640 tokens):
+    - Window ignored: 512 passes (a window of 512 drops nothing at 512 tokens), 513 fails by
+      0.235, 640 by 8.15.
+    - Window 511: fails at all three, by 0.849 at 512 down to 0.0458 at 640.
+    - Window 513: 512 passes, 513 fails by 0.235, 640 by 0.0393 (the weakest case, one extra
+      non-BOS key, still about 65 times the long-decode tolerance).
+    - One theta for all layers: 25.5 / 13.6 / 8.39.
+    - `layer_types` all full: 25.5 / 14.4 / 7.78.
+    - The attention-scale mutant cannot show on the real 1B, because `query_pre_attn_scalar` and
+      `head_dim` are both 256; the tiny checkpoint (scalar 24, `head_dim` 16) owns that case.
+  - On the tiny Gemma model (25 mutants, none survived): window ignored, window plus or minus
+    one, local or global theta everywhere or swapped, `head_dim ** -0.5` scale, no embedding
+    scale, post-attention or post-feedforward norm dropped or swapped or moved after the
+    residual, layer types derived with pattern 6, 2, or 3, Qwen3-style final or input norm,
+    QK-Norm dropped or moved after RoPE or only one of the two, a hard-coded `rms_norm_eps`, and
+    rope chosen by layer index. Each failed at least the prefill, chunked, row-selection, and
+    layer-types tests.
+  - On attention (4): mask one key too few, one too many, the wrong key axis, window ignored.
+  - On the layers (4): `1 + weight` dropped, Qwen3 op order in BF16, exact GELU instead of tanh,
+    embedding scale kept in float32 (fails the BF16 case only).
+  - On the loader: layer types always derived, a wrong pattern formula, the local theta read from
+    the global location, a tied default of false for Gemma, Qwen3 accepting sliding layers, and
+    the private `_sliding_window_pattern` read (the Task 4 report lists the rest). On the
+    script: dropping the no-weights check, printing the token, catching every exception.
+  - On the base class: the pool layer-count check disabled (fails the two cache tests).
+  - In the cleanup and fix waves: a window of one key too few against a window equal to the
+    context, `approximate="none"` GELU, a norm output scaled by `1 + 1e-6 * i` (the MPS prefill
+    independence test now catches it), an attention output scaled by `1 + 2e-7` (the all-full
+    versus HF test now catches it), and `number == math.inf or number <= 0` (a NaN
+    `query_pre_attn_scalar`).
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
   (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
   `LICENSE`, `NOTICE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the design and plans under
   `docs/superpowers/`, the README framework (`scripts/readme_sync.py`, `docs/progress.yml`,
   `docs/assets/hero-{dark,light}.svg`), `nanoserve/config.py`, `nanoserve/utils/`,
-  `nanoserve/tokenizer.py`, `nanoserve/kv/`, `nanoserve/attention/`, `scripts/env_report.py`, and
-  now `nanoserve/model/` (`__init__.py`, `loader.py`, `layers.py`, `qwen3.py`),
-  `scripts/download_model.py`, `tests/tiny_model.py`, `tests/model_helpers.py`, and
-  `tests/test_{tiny_model,loader,layers,qwen3,parity}.py`. The real weights live in `./models/`,
-  which is gitignored; `.env` is gitignored too.
+  `nanoserve/tokenizer.py`, `nanoserve/kv/`, `nanoserve/attention/`, `scripts/env_report.py`,
+  `nanoserve/model/` (`__init__.py`, `loader.py`, `layers.py`, `base.py`, `qwen3.py`,
+  `gemma3.py`), `scripts/download_model.py`, `tests/tiny_model.py`, `tests/model_helpers.py`, and
+  `tests/test_{tiny_model,loader,layers,qwen3,gemma3,parity}.py`. The real weights live in
+  `./models/` (`Qwen__Qwen3-0.6B`, and `google__gemma-3-1b-it` at about 2.04 GB), which is
+  gitignored; `.env` is gitignored too.
 - Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
   request is required; linear history; 0 required approvals; `strict: true` (a branch must be up
   to date with `main` before merging); admins are not enforced, so the owner can bypass protection
@@ -250,8 +293,8 @@ Rulings from the S04 plan (R1 to R14), as they landed in the code:
     published `1000000` loads as a float.
   - `rope_scaling` and `rope_parameters` both non-empty raises, because HF would discard one.
     Any `rope_type` or `type` other than `default` raises, and so does any dict-valued entry
-    inside either object (nested per-layer rope parameters, which Gemma 3 uses; see the S05
-    to-do). The scaling check runs before the theta read, so yarn without a theta reports the
+    inside either object (nested per-layer rope parameters, which Gemma 3 uses; these rules are
+    now Qwen3-only, see the S05 rulings). The scaling check runs before the theta read, so yarn without a theta reports the
     scaling.
   - `attention_bias: true`, a `hidden_act` other than `silu`, `use_sliding_window: true`, a
     `layer_types` entry other than `full_attention`, and a `layer_types` length different from
@@ -351,7 +394,147 @@ Decisions made during the S04 session:
   `config.json` would miss 151643. transformers 5 writes `rope_parameters` where the published
   config has a top-level `rope_theta`.
 
-## Interfaces now frozen for S05 to S09
+Rulings from the S05 plan (R1 to R13), as they landed in the code:
+
+- R1 the window rule. A query at absolute position `p` attends keys `c` with `p - window < c <=
+  p`: the last `window` keys, its own included. This is HF's `sliding_window_overlay` (`kv_idx >
+  q_idx - sliding_window`, probed in transformers 5.22.2). Window 1 means itself only; a window at
+  least as long as the context equals full causal attention.
+- R2 how the window reaches attention. `paged_attention_reference(..., scale, *, sliding_window:
+  int | None = None)`: keyword-only and last, so every S03 and S04 caller is unchanged. `None` is
+  full causal attention, bit for bit as before. Anything else must be an integer at least 1 (bool,
+  float, and str rejected), checked with the other metadata checks before the pool is written.
+  The mask forbids `col_pos <= row_pos - window` on top of the causal mask. The reference still
+  gathers the whole context and masks. `paged_attention_triton` is not touched (S10).
+- R3 which layers slide. `layer_types[i] == "sliding_attention"` uses `config.sliding_window`,
+  `"full_attention"` uses `None`. `layer_types` is read when present. When absent,
+  `sliding_window_pattern` derives it with HF's rule (layer `i` slides iff `(i + 1) % pattern !=
+  0`; checked against HF for several patterns; the real 1B, pattern 6, has full attention at
+  layers 5, 11, 17, 23 of 26). Both absent raises (HF would silently assume 6). When both are
+  present `layer_types` wins. HF's private `_sliding_window_pattern` key is ignored.
+- R4 config fields. `ModelConfig` gained four defaulted fields: `layer_types`, `sliding_window`,
+  `rope_local_theta`, `query_pre_attn_scalar`. `load_config` always fills `layer_types` (every
+  Qwen3 layer is `full_attention`). For Gemma, `rope_theta` is the global theta. `model_type` for
+  the 1B is `gemma3_text`, which is also the registry key.
+- R5 per-model config rules. `load_config` dispatches on `model_type`. Qwen3 keeps every S04 rule.
+  `gemma3_text` requires `sliding_window`, `query_pre_attn_scalar`, `hidden_activation ==
+  "gelu_pytorch_tanh"`, both thetas, and a layer-type source; it rejects `attention_bias`,
+  non-null `attn_logit_softcapping` and `final_logit_softcapping`, a truthy
+  `use_bidirectional_attention`, non-default rope types, and nested objects in `rope_scaling`
+  (added in the fix wave). `tie_word_embeddings` defaults to true for `gemma3_text` (the
+  published config omits the key and the checkpoint has 340 tensors and no `lm_head.weight`) and
+  to false for Qwen3. A `gemma3` config or any `text_config` raises, naming the supported types
+  and a text-only checkpoint such as `google/gemma-3-1b-it`; the message contains "qwen3", so the
+  S04 registry test stayed green unedited. `attention_bias` is checked once in `load_config`, so
+  a Qwen3 config with both a bad rope and `attention_bias` true now reports `attention_bias`
+  first.
+- R6 rope locations for Gemma. The global theta may sit at the top level (`rope_theta`, as
+  published), in `rope_parameters["full_attention"]["rope_theta"]` (transformers 5), or in
+  `rope_scaling["rope_theta"]`; the local theta at the top level (`rope_local_base_freq`) or in
+  `rope_parameters["sliding_attention"]["rope_theta"]`. Every location that holds one must agree,
+  a missing one raises, and `rope_scaling` with `rope_parameters` both non-empty raises.
+- R7 the Gemma layer (checked against `modeling_gemma3.py`). The embedding times `hidden_size **
+  0.5`, built as a float32 scalar tensor cast to the weight dtype (HF's order); per layer: input
+  norm, q/k/v, QK-Norm, RoPE with the layer type's theta, paged attention with scale
+  `query_pre_attn_scalar ** -0.5` and the layer's window, output projection, post-attention norm
+  before the residual add, pre-feedforward norm, GELU(tanh) gated MLP, post-feedforward norm
+  before the residual add; then the final norm and the tied head. Every Gemma norm is `x_float32
+  * rsqrt(mean(x^2) + eps) * (1 + weight_float32)`, cast back last.
+- R8 the checkpoint: `google/gemma-3-1b-it` (gated), `model.safetensors` 1,999,811,208 bytes,
+  about 2.04 GB for the whole download. `eos_token_id` is `[1, 106]` in `config.json` and
+  `generation_config.json`.
+- R9 shared base class. The weight-dict check, the tied-head rule, the input and cache checks,
+  the properties, and `compute_logits` moved to `nanoserve/model/base.py` as `PagedCausalLM`
+  with two hooks (`_expected_shapes()`, `_final_norm(x)`) and a class attribute `name` that
+  appears in the error text. `_check_attention_backend` lives in `base.py` now. Each constructor
+  validates its own config (the S04 per-model check): Gemma needs `layer_types` of the right
+  length with known entries, an integer `sliding_window >= 1` (bool rejected), and
+  `rope_local_theta` and `query_pre_attn_scalar` that are positive finite numbers (the last two
+  checks came from the PR review); Qwen3 needs every `layer_types` entry `full_attention` (empty
+  counts) and `sliding_window` None. `LAYER_TYPES` and `SUPPORTED_MODEL_TYPES` are defined once
+  in `loader.py`, and a test pins the registry keys equal to the latter.
+- R10 tests. The tiny Gemma checkpoint is written by HF from a seeded init, matrices re-drawn
+  from N(0, 0.2^2) and norm weights from `0.25 * N(0, 1)` (Gemma norms are `1 + w`, so they are
+  centered on 0; measured norm mean 0.0042, std 0.2515). Dimensions are the S04 `TINY_DIMS` plus
+  `sliding_window` 7 (not a multiple of the pool block size 4), `query_pre_attn_scalar` 24, global
+  theta 54321.0, local theta 1234.0, and `layer_types` `[sliding, sliding, full, sliding, full]`
+  (differs from what pattern 6, 3, or 2 derives). A second, "published" writer format (flat
+  thetas, `sliding_window_pattern: 2`, no `layer_types`) exercises R3 and R6.
+- R11 tolerances are measured, as in S04 (see the State table).
+- R12 oracle device. In `tests/test_gemma3.py` HF runs on the CPU in FP32; in
+  `tests/test_parity.py` HF runs on the same device as our model.
+- R13 parity layout. `tests/test_parity.py` runs both models through one `MODELS` table. Gemma
+  prompts carry BOS (`add_special_tokens=True`), so Gemma's exact one-token case is `[BOS]` alone.
+  The window tests are Gemma-only. `hf_last_logits` passes `logits_to_keep=1`, because a 640-token
+  call would otherwise build 640 x 262144 FP32 logits.
+
+Decisions made during the S05 session:
+
+- Sourav's instruction (repeated at the start of S05): "use opus effort level high not extra high
+  in case of review and recheck". The plan review, every task review, the PR review, and the
+  re-reviews ran on Opus at high effort; implementers ran on Sonnet at high effort.
+- The checkpoint is `google/gemma-3-1b-it` (gated; the HF account has access). Sourav approved
+  the download at the start of S05.
+- The S04 to-do "`text_config` nesting" is answered by rejecting the multimodal config: the 1B is
+  flat `gemma3_text`, and the larger sizes are multimodal (FACTS.md section 1), so a nested loader
+  would be unused code.
+- The shared base class (R9) goes beyond the roadmap's file list. It is justified by the S04
+  to-do (a per-model check rather than loosening Qwen3's) and by not duplicating the shared code.
+  It is its own task and its first commit changes no behavior (every S04 test stayed green).
+- Unknown required Gemma keys are required, not defaulted, because HF would silently default the
+  thetas, the pattern, `sliding_window` 4096, the scalar 256, and the activation. A default is
+  kept only where it equals HF's class default.
+- Task 8 also modified `tests/model_helpers.py` (`logits_to_keep=1`), which its Files list
+  omitted; ruled fine, because R13 asks for it.
+- Qwen CPU first-token tolerances went from 3e-4 to exact 0 (see State). Nothing was loosened.
+- The exact-0 CPU assertions are scoped in comments to Apple M6, torch 2.15.0, transformers
+  5.22.2. On another machine or version, re-measure per R11; never loosen by guess.
+- `LONG_DECODE_TOL` on MPS stays 2e-3 (unrounded measurement 1.030e-4).
+- Implementer and review outcomes:
+  - Each of Tasks 1 to 8 had its own Opus review. Tasks 1 to 7 were clean. Task 8 had two
+    Important findings, fixed in one round and re-reviewed: the window tests called
+    `checkpoint()` in the body, so a missing checkpoint was a failed test rather than a setup
+    error (now a `gemma_path` fixture), and the exact-0 comments lacked the platform and version
+    scope.
+  - Task 7's implementer edited two S04 success tests of the download script (their fakes now
+    return a directory with a `model.safetensors`), because the new weights check correctly
+    rejects a path with none. The reviewer agreed.
+  - One cleanup wave over 24 deferred minors (6 commits, `e801766..a12d66c`): the window equal
+    to the context now has a prefill case; a GELU-tanh test that calls `geglu_mlp`; tiny-model
+    distinctness and norm-centering records; loader dedupe and error labels; independence
+    tolerances split by phase; the refusal message softened to cover offline; and
+    the thread-count claim checked (true for prefill and first-token cases, false for decode, so
+    the comment says so).
+  - The whole-branch review and the PR review were one Opus-high review (two passes would cost
+    the same twice; as in S04), posted on PR #44 as "Automated review (Claude Opus)": 0 Critical,
+    1 Important, 5 Minor, all three acceptance criteria and all five Review Focus items checked.
+    All six findings were fixed in one wave (5 commits, `9a1bff0..7839ef6`), re-reviewed by a
+    scoped Opus review (all addressed), and summarized in a PR comment. CI was green on `7839ef6`.
+    - Important, fixed: the CPU tolerance comments were stale after `logits_to_keep=1` (the CPU
+      prefill, published-format, `build_model`, and Qwen3 tiny cases measure exactly 0, now
+      `torch.equal`).
+    - Minor, no change: `LONG_DECODE_TOL` on MPS (a rounding artifact, see above).
+    - Minor, fixed: nested per-layer rope objects in `rope_scaling` loaded silently on the Gemma
+      path; a first download while offline (`LocalEntryNotFoundError`) gave a traceback; the
+      Gemma constructor accepted a zero, negative, NaN, or inf scalar or local theta; the layer
+      types and supported model types were kept in more than one place.
+- Why the download script checks for weights: huggingface_hub 2.5.0 `snapshot_download` swallows
+  an `HfHubHTTPError` and returns a non-empty `local_dir`, so a refused gated download can look
+  like success.
+- Parked or skipped on purpose:
+  - The base hooks are not `abc.abstractmethod`.
+  - The Qwen3 constructor does not check the `layer_types` length (the loader enforces it).
+  - The download script does not check `index.json` completeness (a directory with one of two
+    shards passes).
+  - `WINDOW_TOL` and `LONG_DECODE_TOL` live outside the `MODELS` table.
+  - On direct construction the Qwen3 config check runs before the backend check.
+  - `load_config` does not use `SUPPORTED_MODEL_TYPES` for acceptance; an unknown `model_type`
+    is refused only by the registry in `build_model`.
+  - No `inf` row for `rope_local_theta` in the loader tests.
+  - Risk 10 (`_is_int` duplication) is still open.
+  - The per-task minor lists are in the session ledger (`.superpowers/sdd/`, not committed).
+
+## Interfaces now frozen for S06 to S09
 
 Config (`nanoserve/config.py`), frozen in S02:
 
@@ -444,33 +627,55 @@ frozen in S03:
   concatenation of those entries in sequence order. It is not checked, because comparing slot
   values would force a device sync on every layer.
 - `paged_attention_reference(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor,
-  kv_cache: KVCache, layer: int, meta: AttentionMetadata, scale: float) -> torch.Tensor`.
-  `query` is `(num_tokens, num_query_heads, head_dim)`; `key` and `value` are `(num_tokens,
-  num_kv_heads, head_dim)` in the cache's dtype. It writes this step's K/V into the pool, gathers
-  each sequence's context, expands KV heads by `repeat_interleave`, and runs a causal softmax in
-  float32. Query row `j` of a sequence sits at absolute position `s_len - q_len + j`. The output is
-  `(num_tokens, num_query_heads, head_dim)` in the dtype of `query`.
+  kv_cache: KVCache, layer: int, meta: AttentionMetadata, scale: float, *, sliding_window: int |
+  None = None) -> torch.Tensor`. `query` is `(num_tokens, num_query_heads, head_dim)`; `key` and
+  `value` are `(num_tokens, num_kv_heads, head_dim)` in the cache's dtype. It writes this step's
+  K/V into the pool, gathers each sequence's context, expands KV heads by `repeat_interleave`,
+  and runs a causal softmax in float32. Query row `j` of a sequence sits at absolute position
+  `s_len - q_len + j`. The output is `(num_tokens, num_query_heads, head_dim)` in the dtype of
+  `query`. (`sliding_window` was added in S05; the first seven arguments are the S03 signature.)
+  - Sliding window (S05): `sliding_window` is keyword-only and last. A query at absolute position
+    `p` attends keys `c` with `p - window < c <= p` (the last `window` keys, its own included; HF's
+    `sliding_window_overlay`). `None` is full causal attention, bit for bit as in S03. Otherwise
+    an integer `>= 1` (`ValueError` for 0, negatives, bool, float, str), checked before the pool
+    write. The reference still gathers the whole context and masks it. The row position
+    `s_len - q_len + j` assumes `context_slots` starts at absolute position 0 (see the S18
+    to-do).
   - Validation (`ValueError`, before any write): 3-D tensors; matching `key` and `value` shapes
     and token counts; `head_dim` and `num_kv_heads` equal to the cache's; query heads a multiple of
     KV heads and at least 1; floating-point `query`; K/V dtype equal to the cache dtype; `query`
     and `context_slots` on the pool's device type; `context_slots` int64 and 1-D; integer
     `query_lens` with each at least 1 and at most its context length; a non-empty batch;
     `sum(query_lens)` equal to the token count; `slot_mapping` of shape `(num_tokens,)`; a layer in
-    range.
+    range; `sliding_window` as above.
 
-Model (`nanoserve.model`, exports `ModelConfig`, `Qwen3ForCausalLM`, and `build_model`; the other
-names below are imported from their submodules), frozen in S04. `nanoserve/model/loader.py`:
+Model (`nanoserve.model`, exports `Gemma3ForCausalLM`, `ModelConfig`, `Qwen3ForCausalLM`, and
+`build_model`; the other names below are imported from their submodules), frozen in S04 and
+extended in S05. `nanoserve/model/loader.py`:
 
 - `ModelConfig`, a dataclass: `model_type: str`, `vocab_size: int`, `hidden_size: int`,
   `num_hidden_layers: int`, `num_attention_heads: int`, `num_key_value_heads: int`,
   `head_dim: int`, `intermediate_size: int`, `rms_norm_eps: float`, `rope_theta: float`,
-  `max_position_embeddings: int`, `tie_word_embeddings: bool`, `eos_token_ids: list[int]`
-  (default empty), `extra: dict[str, Any]` (default empty; the whole `config.json`). Property
-  `num_query_groups` (`num_attention_heads // num_key_value_heads`).
-  `max_position_embeddings` is the checkpoint's own field (40960 in Qwen3-0.6B), not the
-  context length.
+  `max_position_embeddings: int`, `tie_word_embeddings: bool`, then the defaulted fields
+  `layer_types: list[str]` (S05; one `full_attention` or `sliding_attention` per layer;
+  `load_config` always fills it, all `full_attention` for Qwen3), `sliding_window: int | None`,
+  `rope_local_theta: float | None`, `query_pre_attn_scalar: float | None` (all S05; `None` for
+  Qwen3), `eos_token_ids: list[int]` (default empty), and `extra: dict[str, Any]` (default empty;
+  the whole `config.json`). For Gemma, `rope_theta` is the GLOBAL theta (full attention layers)
+  and `rope_local_theta` the sliding-attention one. Property `num_query_groups`
+  (`num_attention_heads // num_key_value_heads`). `max_position_embeddings` is the checkpoint's
+  own field (40960 in Qwen3-0.6B, 32768 in Gemma 3 1B), not the context length.
+- `LAYER_TYPES = ("full_attention", "sliding_attention")` and `SUPPORTED_MODEL_TYPES =
+  ("gemma3_text", "qwen3")`: the shared constants (S05). The registry keys are tested equal to
+  the second.
 - `load_config(path) -> ModelConfig`: reads `<path>/config.json` and `generation_config.json` if
-  present; the rules are R1 and R4 above.
+  present, and dispatches on `model_type`. The Qwen3 rules are S04 R1 and R4, unchanged. The
+  `gemma3_text` rules are S05 R3, R5, and R6 above: `layer_types` read when present, else derived
+  from `sliding_window_pattern`, else it raises; required `sliding_window`,
+  `query_pre_attn_scalar`, `hidden_activation == "gelu_pytorch_tanh"`, and both thetas; rejects
+  `attention_bias`, non-null softcaps, bidirectional attention, non-default rope types, nested
+  objects in `rope_scaling`, and the multimodal `gemma3` / `text_config` shape;
+  `tie_word_embeddings` defaults to true. `eos_token_ids` is `[1, 106]` for the 1B.
 - `load_weights(path, device: str, dtype: torch.dtype) -> dict[str, torch.Tensor]`: every
   `*.safetensors` shard in sorted order, one tensor at a time, each moved and cast as it is
   read, keyed by the checkpoint's own names. No shard raises `FileNotFoundError`; a key in two
@@ -486,8 +691,10 @@ names below are imported from their submodules), frozen in S04. `nanoserve/model
 `nanoserve/model/layers.py` (plain functions over tensors; weights are `(out_features,
 in_features)`; no `nn.Module`):
 
-- `rms_norm(x, weight, eps: float) -> Tensor`: R2 op order. Used on the hidden state and per head
-  as QK-Norm.
+- `rms_norm(x, weight, eps: float) -> Tensor`: Qwen3's op order (S04 R2). Used on the hidden state
+  and per head as QK-Norm.
+- `rms_norm_gemma(x, weight, eps: float) -> Tensor` (S05): everything in float32,
+  `x * rsqrt(mean(x^2) + eps) * (1 + weight)`, cast to `x.dtype` last.
 - `build_rope_cache(positions: Tensor, head_dim: int, theta: float, dtype: torch.dtype) ->
   tuple[Tensor, Tensor]`: `cos, sin`, each `(len(positions), head_dim)`, neox layout, computed in
   float32 on the positions' device and then cast. `positions` is a 1-D integer tensor (any
@@ -496,38 +703,82 @@ in_features)`; no `nn.Module`):
 - `apply_rope(q, k, cos, sin) -> tuple[Tensor, Tensor]`: `q` is `(T, num_query_heads, head_dim)`,
   `k` is `(T, num_kv_heads, head_dim)`, `cos` and `sin` are `(T, head_dim)`.
 - `swiglu_mlp(x, gate_weight, up_weight, down_weight) -> Tensor`: `down(silu(gate(x)) * up(x))`.
+- `geglu_mlp(x, gate_weight, up_weight, down_weight) -> Tensor` (S05): `down(gelu_tanh(gate(x)) *
+  up(x))`, the tanh approximation.
+- `scaled_embedding(input_ids, weight, scale: float) -> Tensor` (S05): the embedding rows times a
+  float32 scalar tensor cast to the weight dtype, HF's order (in BF16 the scale `sqrt(hidden)` is
+  rounded first).
 - `linear(x, weight) -> Tensor`: `x @ weight.T`, no bias.
+
+`nanoserve/model/base.py` (S05; moved out of `qwen3.py`):
+
+- `_check_attention_backend(attention_backend: str) -> None`: `"triton"` raises
+  `NotImplementedError` naming S10; any other string but `"reference"` raises `ValueError`. S10
+  relaxes it in this one place; `build_model` and the base constructor both call it.
+- `PagedCausalLM(weights, config, device, dtype, attention_backend="reference")`: the shared base.
+  The constructor checks the backend, then the weight dict against the config: a missing key, a
+  wrong shape, a wrong dtype, or a wrong device type raises `ValueError` listing up to the first
+  5 problems, prefixed `invalid <name> weights`; unexpected keys are ignored. The LM head
+  follows `tie_word_embeddings` (S04 R3). Attributes `config`, `device`, `dtype`,
+  `attention_backend`, `weights` (a shallow copy, minus a dropped tied `lm_head.weight`), and
+  `scale` (set by the subclass); properties `num_layers`, `num_kv_heads`, `num_query_heads`,
+  `head_dim`. A subclass sets the class attribute `name`, implements `_expected_shapes()` and
+  `forward`, and overrides `_final_norm(x)`. `compute_logits(hidden, indices)` is here: the
+  rows `indices` (1-D int64 on the model's device, not range-checked), then the final norm,
+  then the head (the embedding matrix for a tied model); returns `(len(indices), vocab_size)` in
+  the model dtype. The forward-input checks (S04 R7) are here too: they run before anything is
+  written, from tensor metadata and Python values only (no device sync); the pool's layer count
+  must equal the model's, and so must its KV head count, `head_dim`, dtype, and device type.
 
 `nanoserve/model/qwen3.py`:
 
-- `Qwen3ForCausalLM(weights: dict[str, Tensor], config: ModelConfig, device: str, dtype:
-  torch.dtype, attention_backend: str = "reference")`. The constructor applies R3, R6, and R8.
-  Attributes `config`, `device`, `dtype`, `attention_backend`, `scale` (`head_dim ** -0.5`), and
-  `weights` (a shallow copy, minus a dropped tied `lm_head.weight`). Properties `num_layers`,
-  `num_kv_heads`, `num_query_heads`, `head_dim`, read from the config.
+- `Qwen3ForCausalLM(weights, config, device, dtype, attention_backend="reference")`, a
+  `PagedCausalLM` (`name = "Qwen3"`), `scale = head_dim ** -0.5`. The constructor first checks its
+  config: every `layer_types` entry `full_attention` (an empty list counts) and `sliding_window`
+  None, else `ValueError` naming the field (S05; this runs before the backend check).
 - `forward(input_ids, positions, kv_cache: KVCache, meta: AttentionMetadata, block_tables:
   Tensor | None = None, seq_lens: Tensor | None = None) -> Tensor`: runs every layer over a flat
   batch, writes each token's K and V into the pool at `meta.slot_mapping`, and returns the
   hidden states `(T, hidden_size)` in the model dtype, not final-normed. `input_ids` is 1-D int32
   or int64; `positions` is 1-D of any integer dtype; both have the same non-zero length on the
-  model's device type. Validation is R7. `block_tables` and `seq_lens` are ignored on the
-  reference backend. `T` is `sum(meta.query_lens)`.
-- `compute_logits(hidden: Tensor, indices: Tensor) -> Tensor`: the rows `indices` of `hidden`
-  (1-D int64 on the model's device, not range-checked), then the final RMSNorm, then the head
-  (the embedding matrix for a tied model). Returns `(len(indices), vocab_size)` in the model
-  dtype.
+  model's device type. `block_tables` and `seq_lens` are ignored on the reference backend. `T` is
+  `sum(meta.query_lens)`.
+
+`nanoserve/model/gemma3.py` (S05):
+
+- `Gemma3ForCausalLM(weights, config, device, dtype, attention_backend="reference")`, a
+  `PagedCausalLM` (`name = "Gemma3"`), registry key `"gemma3_text"`, `scale =
+  query_pre_attn_scalar ** -0.5`. The constructor first checks its config fields (S05 R9), then
+  the weights. Its `forward` has the same signature as Qwen3's and follows R7: two rope caches
+  (global and local theta) built once per forward, and each layer passes `sliding_window=
+  config.sliding_window` to attention when its `layer_types` entry is `sliding_attention`, else
+  `None`. Its final norm is `rms_norm_gemma`.
+
+`nanoserve/model/__init__.py`:
+
 - `build_model(model: str, model_dir: str = "./models", device: str | None = None, dtype:
-  torch.dtype | None = None, attention_backend: str = "reference") -> tuple[Qwen3ForCausalLM,
-  ModelConfig, str]`: returns the model, its config, and the local checkpoint path. R5 gives the
-  order of its checks. `_REGISTRY = {"qwen3": Qwen3ForCausalLM}`; a new model is one entry there
-  and a new `model/<name>.py`. It reads the weights on every call.
+  torch.dtype | None = None, attention_backend: str = "reference") -> tuple[PagedCausalLM,
+  ModelConfig, str]`: returns the model, its config, and the local checkpoint path. It rejects
+  an unsupported attention backend first, before any path is resolved. It then resolves `device`
+  and `dtype` through `resolve_device` and `default_dtype`, locates the checkpoint, reads the
+  config, and rejects an unknown `model_type` before reading any weight (for a Hub id the files
+  may already be downloaded). `_REGISTRY = {"qwen3": Qwen3ForCausalLM, "gemma3_text":
+  Gemma3ForCausalLM}`; a new model is one entry there and a new `model/<name>.py`. It reads the
+  weights on every call.
 
 `scripts/download_model.py`: `python scripts/download_model.py --model Qwen/Qwen3-0.6B` (also
 `--model-dir`). `--model` defaults to `MODEL_ID` and `--model-dir` to `MODEL_DIR` when those are
 non-empty, else to the `EngineConfig` defaults. `main(argv) -> int` prints `Downloaded <model> to
-<path>`. The token comes from `HF_TOKEN` only and is never printed or written.
+<path>`. The token comes from `HF_TOKEN` only and is never printed or written. S05: a refused
+download (`GatedRepoError`, `RepositoryNotFoundError`, an `HfHubHTTPError` with status 401 or 403,
+`IncompleteSnapshotError`, `LocalEntryNotFoundError`), or a returned directory that holds no
+`*.safetensors`, prints instructions to stderr (the Hub refused or could not serve the request;
+accept the license; put `HF_TOKEN` in `.env` and run `uv run --env-file .env python
+scripts/download_model.py --model <model>`; "HF_TOKEN is set" or "HF_TOKEN is not set", never a
+value or length) and exits 1 with nothing on stdout. Other errors (`OSError`, an HTTP 500)
+propagate.
 
-Test helpers (S05 and S07 may reuse them):
+Test helpers (S06 and S07 may reuse them):
 
 - `tests/tiny_model.py`: `TINY_DIMS` (vocab 97, hidden 48, intermediate 80, 5 layers, 6 query
   heads, 2 KV heads, `head_dim` 16, max positions 256, `rms_norm_eps` 1e-5, `rope_theta` 54321.0;
@@ -538,26 +789,45 @@ Test helpers (S05 and S07 may reuse them):
   (`rope_style="theta"` is the published format with a top-level theta and `rope_scaling: null`;
   `"parameters"` is what transformers 5 writes); `load_hf_reference(path, device="cpu")`, the HF
   FP32 eager eval-mode oracle; `random_token_ids(n, seed=0)`.
+  - S05: `TINY_GEMMA_DIMS` (the `TINY_DIMS` values plus `sliding_window` 7, `query_pre_attn_scalar`
+    24, `rope_local_theta` 1234.0, and `layer_types` `[sliding, sliding, full, sliding, full]`,
+    with its own import-time distinctness assert); `write_tiny_gemma_checkpoint(path, *, seed=0,
+    tie_word_embeddings=True, config_style="parameters" | "published") -> Path` (`"parameters"`
+    is what transformers 5 writes; `"published"` is the flat format without `layer_types`, with
+    `sliding_window_pattern: 2`; the tensors are identical but HF derives different layer types,
+    so do not compare logits across styles); `load_hf_gemma_reference(path, device="cpu")`;
+    `GEMMA_CONFIG_EOS_TOKEN_IDS = [1, 9]` and `GEMMA_GENERATION_EOS_TOKEN_IDS = [1, 9, 12]`.
 - `tests/model_helpers.py`: `PagedRunner(model, *, num_blocks, block_size=4, seed=0)`, which owns a
   pool, a scrambled allocator, and one block table per sequence id (attributes `model`, `kv`,
   `allocator`, `tables`); `run(work: dict[int, list[int]]) -> Tensor` (hidden states of one flat
   step) and `step(work) -> dict[int, Tensor]` (float32 CPU logits of each sequence's last new
   token); the `slot_mapping` it builds is the last `query_lens[i]` entries of each
   `context_slots[i]`. Also `hf_last_logits(hf, ids) -> Tensor` (HF's float32 CPU logits for the
-  last position), `assert_close(actual, expected, tol)` (`torch.equal` when `tol == 0`), and
-  `blocks_for(block_size, *totals) -> int` (the blocks for those sequence lengths plus 4 spare).
-  The `device` fixture is not shared; each test file defines its own.
+  last position; since S05 it passes `logits_to_keep=1`, so HF projects one row), `assert_close(
+  actual, expected, tol)` (`torch.equal` when `tol == 0`), and `blocks_for(block_size, *totals) ->
+  int` (the blocks for those sequence lengths plus 4 spare). The `device` fixture is not shared;
+  each test file defines its own.
+- `tests/test_gemma3.py`, `tests/test_parity.py`: `test_parity.py` has one `MODELS` table over
+  both models (id, tokenizer `add_special_tokens`, prompts, expected lengths, tolerances by device
+  and case); the Gemma window tests are 512, 513, and 640 tokens plus a 640-token prefill with 3
+  decode steps; Gemma prompts carry BOS. A missing checkpoint is a setup error (`pytest.fail` with
+  the path and the command), not a skip.
 
 Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, so each spells out
 `not parity` unless it runs parity on purpose):
 
 - Fast gate (CPU, CI): `uv run pytest -m "not mps and not cuda and not parity"` (`make test`).
 - MPS gate: `uv run pytest -m "mps and not parity"` (`make test-mps`); add `-rs` to see skips.
-- Parity gate: first `uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B`, then
-  `uv run pytest -m "parity and not cuda" -rs tests/test_parity.py`, which is `make test-parity`.
+- Parity gate: needs BOTH checkpoints in `./models/`. First `uv run python
+  scripts/download_model.py --model Qwen/Qwen3-0.6B` (ungated, 1.5 GB), then `uv run --env-file
+  .env python scripts/download_model.py --model google/gemma-3-1b-it` (gated, about 2.04 GB;
+  needs `HF_TOKEN` in `.env` and the license accepted on huggingface.co). Then
+  `uv run pytest -m "parity and not cuda" -rs tests/test_parity.py`, which is
+  `make test-parity` (about 36 s on the Apple M6 and two models, one FP32 copy at a time).
   `-rs` must show no skips on the Mac.
 - One test by node id: add the marker the test carries, for example
-  `uv run pytest -m "not parity" tests/test_qwen3.py::test_name`, or `-m parity` for a parity test.
+  `uv run pytest -m "not parity" tests/test_gemma3.py::test_name`, or `-m parity` for a parity
+  test.
 
 Scripts and test helpers from S02 and S03:
 
@@ -572,7 +842,9 @@ Scripts and test helpers from S02 and S03:
   dataclass; `build_batch(specs, *, hq, hkv, d, dtype, device, block_size=4, interleave=True,
   seed=0, num_layers=1, layer=0, magnitude=1.0) -> Batch`, where `specs` is a list of `(ctx_len,
   q_len)` pairs and the blocks come from real block tables over a scrambled free list; and
-  `dense_oracle(batch) -> torch.Tensor`, dense causal attention that never touches the pool.
+  `dense_oracle(batch, sliding_window=None) -> torch.Tensor`, dense attention that never touches
+  the pool (S05: with a window it slices the last `window` keys of each row, independent of the
+  mask the reference uses).
 
 ## Known risks and to-dos
 
@@ -605,23 +877,24 @@ Scripts and test helpers from S02 and S03:
    out-of-range slot can fail during the copy and leave the pool partly written. Callers must
    build slots from a `BlockTable`.
 10. `_is_int` is duplicated in `nanoserve/config.py` and `nanoserve/kv/block_allocator.py`, and
-    the kv and attention packages import it across modules as a private name. S04 extends this:
-    the two helpers accept different things (`block_allocator`'s takes any `numbers.Integral`,
-    `config`'s takes `int` and numpy integers, bool rejected), `nanoserve/model/layers.py` imports
-    the one in `kv/block_allocator.py`, and `loader.py` imports the one in `config.py`.
-    `qwen3.py` and `__init__.py` also import private names (`_is_integer_dtype`,
-    `_ACCEPTED_INTEGER_DTYPES`, `_ALLOWED_DTYPES`, `_check_attention_backend`). Consolidate them
-    (for example one public helper in `nanoserve/utils`) when next touching config, and decide
-    then which rule wins, since swapping one for the other changes what is accepted.
+    the kv, attention, and model packages import helpers across modules as private names. The two
+    helpers accept different things (`block_allocator`'s takes any `numbers.Integral`, `config`'s
+    takes `int` and numpy integers, bool rejected). Today: `layers.py` imports the one in
+    `kv/block_allocator.py`; `loader.py` imports the one in `config.py`; `gemma3.py` imports the
+    loader's private `_positive_finite` (new in S05); `base.py` imports `_is_integer_dtype` and
+    `_ACCEPTED_INTEGER_DTYPES` from `layers.py`; `model/__init__.py` imports `_ALLOWED_DTYPES`
+    from `config.py` and `_check_attention_backend` from `base.py`. Consolidate them (for example
+    one public helper in `nanoserve/utils`) when next touching config, and decide then which rule
+    wins, since swapping one for the other changes what is accepted.
 11. Multi-GPU: attention's `_validate` compares device type, not the full device, so on a
     multi-GPU host a wrong-index device fails after the write. Multi-GPU is a design non-goal;
     this is noted only.
 
 New to-dos from S02, by session:
 
-1. S05, and every later text comparison (the S04 and S05 parity gates compare logits; text
-   comparisons first appear in S07 golden tests and S08 server tests): do not assume streamed text
-   equals `decode(output_ids)`.
+1. Every text comparison (the S04 and S05 parity gates compare logits; text comparisons first
+   appear in S07 golden tests and S08 server tests): do not assume streamed text equals
+   `decode(output_ids)`.
    - For a Metaspace-style tokenizer the stream equals
      `decode(prompt_tail + output) - decode(prompt_tail)`, and the first output token keeps its
      leading space only if the prompt tail decodes to non-empty text (a tail of only special tokens
@@ -696,35 +969,31 @@ New to-dos from S03, by session:
 
 New to-dos from S04, by session:
 
-1. S05 (Gemma 3 1B):
-   - `ModelConfig` has only Qwen3's fields. Gemma needs its extras and `text_config` nesting;
-     `load_config` reads the top level of `config.json` only. Read the real Gemma 3 1B
-     `config.json` and `modeling_gemma3.py` in the installed transformers before fixing the field
-     list.
-   - Layers: `rms_norm_gemma` and a GELU MLP. `swiglu_mlp` lost the reference's
-     `approximate_gelu` argument, and `linear` lost `bias`; add back what is needed.
-   - `load_config` today raises for what Gemma uses: nested per-layer rope dicts inside
-     `rope_parameters` or `rope_scaling`, `use_sliding_window: true`, and any `layer_types`
-     entry other than `full_attention`. S05 must relax each of those per `model_type`, and keep
-     rejecting them for `qwen3`.
-   - The model-level checks in `Qwen3ForCausalLM._checked_weights` and `_expected_shapes` are
-     Qwen3-specific; give the registry a per-model check rather than loosening Qwen3's.
-   - Gemma is gated: it needs `HF_TOKEN` in the environment (the script and `build_model` read
-     it with `hf_token_from_env`), and its `eos_token_id` is a list. Do not print the token.
+1. S05 (Gemma 3 1B): done in S05. `ModelConfig` has the Gemma fields; `text_config` nesting is
+   answered by rejecting the multimodal config (see the S05 decisions); `rms_norm_gemma`,
+   `geglu_mlp`, and `scaled_embedding` exist (`swiglu_mlp` and `linear` were left as they were:
+   no `approximate_gelu` argument and no `bias` were needed); `load_config` relaxes the
+   per-layer rope, `layer_types`, and sliding-window rules for `gemma3_text` and keeps them for
+   `qwen3`; the model-level checks moved to `PagedCausalLM` with each constructor validating its
+   own config fields; the gated download and the `eos_token_id` list work (the script and
+   `build_model` read `HF_TOKEN` through `hf_token_from_env` and never print it).
 2. S07 (engine, model runner):
    - Build `AttentionMetadata` for real (see the S03 to-do 3). `PagedRunner` in
      `tests/model_helpers.py` shows the invariant and is test code only.
-   - `ModelConfig.max_position_embeddings` is the checkpoint's field (40960 for Qwen3-0.6B), not
-     the context length `FACTS.md` section 1 quotes (32,768). Decide `max_model_len` on purpose.
+   - `ModelConfig.max_position_embeddings` is the checkpoint's field (40960 for Qwen3-0.6B,
+     32768 for Gemma 3 1B), not necessarily the context length `FACTS.md` section 1 quotes
+     (32,768). Decide `max_model_len` on purpose.
    - Take the stop ids from `model.config.eos_token_ids`, not from the tokenizer's single
-     `eos_token_id`; for Qwen3-0.6B that is `[151645, 151643]`.
+     `eos_token_id`; for Qwen3-0.6B that is `[151645, 151643]`, for Gemma 3 1B `[1, 106]`.
    - The default MPS dtype is BF16, and the BF16 smoke test (`test_bf16_forward_runs_on_mps` in
      `tests/test_qwen3.py`) measured a maximum difference of 0.0878 on a logit range of 7.346, a
-     fraction of 0.0120 (the bound is 0.2), so S07's golden ids are per device and dtype.
+     fraction of 0.0120 (the bound is 0.2), so S07's golden ids are per device and dtype. Gemma
+     in BF16 on MPS was only smoke-tested on the tiny model (0.0432 on a range of 7.285, a
+     fraction of 0.0059; the bound is 0.06 of the range, `BF16_FRACTION` in `tests/test_gemma3.py`).
    - `build_model` reads the weights on every call; load once and reuse the model.
-   - `Qwen3ForCausalLM.forward` ignores `block_tables` and `seq_lens` on the reference backend.
+   - `forward` ignores `block_tables` and `seq_lens` on the reference backend.
 3. S10 (Triton): `attention_backend="triton"` raises `NotImplementedError` naming S10 today, from
-   `_check_attention_backend` in `nanoserve/model/qwen3.py`; `build_model` and the constructor
+   `_check_attention_backend` in `nanoserve/model/base.py`; `build_model` and the constructor
    both call that helper, so S10 relaxes it in one place. `forward` already takes `block_tables`
    and `seq_lens` for the kernel.
 4. Parked minors from the S04 reviews, not fixed:
@@ -735,44 +1004,108 @@ New to-dos from S04, by session:
      the snapshot would fix it.
    - A tied checkpoint's duplicate `lm_head.weight` is moved to the device by `load_weights`
      before the constructor drops it. The PR reviewer measured 622 MB in FP32 for Qwen3-0.6B,
-     which raises the load peak from about 2.4 GB to about 3.0 GB.
+     which raises the load peak from about 2.4 GB to about 3.0 GB. (The Gemma checkpoint has no
+     such copy.)
    - Unexpected weight keys are ignored, as HF ignores them.
    - The `device` fixture is duplicated in each test file, because importing it from a helper
      module trips ruff F401 and F811.
    - Two `_is_int` helpers with different acceptance rules (see risk 10).
-5. Parity is on demand only. The parity tests are deselected by default, need the 1.5 GB download
-   (`uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B`), and are not run in CI. No
-   `.github/workflows/parity.yml` nightly exists yet, although design section 6 describes one.
-   The Makefile target `test-parity` runs the gate locally. A missing checkpoint is a setup error with a non-zero exit, not a skip.
-6. CI platform: the CPU `torch.equal` test cases (the layer functions, the BF16 RMSNorm, and the
-   1-token prefill) passed on the Linux CI runner as well as on the Mac, per the PR #42 review and
-   its green `test` job. If a later torch or BLAS change breaks one, re-measure it (R11) and
-   record the new number in the comment; do not loosen a tolerance without a measurement.
-7. Tolerances come from one run per device on one machine (the fix wave saw two identical MPS
-   runs on this Mac; the PR body notes MPS values can vary slightly, and the 10 times margin is
-   there for that). A different Mac or torch version needs a re-measurement before a failure is
-   read as a bug.
-8. Not run in S04: CUDA, and BF16 or FP16 parity on the real model. S10 measures the T4 (FP16).
+5. Parity is on demand only. The parity tests are deselected by default, need both downloads
+   (Qwen3-0.6B 1.5 GB, and the gated Gemma 3 1B about 2.04 GB; see the test-run commands), and are
+   not run in CI. No `.github/workflows/parity.yml` nightly exists yet, although design section 6
+   describes one. The Makefile target `test-parity` runs the gate locally. A missing checkpoint is
+   a setup error with a non-zero exit, not a skip.
+6. CI platform: the tiny-model CPU `torch.equal` cases passed on the Linux CI runner as well as
+   on the Mac: the layer functions, the BF16 RMSNorm, and the 1-token prefill (S04), plus the
+   cases listed under S05 to-do 7. If a later torch or BLAS change breaks one, re-measure it
+   (R11) and record the new number in the comment; do not loosen a tolerance without a
+   measurement.
+7. Tolerances come from one run per device on one machine (S04's fix wave saw two identical MPS
+   runs on this Mac; MPS values can vary in the last digit, and the 10 times margin is there for
+   that). A different Mac or torch version needs a re-measurement before a failure is read as a
+   bug.
+8. Not run in S04 or S05: CUDA, and BF16 or FP16 parity on the real models. S10 measures the T4
+   (FP16).
+
+New to-dos from S05, by session:
+
+1. S06 (scheduler, sampler): nothing new is required. The window does not change block
+   accounting: a sequence still holds every KV block, including those outside the window.
+2. S07 (engine):
+   - Gemma's tokenizer adds BOS (the chat template and `add_special_tokens=True` both do). Do not
+     double BOS when building prompts: the parity tests use BOS because Gemma's attention sink is
+     BOS (the 1-token case is `[BOS]` alone).
+   - Gemma is the ByteFallback tokenizer case (S02 to-do 1 and S02 to-do 3): the stream and the
+     one-shot decode can differ.
+   - Gemma 3 1B's `max_position_embeddings` is 32768 (see S04 to-do 2).
+   - `build_model` returns `tuple[PagedCausalLM, ModelConfig, str]`; the model objects expose the
+     same `forward` and `compute_logits`, so the runner needs no per-model branch except stop ids
+     and the tokenizer.
+3. S10 (Triton): `paged_attention_triton` must accept `sliding_window` with the same rule (`p -
+   window < c <= p`, keyword-only, `None` for full causal) and Gemma's `query_pre_attn_scalar`
+   scale arrives as `scale`; the Triton path and CUDA were not run in S05 (no CUDA). The tiny
+   Gemma checkpoint, the dense oracle with `sliding_window`, and the window boundary tests in
+   `tests/test_paged_attention.py` are the harness to reuse.
+4. S18 (prefix caching or any block-freeing): the window mask uses the row position `s_len -
+   q_len + j`, which assumes `context_slots` starts at absolute position 0. Freeing blocks
+   outside the window, or trimming a prefix, needs a position offset in the attention metadata.
+5. A later optimisation, not done: slice K/V to the last `window + q_len - 1` keys, and free the
+   blocks outside the window on local layers. The reference gathers and masks everything.
+6. Library facts to keep in mind: HF 5.22.2 ignores `attn_logit_softcapping` in its attention
+   call (the engine rejects both softcaps, and the error says "not implemented", not that HF
+   applies it); transformers 5 writes `layer_types`, nested `rope_parameters`, and a private
+   `_sliding_window_pattern`, while the published `google/gemma-3-1b-it` config is flat with
+   `sliding_window_pattern: 6`, `rope_theta` 1000000, `rope_local_base_freq` 10000,
+   `sliding_window` 512, `query_pre_attn_scalar` 256 (equal to `head_dim`), no
+   `tie_word_embeddings` key, vocab 262144, 340 tensors, BF16 weights.
+7. The exact-0 CPU parity assertions are machine-specific (Apple M6, torch 2.15.0, transformers
+   5.22.2). The Linux CI `test` job also passes the tiny-model exact-0 cases:
+   `PREFILL_TOL[("cpu", n)]`, `PUBLISHED_TOL["cpu"]`, `BUILD_MODEL_TOL`, and
+   `ALL_FULL_VS_HF_TOL` in `tests/test_gemma3.py`, and `PREFILL_TOL[("cpu", 1 | 5 | 17)]`,
+   `EQUAL_HEAD_TOL`, and `BUILD_MODEL_TOL` in `tests/test_qwen3.py`. The real-model parity cases
+   do not run in CI. On another machine or a new torch or transformers version, a CPU failure
+   means re-measure and record a labelled bound (R11), never loosen by guess.
+8. The parity gate loads two models (2 to 4 GB in FP32 each, one at a time), so it needs the RAM
+   and about 36 s on the Apple M6.
+9. Parked minors from S05 (see the S05 decisions for the list): abstract base hooks, the Qwen3
+   `layer_types` length check, an `index.json` check in the download script, `WINDOW_TOL` and
+   `LONG_DECODE_TOL` outside the `MODELS` table, the `load_config` use of
+   `SUPPORTED_MODEL_TYPES`, and an `inf` row for `rope_local_theta`.
 
 ## Next session
 
-S05: Gemma 3 1B with a real sliding window (design row #6 = issue #7), so its branch is
-`feat/7-<slug>`. First read this file, the S05 row of the roadmap
+S06: scheduler and sampler (design rows #7 and #8, so issues #8 and #9). Branches are
+`feat/<issue#>-<slug>`, one per issue, and two PRs as in S02 and S03: do Part A, merge it, then
+cut Part B from `main`. First read this file, the S06 row of the roadmap
 (`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`), the design sections that row cites,
-and issue #7. Then write the S05 plan with `superpowers:writing-plans`; branch from `main`. The
-S05 to-dos above list what the S04 code does not yet handle (Gemma's config extras, `text_config`
-nesting, `rms_norm_gemma`, the GELU MLP, nested rope parameters, sliding-window and layer-type
-checks, the gated download).
+issues #8 and #9, and the to-dos below that name S06. Then write the S06 plan with
+`superpowers:writing-plans`.
+
+To-dos for S06 from the earlier sessions:
+
+- Seeds: torch takes a seed modulo 2**64, so every negative seed `s` is `s + 2**64` (S02 to-do 2);
+  `stop_token_ids` entries are not checked against the vocab size.
+- The scheduler catches `OutOfBlocksError` by its own type, or pre-checks with
+  `BlockTable.blocks_needed_to_add` (S03 to-do 1; a bare `except RuntimeError` would swallow the
+  copy-on-write and double-free errors).
+- An oversize request is rejected at admission (`RequestTooLargeError`; the test
+  `test_oversize_request_rejected`); there is no swap preemption mode (`preemption_mode="swap"`
+  is rejected at construction).
+- S05 adds nothing for S06 (see S05 to-do 1).
 
 Standing rules for the session:
 
-- Reviewers run on Opus at high effort, not extra-high (Sourav's instruction in S04, which
-  overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on Sonnet at high effort.
-- Every pytest command spells out `not parity` (a command-line `-m` replaces the default).
-  The parity gate is run by name: `uv run pytest -m "parity and not cuda" -rs
-  tests/test_parity.py` (`make test-parity`), after the weights are downloaded.
+- Reviewers and rechecks run on Opus at high effort, not extra-high (Sourav's instruction since
+  S04, repeated at the start of S05; it overrides the roadmap and `~/.claude/CLAUDE.md`).
+  Implementers run on Sonnet at high effort. Reading (PR comments and the like) runs on Sonnet
+  at high effort.
+- Every pytest command spells out `not parity` (a command-line `-m` replaces the default). The
+  parity gate is run by name: `uv run pytest -m "parity and not cuda" -rs tests/test_parity.py`
+  (`make test-parity`), after both checkpoints are downloaded.
 - Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
   then commits (a stale README fails the `readme` check).
+- Ask Sourav before every merge.
 - The model objects call `paged_attention_reference(query, key, value, kv_cache, layer, meta,
-  scale)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`; how a sliding window
-  reaches attention is S05's decision.
+  scale, sliding_window=...)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`.
+  Gemma passes `config.sliding_window` on its sliding layers and `None` on the full ones; Qwen3
+  never passes it.
