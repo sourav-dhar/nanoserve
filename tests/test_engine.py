@@ -12,7 +12,11 @@ vacuous pass. ``CHECKPOINT_SEED`` and ``GATE_PROMPT`` were chosen by probing (se
 prompt seeds 0 to 59) so that every precondition holds for BOTH architectures (qwen3 and gemma3
 tiny). The gates use an UNTIED tiny Gemma: with tied embeddings the tiny Gemma repeats one token
 forever under greedy decoding (0 of 600 probed runs had four distinct leading tokens), so no
-seed or prompt could satisfy ``len(set(T[:4])) == 4``. Every other test uses the default tied one.
+seed or prompt could satisfy ``len(set(T[:4])) == 4``. The HF oracle and the chunked-prefill test
+use the untied one too, for the same reason: on the tied one a greedy run is near-constant, so a
+sliding-window or chunking bug could leave its ids unchanged. ``ORACLE_PROMPT_SEED`` was probed
+(seeds 100 to 159) so that all three prompts give at least 6 distinct tokens out of 12 on both
+architectures. The tied tiny Gemma stays covered by the other tests (idle, drop, logging).
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ from tests.tiny_model import load_hf_gemma_reference, load_hf_reference, random_
 
 CHECKPOINT_SEED = 0
 GATE_PROMPT = random_token_ids(11, seed=10)
+ORACLE_PROMPT_SEED = 122  # prompt i of the oracle tests is random_token_ids(length_i, seed=122 + i)
 SPECIAL_IDS = {0, 1, 9, 11, 12, 13}  # decode to "" (the default special set of the tiny tokenizer)
 TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]  # space..z
 POOL_BLOCKS = 40
@@ -55,7 +60,7 @@ def arch_ckpt(request, tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["qwen3", "gemma3"])
 def gate_ckpt(request, tmp_path_factory):
-    """``(arch, path)`` for the gate tests: like ``arch_ckpt`` but Gemma is untied (see above)."""
+    """``(arch, path)`` for the gates, the oracle and chunking: like ``arch_ckpt``, Gemma untied."""
     arch = request.param
     path = write_tiny_engine_checkpoint(
         tmp_path_factory.mktemp(f"gate-{arch}"),
@@ -123,7 +128,7 @@ def test_step_raises_engine_error_if_schedule_is_empty_while_unfinished(arch_ckp
         engine.step()
 
 
-def test_one_output_per_sampling_sequence_per_step(arch_ckpt):
+def test_stops_after_one_sample_per_sequence_per_step(arch_ckpt):
     _, path = arch_ckpt
     engine = LLMEngine(tiny_config(path))
     lengths = (11, 17, 5)
@@ -204,28 +209,41 @@ def test_sample_is_called_only_when_some_row_samples(arch_ckpt, monkeypatch):
     assert calls == [1, 1, 1]
 
 
-def test_step_logs_python_ints_at_debug(arch_ckpt, caplog):
+def test_step_logs_python_ints_at_debug(arch_ckpt, caplog, monkeypatch):
     _, path = arch_ckpt
     engine = LLMEngine(tiny_config(path))
+    logger = engine.logger
+    # get_logger turns propagation off, so caplog (a root handler) sees nothing unless we allow it.
+    monkeypatch.setattr(logger, "propagate", True)
+
+    def step_lines():
+        return [r.getMessage() for r in caplog.records if r.getMessage().startswith("step ")]
+
     engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(3), request_id="r")
-    with caplog.at_level(logging.DEBUG, logger=engine.logger.name):
-        engine.logger.propagate = True
-        try:
-            run_all(engine)
-        finally:
-            engine.logger.propagate = False
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("step ")]
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        run_all(engine)
+    lines = step_lines()
     assert len(lines) >= 3
     for line in lines:
         payload = json.loads(line.removeprefix("step "))
         assert not {"level", "event", "logger"} & payload.keys()
         assert "num_prefill" not in payload and "num_decode" not in payload
         assert all(type(value) in (int, float) for value in payload.values())
+
+    # At INFO nothing is logged, and the isEnabledFor guard means log_step is not even called
+    # (so no field is computed for a line nobody will see).
     caplog.clear()
+    calls: list[dict] = []
+    monkeypatch.setattr(llm_engine, "log_step", lambda logger, **fields: calls.append(fields))
     engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(3), request_id="r2")
-    with caplog.at_level(logging.INFO, logger=engine.logger.name):
+    with caplog.at_level(logging.INFO, logger=logger.name):
         run_all(engine)
-    assert not [r for r in caplog.records if r.getMessage().startswith("step ")]
+    assert step_lines() == []
+    assert calls == []
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(3), request_id="r3")
+        run_all(engine)
+    assert len(calls) >= 3  # the spy is wired to the call the guard protects
 
 
 # --- the two gates -----------------------------------------------------------------------------
@@ -271,6 +289,21 @@ def test_stops_on_any_eos_id(gate_ckpt, tmp_path):
     assert outputs[-1].delta_text == ""
     assert_drained(engine)
 
+    # "Any" EOS id: the same list in the other order stops at T[3], now the FIRST entry.
+    path2 = write_tiny_engine_checkpoint(
+        tmp_path / "reversed",
+        arch=arch,
+        seed=CHECKPOINT_SEED,
+        eos_ids=[T[3], a],
+        tie_word_embeddings=False if arch == "gemma3" else None,
+    )
+    engine2 = LLMEngine(tiny_config(path2))
+    assert engine2.eos_token_ids == (T[3], a)
+    outputs = run_request(engine2, GATE_PROMPT, greedy(8))
+    assert [o.token_id for o in outputs] == T[:4]
+    assert outputs[-1].finish_reason == "stop"
+    assert_drained(engine2)
+
     # A stop token id of the request stops even with ignore_eos, and its text is not shown.
     outputs = run_request(engine, GATE_PROMPT, greedy(8, ignore_eos=True, stop_token_ids=[T[1]]))
     assert [o.token_id for o in outputs] == T[:2]
@@ -278,6 +311,10 @@ def test_stops_on_any_eos_id(gate_ckpt, tmp_path):
     assert "".join(o.delta_text for o in outputs) == texts[0]
 
     # Token id 1 is the tokenizer's EOS, not the model's: sampling it must not stop the request.
+    # Preconditions: it is not in the model's EOS list, the model would not pick it unforced
+    # (T[1] != 1, so the forcing is what puts it there), and the forced step really outputs it.
+    assert 1 not in engine.eos_token_ids
+    assert T[1] != 1
     real = engine.model.compute_logits
     state = {"calls": 0}
 
@@ -325,7 +362,8 @@ def test_stop_string_across_deltas(gate_ckpt):
     assert_drained(engine)
 
     # Near miss at the end of the run: the stop string is the last two characters of X plus a
-    # character that makes it absent from X. Two characters are held back, then released.
+    # character that makes it absent from X. Its first character is held back after n - 1 tokens
+    # (the longest suffix that is a proper prefix of the stop string), then released at the finish.
     near = next(X[-2:] + c for c in TABLE_CHARS if (X[-2:] + c) not in X)
     assert X[n - 3 : n - 1] != X[n - 2 :]  # so exactly one character is held after n - 1 tokens
     outputs = run_request(engine, GATE_PROMPT, greedy(n, ignore_eos=True, stop=[near]))
@@ -359,7 +397,7 @@ def run_three(path, **config) -> tuple[dict[str, list[int]], int]:
     engine = LLMEngine(tiny_config(path, **config))
     for i, length in enumerate(PROMPT_LENGTHS):
         engine.add_request(
-            prompt_token_ids=random_token_ids(length, seed=100 + i),
+            prompt_token_ids=random_token_ids(length, seed=ORACLE_PROMPT_SEED + i),
             sampling_params=greedy(12, ignore_eos=True),
             request_id=f"r{i}",
         )
@@ -369,29 +407,33 @@ def run_three(path, **config) -> tuple[dict[str, list[int]], int]:
         for out in step:
             ids[out.request_id].append(out.token_id)
     assert_drained(engine)
+    for request_id, generated in ids.items():  # a near-constant run would prove little
+        assert len(generated) == 12 and len(set(generated)) >= 6, (request_id, generated)
     return ids, len(steps)
 
 
-def test_engine_matches_hf_greedy(arch_ckpt):
-    arch, path = arch_ckpt
+def test_engine_matches_hf_greedy(gate_ckpt):
+    arch, path = gate_ckpt
     ids, _ = run_three(path)
     hf = hf_reference(arch, path)
     gaps = []
     for i, length in enumerate(PROMPT_LENGTHS):
-        prompt = random_token_ids(length, seed=100 + i)
+        prompt = random_token_ids(length, seed=ORACLE_PROMPT_SEED + i)
         assert ids[f"r{i}"] == hf_greedy_ids(hf, prompt, 12)
         gaps.append(min_top_gap(hf, prompt, ids[f"r{i}"]))
     # A greedy comparison is only meaningful when no step is close to a tie, or float noise in the
     # paged forward could flip the argmax. Measured here (Apple M6, torch 2.15.0, transformers
-    # 5.22.2, CPU FP32): the smallest top-1 minus top-2 logit gap over these 36 steps was 0.0192
-    # (qwen3) and 0.0764 (gemma3). 1e-3 is far below that. Linux CI is the other place it must
-    # hold; if a new platform measures a gap under 1e-3 here, the seed needs changing, not the
-    # tolerance.
+    # 5.22.2, CPU FP32): the smallest top-1 minus top-2 logit gap over these 36 steps was 0.0283
+    # (qwen3) and 0.0480 (gemma3, untied; the tied one is degenerate, see the module docstring).
+    # 1e-3 is far below that. Linux CI is the other place it must hold; if a new platform
+    # measures a gap under 1e-3 here, the seed needs changing, not the tolerance.
     assert min(gaps) > 1e-3
 
 
-def test_chunked_prefill_equals_unchunked(arch_ckpt):
-    _, path = arch_ckpt
+def test_chunked_prefill_equals_unchunked(gate_ckpt):
+    # Exact equality of ids, measured on this Mac (Apple M6, torch 2.15.0, transformers 5.22.2,
+    # CPU FP32); Linux CI is the other place it must hold. It is checked for CPU FP32 only.
+    _, path = gate_ckpt
     chunked, chunked_steps = run_three(path, max_num_batched_tokens=7)
     whole, whole_steps = run_three(path, max_num_batched_tokens=64)
     assert chunked_steps > whole_steps  # the prompts really were cut into pieces
