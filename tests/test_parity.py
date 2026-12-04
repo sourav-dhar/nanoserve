@@ -52,7 +52,8 @@ def device(request):
 
 @pytest.fixture(scope="module")
 def model_path() -> str:
-    """The checkpoint directory (R13): ``$MODEL_DIR`` if set, else ``<repo>/models``."""
+    """The checkpoint directory (R13): ``$MODEL_DIR`` when set and non-empty, else
+    ``<repo>/models``."""
     model_dir = os.environ.get("MODEL_DIR") or str(REPO_ROOT / "models")
     path = os.path.join(model_dir, MODEL.replace("/", "__"))
     if not os.path.isfile(os.path.join(path, "model.safetensors")):

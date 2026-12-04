@@ -521,10 +521,9 @@ def test_build_model_resolves_default_device_and_dtype(checkpoints, monkeypatch)
 # ---------------------------------------------------------------------------------------
 # bfloat16 smoke test
 
-# Measured against the float32 HF logits, the maximum absolute difference was 0.082 on a logit
-# range of 7.3 (a fraction of 0.011) for this prompt, and 0.008 to 0.015 over three other
-# prompts of the same length. The bound is the smallest round fraction at least ten times the
-# measurement.
+# Measured against the float32 HF logits on MPS, the maximum absolute difference was 0.0878 on
+# a logit range of 7.346 (a fraction of 0.0120) for this prompt. The bound is the smallest
+# one-significant-digit fraction at least ten times the measurement.
 BF16_FRACTION = 0.2
 
 
