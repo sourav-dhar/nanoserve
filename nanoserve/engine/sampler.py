@@ -137,7 +137,8 @@ def _validate(
 
     for name, tensor in (("temperatures", meta.temperatures), ("top_p", meta.top_p)):
         # A hand-built metadata can hold NaN or infinity; build_sampling_metadata never does.
-        # A greedy row's temperature may be 0 and is accepted: only NaN and infinity are not.
+        # A greedy row's temperature may be 0 and is accepted: NaN and infinity are not (and a
+        # negative temperature is rejected below).
         finite_meta = torch.isfinite(tensor)
         if not bool(finite_meta.all()):
             bad = int((~finite_meta).nonzero()[0].item())

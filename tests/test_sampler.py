@@ -487,7 +487,7 @@ def test_non_finite_temperature_or_top_p_raises_without_consuming_generators(
 ):
     """A hand-built metadata can hold NaN or infinity; ``sample`` rejects it before any draw.
 
-    Only NaN and infinity are rejected: a greedy row's temperature of 0.0 and a stochastic
+    Only NaN and infinity are rejected here (negative temperatures have their own case): a greedy row's temperature of 0.0 and a stochastic
     row's clamped float32 temperature are accepted (see the tests for those). An infinite
     temperature in a stochastic row used to be clamped to the float32 maximum; it is now an
     error, because it can only come from a hand-built metadata.
@@ -860,9 +860,9 @@ def test_seeded_row_is_batch_invariant(device):
 def test_seeded_row_is_batch_invariant_at_real_vocab_size(device):
     # At 151936 columns a cumulative sum of one row inside a batch of rows differs from the
     # row alone on MPS by about 4e-7 (Apple MPS, torch 2.15.0, rows of 151936: the softmax of
-    # sorted normal logits of scale 1, one row alone against batches of 2 to 16; 2e-7 for the
-    # scale 0.5 rows this test uses), which is why each
-    # generator group runs its own sort and cumulative sum. This test checks the guarantee a
+    # sorted normal logits of scale 1, one row alone against batches of 2 to 16; rows of another
+    # scale were measured at the same order), which is why each generator group runs its own
+    # sort and cumulative sum. This test checks the guarantee a
     # request sees at the real size; it does not guard that per-group pipeline, because a
     # flip needs a draw to land on a token whose mass is below that rounding error, which a
     # 12-step stream almost never does. The spy test
