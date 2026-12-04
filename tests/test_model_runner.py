@@ -25,7 +25,7 @@ from nanoserve.engine.model_runner import ModelRunner, ModelRunnerOutput
 from nanoserve.engine.sampler import build_sampling_metadata
 from nanoserve.kv import KVCache
 from nanoserve.model import build_model
-from nanoserve.scheduler import Sequence
+from nanoserve.scheduler import ScheduledSequence, Sequence
 from tests.engine_helpers import write_tiny_engine_checkpoint
 from tests.model_helpers import PagedRunner, assert_close, hf_last_logits
 from tests.tiny_model import load_hf_gemma_reference, load_hf_reference, random_token_ids
@@ -114,8 +114,22 @@ class Mixed:
         }
 
 
-def run_mixed(path, device="cpu", *, decode_params=None, prefill_params=None, chunk_params=None):
-    """Step 1 prefills the decoding sequence; step 2 is the mixed step, run through the runner."""
+def run_mixed(
+    path,
+    device="cpu",
+    *,
+    decode_params=None,
+    prefill_params=None,
+    chunk_params=None,
+    order=("decode", "prefill", "chunk"),
+):
+    """Step 1 prefills the decoding sequence; step 2 is the mixed step, run through the runner.
+
+    ``order`` names the entries handed to the runner (``schedule()`` itself returns decode,
+    prefill, chunk): a subset or a permutation of the real output, whose block tables are all
+    in place, so a non-sampling sequence can sit between sampling ones, which the scheduler's
+    own order never produces (a chunk that stops short of its prompt takes the whole budget).
+    """
     world = World(path, device)
     decode = world.add(random_token_ids(DECODE_PROMPT, seed=10), **(decode_params or {}))
     first = world.scheduler.schedule().scheduled
@@ -128,6 +142,8 @@ def run_mixed(path, device="cpu", *, decode_params=None, prefill_params=None, ch
     scheduled = world.scheduler.schedule().scheduled
     assert [item.seq for item in scheduled] == [decode, prefill, chunk]
     assert [item.num_tokens for item in scheduled] == [1, PREFILL_LEN, CHUNK_LEN]
+    by_name = dict(zip(("decode", "prefill", "chunk"), scheduled))
+    scheduled = [by_name[name] for name in order]
     out = world.runner.execute(scheduled)
     return Mixed(world, decode, prefill, chunk, scheduled, out)
 
@@ -138,16 +154,17 @@ def run_mixed(path, device="cpu", *, decode_params=None, prefill_params=None, ch
 # Measured maximum absolute difference of the two sampling rows of the mixed step (three runs each,
 # identical every time), on Apple M6, torch 2.15.0, transformers 5.22.2, the default 2 torch threads:
 #   against PagedRunner (a different scatter of blocks): exactly 0 on CPU and on MPS, both models.
-#     CPU is asserted with torch.equal. MPS is allowed 1e-5 anyway: other MPS tests here measured
-#     last-digit differences between runs, and an exact 0 on MPS is not a promise of the backend.
+#     Both are asserted with torch.equal. The MPS file was run 5 more times for this (8 runs in all)
+#     and every run was bit-equal; an MPS run that differs would be a finding to measure, not to
+#     absorb in a borrowed bound.
 #   against HF (FP32, CPU): CPU 1.8e-6 Qwen3 / 2.4e-6 Gemma 3; MPS 3.1e-6 / 3.2e-6. A mixed batch
 #     is not bit-equal to HF's single-sequence run (the CPU prefill-only tests are), so the bounds
 #     are the smallest one-digit numbers at least ten times the observed maximum.
-VS_PAGED = {"cpu": 0, "mps": 1e-5}
+VS_PAGED = {"cpu": 0, "mps": 0}
 VS_HF = {"cpu": 3e-5, "mps": 4e-5}
 
 
-def check_mixed_step(arch, checkpoint, hf_model, device):
+def check_mixed_step(checkpoint, hf_model, device):
     mixed = run_mixed(checkpoint, device)
     out = mixed.out
     assert out.sampling_seqs == [mixed.decode, mixed.prefill]
@@ -169,13 +186,61 @@ def check_mixed_step(arch, checkpoint, hf_model, device):
     assert_close(out.logits[1], hf_last_logits(hf_model, prompts["prefill"]), VS_HF[device])
 
 
+def check_order(checkpoint, device, order):
+    """Sampling rows follow the entries' order and skip the mid-prompt chunk wherever it sits."""
+    mixed = run_mixed(checkpoint, device, order=order)
+    seqs = {"decode": mixed.decode, "prefill": mixed.prefill, "chunk": mixed.chunk}
+    sampling = [name for name in order if name != "chunk"]
+    assert mixed.out.sampling_seqs == [seqs[name] for name in sampling]
+    assert mixed.out.logits.shape[0] == len(sampling)
+
+    prompts = mixed.prompts
+    work = {
+        "decode": [DECODE_TOKEN],
+        "prefill": prompts["prefill"],
+        "chunk": prompts["chunk"][:CHUNK_LEN],
+    }
+    oracle = PagedRunner(mixed.world.model, num_blocks=NUM_BLOCKS, block_size=BLOCK, seed=5)
+    oracle.step({"decode": prompts["decode"]})
+    hidden = oracle.run({name: work[name] for name in order})
+    # The head runs over the sampling rows only, as in the runner: PagedRunner.step would project
+    # the chunk's row too, and on CPU a head over 3 rows differs from one over 2 in the last bit
+    # (measured 7.2e-7 for the order chunk-decode), which is not the runner's doing.
+    ends = torch.tensor(work_ends(order, work), device=mixed.world.model.device)
+    rows = [i for i, name in enumerate(order) if name != "chunk"]
+    expected = mixed.world.model.compute_logits(hidden, ends[rows]).float().cpu()
+    for row in range(len(rows)):
+        assert_close(mixed.out.logits[row], expected[row], VS_PAGED[device])
+
+
+def work_ends(order, work):
+    """Flat index of the last token of each entry, in order."""
+    ends, total = [], 0
+    for name in order:
+        total += len(work[name])
+        ends.append(total - 1)
+    return ends
+
+
+@pytest.mark.parametrize(
+    "order", [("decode", "chunk", "prefill"), ("chunk", "decode")], ids=lambda o: "-".join(o)
+)
+def test_non_sampling_sequence_between_sampling_ones(checkpoint, order):
+    check_order(checkpoint, "cpu", order)
+
+
+@pytest.mark.mps
+def test_non_sampling_sequence_between_sampling_ones_on_mps(checkpoint):
+    check_order(checkpoint, "mps", ("decode", "chunk", "prefill"))
+
+
 def test_runner_matches_paged_runner_and_hf(arch, checkpoint, hf_model):
-    check_mixed_step(arch, checkpoint, hf_model, "cpu")
+    check_mixed_step(checkpoint, hf_model, "cpu")
 
 
 @pytest.mark.mps
 def test_runner_matches_paged_runner_and_hf_on_mps(arch, checkpoint, hf_model):
-    check_mixed_step(arch, checkpoint, hf_model, "mps")
+    check_mixed_step(checkpoint, hf_model, "mps")
 
 
 # ---------------------------------------------------------------------------------------
@@ -311,3 +376,21 @@ def test_sampling_metadata_rows_follow_sampling_seqs(checkpoint):
     )
     for got, want in zip(dataclasses.astuple(meta), dataclasses.astuple(expected)):
         assert torch.equal(got, want)
+
+
+# ---------------------------------------------------------------------------------------
+# inputs the runner refuses
+
+
+def test_empty_step_raises(checkpoint):
+    with pytest.raises(ValueError, match="empty"):
+        World(checkpoint).runner.execute([])
+
+
+def test_disagreeing_num_tokens_raises(checkpoint):
+    world = World(checkpoint)
+    seq = world.add(random_token_ids(PREFILL_LEN, seed=11))
+    (item,) = world.scheduler.schedule().scheduled
+    wrong = ScheduledSequence(seq, item.num_tokens - 1)
+    with pytest.raises(ValueError, match="num_scheduled_tokens"):
+        world.runner.execute([wrong])

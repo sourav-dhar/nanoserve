@@ -57,7 +57,12 @@ class ModelRunner:
         return torch.tensor(values, dtype=torch.int64, device=self.device)
 
     def execute(self, scheduled: Seq[ScheduledSequence]) -> ModelRunnerOutput:
-        """Run one forward pass for ``scheduled`` and return the logits of the rows that sample."""
+        """Run one forward pass for ``scheduled`` and return the logits of the rows that sample.
+
+        Callers must skip this when nothing is scheduled: an empty batch raises ``ValueError``.
+        So does an entry whose ``num_tokens`` differs from its sequence's ``num_scheduled_tokens``
+        (the scheduler sets both; a disagreement would read the wrong logits row).
+        """
         input_ids: list[int] = []
         positions: list[int] = []
         query_lens: list[int] = []
@@ -67,6 +72,11 @@ class ModelRunner:
 
         for item in scheduled:
             seq, chunk = item.seq, item.num_tokens
+            if chunk != seq.num_scheduled_tokens:
+                raise ValueError(
+                    f"{seq.request_id!r} is scheduled for {chunk} tokens but its "
+                    f"num_scheduled_tokens is {seq.num_scheduled_tokens}"
+                )
             start = seq.num_computed_tokens
             end = start + chunk
             input_ids += seq.tokens_at(start, end)
@@ -78,12 +88,14 @@ class ModelRunner:
                 sampling_seqs.append(seq)
 
         meta = AttentionMetadata.from_context_slots(context_slots, query_lens)
+        # Host-side work first, so that on CUDA it overlaps the forward pass.
+        logits_index = self._tensor(logits_rows)
+        sampling_metadata = build_sampling_metadata(
+            [seq.sampling_params for seq in sampling_seqs], self.device
+        )
         with torch.no_grad():
             hidden = self.model.forward(
                 self._tensor(input_ids), self._tensor(positions), self.kv_cache, meta
             )
-            logits = self.model.compute_logits(hidden, self._tensor(logits_rows))
-        sampling_metadata = build_sampling_metadata(
-            [seq.sampling_params for seq in sampling_seqs], self.device
-        )
+            logits = self.model.compute_logits(hidden, logits_index)
         return ModelRunnerOutput(logits, sampling_seqs, sampling_metadata)
