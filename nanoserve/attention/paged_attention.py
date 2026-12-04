@@ -49,7 +49,8 @@ class AttentionMetadata:
     The two tensors must agree. Each sequence's new tokens are the last
     ``query_lens[i]`` entries of ``context_slots[i]``, and ``slot_mapping`` is the
     concatenation of those entries in sequence order. This is not checked, because
-    comparing slot values would force a device sync on every layer.
+    comparing slot values would force a device sync on every layer. ``from_context_slots``
+    builds ``slot_mapping`` from ``context_slots`` so that they agree by construction.
     """
 
     slot_mapping: torch.Tensor
@@ -59,6 +60,58 @@ class AttentionMetadata:
     @property
     def num_seqs(self) -> int:
         return len(self.query_lens)
+
+    @classmethod
+    def from_context_slots(
+        cls, context_slots: list[torch.Tensor], query_lens: list[int]
+    ) -> AttentionMetadata:
+        """Build the metadata for a step from each sequence's context slots.
+
+        ``slot_mapping`` is made here, as the concatenation of the last ``query_lens[i]``
+        entries of ``context_slots[i]``, so that the agreement described above holds by
+        construction. It is int64 and on the same device as the context slots.
+
+        Raises ``ValueError`` for an empty batch, a length mismatch, a ``query_lens``
+        entry that is not an integer of at least 1 or that exceeds its context, or a
+        context that is not a 1-D int64 tensor, with all of them on one device type.
+        Only shapes, dtypes, devices and Python values are inspected, so this does not
+        wait for the device, and the slot values are not checked.
+        """
+        if not query_lens:
+            raise ValueError("the batch is empty: query_lens has no sequences")
+        if len(query_lens) != len(context_slots):
+            raise ValueError(
+                f"query_lens has {len(query_lens)} entries but context_slots has "
+                f"{len(context_slots)}"
+            )
+        device_type = context_slots[0].device.type
+        for i, (q_len, slots) in enumerate(zip(query_lens, context_slots)):
+            if not _is_int(q_len):
+                raise ValueError(f"query_lens[{i}] must be an integer, got {q_len!r}")
+            if slots.dtype is not torch.int64:
+                raise ValueError(f"context_slots[{i}] must be int64, got {slots.dtype}")
+            if slots.ndim != 1:
+                raise ValueError(f"context_slots[{i}] must be 1-D, got shape {tuple(slots.shape)}")
+            if slots.device.type != device_type:
+                raise ValueError(
+                    f"context_slots[{i}] is on {slots.device.type}, but context_slots[0] "
+                    f"is on {device_type}: all must be on one device"
+                )
+            if q_len < 1:
+                raise ValueError(f"query_lens[{i}] must be at least 1, got {q_len}")
+            if q_len > slots.shape[0]:
+                raise ValueError(
+                    f"query_lens[{i}] ({q_len}) exceeds the {slots.shape[0]} slots in "
+                    f"context_slots[{i}]"
+                )
+        slot_mapping = torch.cat(
+            [slots[-q_len:] for slots, q_len in zip(context_slots, query_lens)]
+        )
+        return cls(
+            slot_mapping=slot_mapping,
+            query_lens=list(query_lens),
+            context_slots=list(context_slots),
+        )
 
 
 def _validate(

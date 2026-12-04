@@ -458,3 +458,59 @@ def test_sliding_window_rejects_bad_values_before_writing(bad):
 
     assert torch.equal(batch.kv.k_cache[0], k_before)
     assert torch.equal(batch.kv.v_cache[0], v_before)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_from_context_slots_takes_the_last_entries(device):
+    # Contexts of 6, 9 and 2 slots, every value distinct, with 1, 4 and 2 new tokens.
+    contexts = [
+        [10, 11, 12, 13, 14, 15],
+        [20, 21, 22, 23, 24, 25, 26, 27, 28],
+        [30, 31],
+    ]
+    context_slots = [torch.tensor(c, dtype=torch.int64, device=device) for c in contexts]
+
+    meta = AttentionMetadata.from_context_slots(context_slots, [1, 4, 2])
+
+    expected = [15, 25, 26, 27, 28, 30, 31]
+    assert meta.slot_mapping.tolist() == expected
+    assert meta.slot_mapping.dtype is torch.int64
+    assert meta.slot_mapping.device.type == device
+    assert meta.query_lens == [1, 4, 2]
+    assert all(a is b for a, b in zip(meta.context_slots, context_slots))
+
+    # The independent derivation: build_batch takes the new slots from the block tables.
+    batch = build_batch(
+        [(5, 1), (5, 4), (0, 2)], hq=4, hkv=2, d=8, dtype=torch.float32, device=device
+    )
+    assert [s.shape[0] for s in batch.meta.context_slots] == [6, 9, 2]
+    rebuilt = AttentionMetadata.from_context_slots(batch.meta.context_slots, [1, 4, 2])
+    assert torch.equal(rebuilt.slot_mapping, batch.meta.slot_mapping)
+
+
+def _slots(*values):
+    return torch.tensor(values, dtype=torch.int64)
+
+
+FROM_SLOTS_MALFORMED = {
+    "empty-batch": ([], [], "empty"),
+    "more-query-lens-than-contexts": ([_slots(1, 2)], [1, 1], "context_slots"),
+    "more-contexts-than-query-lens": ([_slots(1, 2), _slots(3)], [1], "context_slots"),
+    "zero-query-len": ([_slots(1, 2), _slots(3, 4)], [0, 1], "at least 1"),
+    "negative-query-len": ([_slots(1, 2)], [-1], "at least 1"),
+    "query-len-exceeds-context": ([_slots(1, 2), _slots(3, 4)], [1, 3], "exceeds"),
+    "int32-slots": ([torch.tensor([1, 2], dtype=torch.int32)], [1], "int64"),
+    "float-slots": ([torch.tensor([1.0, 2.0])], [1], "int64"),
+    "2-d-slots": ([_slots(1, 2)[:, None]], [1], "1-D"),
+    "0-d-slots": ([torch.tensor(1, dtype=torch.int64)], [1], "1-D"),
+    "bool-query-len": ([_slots(1, 2)], [True], "integer"),
+    "float-query-len": ([_slots(1, 2)], [1.0], "integer"),
+    "slots-on-different-devices": ([_slots(1, 2), _slots(3, 4).to("meta")], [1, 1], "device"),
+}
+
+
+@pytest.mark.parametrize("case", FROM_SLOTS_MALFORMED, ids=list(FROM_SLOTS_MALFORMED))
+def test_from_context_slots_rejects(case):
+    context_slots, query_lens, message = FROM_SLOTS_MALFORMED[case]
+    with pytest.raises(ValueError, match=message):
+        AttentionMetadata.from_context_slots(context_slots, query_lens)
