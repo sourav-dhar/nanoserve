@@ -2,6 +2,7 @@
 
 import json
 import pathlib
+from typing import Literal
 
 import pytest
 import torch
@@ -21,7 +22,7 @@ def test_same_seed_same_weights_different_seed_differs(tmp_path: pathlib.Path) -
     c = load_file(write_tiny_checkpoint(tmp_path / "c", seed=1) / "model.safetensors")
     assert a.keys() == b.keys() == c.keys()
     assert all(torch.equal(a[k], b[k]) for k in a)
-    assert any(not torch.equal(a[k], c[k]) for k in a)
+    assert all(not torch.equal(a[k], c[k]) for k in a)
 
 
 @pytest.mark.parametrize("tie", [True, False], ids=["tied", "untied"])
@@ -42,8 +43,8 @@ def test_checkpoint_loads_in_hf_with_the_written_weights(tmp_path: pathlib.Path,
 
 
 @pytest.mark.parametrize("style", ["theta", "parameters"])
-def test_rope_styles(tmp_path: pathlib.Path, style: str) -> None:
-    path = write_tiny_checkpoint(tmp_path, rope_style=style)  # type: ignore[arg-type]
+def test_rope_styles(tmp_path: pathlib.Path, style: Literal["theta", "parameters"]) -> None:
+    path = write_tiny_checkpoint(tmp_path, rope_style=style)
     raw = json.loads((path / "config.json").read_text())
     if style == "theta":
         assert raw["rope_theta"] == 54321.0
@@ -53,6 +54,14 @@ def test_rope_styles(tmp_path: pathlib.Path, style: str) -> None:
         assert raw["rope_parameters"]["rope_theta"] == 54321.0
         assert "rope_theta" not in raw
     assert load_hf_reference(path).config.rope_parameters["rope_theta"] == 54321.0
+
+
+def test_builder_leaves_the_global_rng_untouched(tmp_path: pathlib.Path) -> None:
+    torch.manual_seed(0)
+    expected = torch.rand(3)
+    torch.manual_seed(0)
+    write_tiny_checkpoint(tmp_path)
+    assert torch.equal(torch.rand(3), expected)
 
 
 def test_config_files_mimic_qwen3(tmp_path: pathlib.Path) -> None:

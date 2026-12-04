@@ -78,7 +78,8 @@ def write_tiny_checkpoint(
         rope_parameters={"rope_type": "default", "rope_theta": TINY_DIMS["rope_theta"]},
         tie_word_embeddings=tie_word_embeddings,
     )
-    model = Qwen3ForCausalLM(config)
+    with torch.random.fork_rng(devices=[]):  # HF's init draws from the global RNG; leave it alone
+        model = Qwen3ForCausalLM(config)
     generator = torch.Generator().manual_seed(seed)
     with torch.no_grad():
         for name, param in model.named_parameters():  # a tied head appears once
@@ -98,7 +99,7 @@ def write_tiny_checkpoint(
         raw["rope_scaling"] = None
     config_path.write_text(json.dumps(raw, indent=2))
 
-    generation = {"eos_token_id": GENERATION_EOS_TOKEN_IDS, "do_sample": False}
+    generation = {"eos_token_id": GENERATION_EOS_TOKEN_IDS}
     (path / "generation_config.json").write_text(json.dumps(generation, indent=2))
     return path
 
