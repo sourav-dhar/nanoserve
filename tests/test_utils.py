@@ -63,6 +63,18 @@ def test_get_logger_rejects_unknown_level(monkeypatch):
         get_logger("nanoserve.test.badlevel")
 
 
+def test_get_logger_treats_an_empty_level_as_unset(monkeypatch):
+    # `uv run --env-file` turns "NANOSERVE_LOG_LEVEL=" into an empty string, not an unset variable.
+    monkeypatch.setenv("NANOSERVE_LOG_LEVEL", "")
+    assert get_logger("nanoserve.test.emptylevel").level == logging.INFO
+
+
+def test_log_step_cannot_take_a_level_field(captured):
+    logger, _ = captured
+    with pytest.raises(TypeError, match="level"):
+        log_step(logger, level=2)
+
+
 def test_get_logger_rejects_notset(monkeypatch):
     # NOTSET would hand the decision to the root logger, which is not what the variable means.
     monkeypatch.setenv("NANOSERVE_LOG_LEVEL", "NOTSET")

@@ -54,13 +54,14 @@ def get_logger(name: str = _LOGGER_NAME) -> logging.Logger:
     The first call attaches the handler, sets the level, and turns propagation off. A handler
     someone else attached earlier is left in place and does not count as ours.
 
-    The level comes from ``NANOSERVE_LOG_LEVEL`` (default ``INFO``), in any letter case.
+    The level comes from ``NANOSERVE_LOG_LEVEL`` (default ``INFO``, also when it is empty),
+    in any letter case.
     ``NOTSET`` and unknown names raise ``ValueError`` before any handler is attached.
     """
     logger = logging.getLogger(name)
     if any(isinstance(handler, _NanoserveHandler) for handler in logger.handlers):
         return logger
-    level_name = os.environ.get(_LEVEL_ENV, "INFO").strip().upper()
+    level_name = (os.environ.get(_LEVEL_ENV) or "INFO").strip().upper()
     levels = {n: v for n, v in logging.getLevelNamesMapping().items() if n != "NOTSET"}
     if level_name not in levels:
         raise ValueError(f"{_LEVEL_ENV} is not a log level; expected one of {sorted(levels)}")
@@ -78,7 +79,8 @@ def log_json(
     """Emit one line made of an event name and a JSON payload.
 
     When ``level`` is disabled for this logger we return before the JSON encoding, so the
-    fields are never serialized for a call that will not be logged.
+    fields are never serialized for a call that will not be logged. ``level`` is a reserved
+    keyword of ``log_json`` and ``log_step``, so it cannot be used as a log field name.
     """
     if not logger.isEnabledFor(level):
         return
@@ -86,7 +88,10 @@ def log_json(
 
 
 def log_step(logger: logging.Logger, **fields: Any) -> None:
-    """Log one engine step at DEBUG, so the step loop is silent unless asked for."""
+    """Log one engine step at DEBUG, so the step loop is silent unless asked for.
+
+    ``level`` is reserved (see ``log_json``) and cannot be used as a field name.
+    """
     log_json(logger, "step", level=logging.DEBUG, **fields)
 
 
