@@ -2,8 +2,9 @@
 
 ``build_model`` resolves the device and dtype, finds the checkpoint on disk (downloading it
 if needed), reads and checks its config, looks the ``model_type`` up in ``_REGISTRY``, and
-only then reads the weights, so an unsupported model never loads gigabytes first. A new
-model is one entry in ``_REGISTRY`` and a new ``model/<name>.py``.
+only then reads the weights. So the weights are not read before the config and registry
+checks, but for a Hub id the files may already have been downloaded by then. A new model is
+one entry in ``_REGISTRY`` and a new ``model/<name>.py``.
 """
 
 from __future__ import annotations
@@ -37,10 +38,15 @@ def build_model(
     dtype (``nanoserve.config``). An explicit ``device`` must be one of ``DEVICES`` and be
     available (``resolve_device`` raises ``ValueError`` otherwise), and an explicit ``dtype``
     one of float32, float16 and bfloat16. A ``model_type`` with no entry in the registry
-    raises ``ValueError`` listing the supported ones, before any weight is read. An unsupported
+    raises ``ValueError`` listing the supported ones, before any weight is read (a Hub id's files
+    may already have been downloaded; only the read is skipped). An unsupported
     ``attention_backend`` raises before the checkpoint is even located.
+
+    Memory: a tied checkpoint that ships an equal ``lm_head.weight`` has that duplicate moved
+    to the device by ``load_weights`` before the constructor drops it, so the load peak is one
+    extra copy of the embedding matrix (the review measured 622 MB in FP32 for Qwen3-0.6B).
     """
-    _check_attention_backend(attention_backend)  # before any path resolution or weight loading
+    _check_attention_backend(attention_backend)  # before any path resolution or weight reading
     device = resolve_device(device)
     if dtype is None:
         dtype = default_dtype(device)

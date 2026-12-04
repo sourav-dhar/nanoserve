@@ -158,6 +158,9 @@ class Qwen3ForCausalLM:
                 problems.append(
                     f"{key} is on {tensor.device.type}, but the model is on {device_type}"
                 )
+        # Weight keys the model does not use (a bias under attention_bias false, layers past
+        # num_hidden_layers, ...) are ignored on purpose, as transformers ignores them too;
+        # they stay in self.weights and nothing reads them.
         if problems:
             total = len(problems)
             shown = "; ".join(problems[:_MAX_PROBLEMS_SHOWN])

@@ -141,6 +141,45 @@ def test_rope_theta_missing_or_conflicting_raises(
         load_config(write_config(rope_theta=_DROP, rope_parameters={"rope_theta": -(10**400)}))
 
 
+def test_rope_theta_in_rope_scaling_is_a_third_location(
+    write_config: Callable[..., pathlib.Path],
+) -> None:
+    # HF 5.22.2 treats rope_scaling as the legacy alias of rope_parameters: a non-empty
+    # rope_scaling replaces rope_parameters wholesale and its rope_theta wins.
+    # (a) two different thetas: the top level and rope_scaling.
+    changes = {"rope_scaling": {"rope_type": "default", "rope_theta": 500000.0}}
+    with pytest.raises(ValueError, match=r"rope_theta.*rope_scaling"):
+        load_config(write_config(rope_theta=1_000_000.0, **changes))
+    # (b) rope_scaling and rope_parameters both non-empty: HF would silently drop one.
+    with pytest.raises(ValueError, match=r"rope_scaling.*rope_parameters"):
+        load_config(
+            write_config(
+                rope_theta=_DROP,
+                rope_parameters={"rope_theta": 777.0},
+                rope_scaling={"rope_type": "default"},
+            )
+        )
+    # (c) the theta only in rope_scaling: HF accepts it, so we load it.
+    cfg = load_config(write_config(rope_theta=_DROP, **changes))
+    assert cfg.rope_theta == 500000.0
+    # Agreeing values load; an empty rope_scaling does not clash with rope_parameters.
+    cfg = load_config(write_config(rope_theta=500000, **changes))
+    assert cfg.rope_theta == 500000.0
+    cfg = load_config(
+        write_config(rope_theta=_DROP, rope_parameters={"rope_theta": 777.0}, rope_scaling={})
+    )
+    assert cfg.rope_theta == 777.0
+
+
+@pytest.mark.parametrize("field", ["rope_parameters", "rope_scaling"])
+def test_nested_per_layer_rope_parameters_are_rejected(
+    write_config: Callable[..., pathlib.Path], field: str
+) -> None:
+    nested = {"full_attention": {"rope_type": "yarn", "factor": 4.0, "rope_theta": 777.0}}
+    with pytest.raises(ValueError, match=r"nested per-layer rope parameters.*not supported"):
+        load_config(write_config(**{field: nested}))
+
+
 @pytest.mark.parametrize(
     ("config_eos", "generation_eos", "expected"),
     [

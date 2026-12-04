@@ -8,11 +8,14 @@ wrong answer. ``load_weights`` streams the safetensors shards into one flat
 Nothing here builds an ``nn.Module``.
 
 ``build_model`` calls ``resolve_model_path``, ``load_config``, and ``load_weights`` in that
-order, so the config check comes before any weight is read.
+order, so the config check comes before any weight is read. For a Hub id the files may
+already have been downloaded by then: ``resolve_model_path`` fetches the checkpoint before
+``load_config`` looks at it.
 
-The rope theta is read from the top level of ``config.json`` (where Qwen3-0.6B publishes it)
-or from ``rope_parameters`` (where transformers 5 writes it); a missing theta is an error
-and not a silent default, because a wrong theta gives a plausible but wrong model.
+The rope theta is read from the top level of ``config.json`` (where Qwen3-0.6B publishes it),
+from ``rope_parameters`` (where transformers 5 writes it) or from ``rope_scaling`` (its legacy
+alias); every location that holds one must agree, and a missing theta is an error and not a
+silent default, because a wrong theta gives a plausible but wrong model.
 
 Importing this module touches no accelerator and no network. ``HF_TOKEN`` is read from the
 process environment by ``hf_token_from_env`` and passed on to ``huggingface_hub``; it is never
@@ -101,34 +104,61 @@ def _theta(value: object, where: str) -> float:
     return theta
 
 
+def _rope_object(raw: dict[str, Any], name: str) -> dict[str, Any] | None:
+    value = raw.get(name)
+    if value is not None and not isinstance(value, dict):
+        raise ValueError(f"{name} must be an object or null, got {value!r}")
+    return value
+
+
 def _read_rope_theta(raw: dict[str, Any]) -> float:
-    """The theta from the top level or from ``rope_parameters``; both must agree if both exist."""
-    parameters = raw.get("rope_parameters")
-    if parameters is not None and not isinstance(parameters, dict):
-        raise ValueError(f"rope_parameters must be an object or null, got {parameters!r}")
-    top = raw.get("rope_theta")
-    nested = None if parameters is None else parameters.get("rope_theta")
-    if top is None and nested is None:
+    """The rope theta; every location that holds one must agree.
+
+    The locations are the top level, ``rope_parameters`` and ``rope_scaling``. transformers
+    5.22 treats ``rope_scaling`` as the legacy alias of ``rope_parameters``: a non-empty
+    ``rope_scaling`` replaces ``rope_parameters`` wholesale, and its ``rope_theta`` wins over
+    the top-level one. A config with both non-empty is refused, since transformers would
+    silently discard one of them.
+    """
+    parameters = _rope_object(raw, "rope_parameters")
+    scaling = _rope_object(raw, "rope_scaling")
+    if parameters and scaling:
         raise ValueError(
-            "config.json has no rope_theta: expected it at the top level or in rope_parameters"
+            "rope_scaling and rope_parameters are both set; transformers would silently "
+            "discard one of them, so set only one"
         )
-    top_theta = None if top is None else _theta(top, "config.json")
-    nested_theta = None if nested is None else _theta(nested, "rope_parameters")
-    if top_theta is not None and nested_theta is not None and top_theta != nested_theta:
+    found: dict[str, float] = {}
+    for where, holder in (
+        ("config.json", raw),
+        ("rope_parameters", parameters),
+        ("rope_scaling", scaling),
+    ):
+        value = None if holder is None else holder.get("rope_theta")
+        if value is not None:
+            found[where] = _theta(value, where)
+    if not found:
         raise ValueError(
-            f"rope_theta is {top_theta} at the top level but {nested_theta} in rope_parameters"
+            "config.json has no rope_theta: expected it at the top level, in rope_parameters "
+            "or in rope_scaling"
         )
-    return top_theta if top_theta is not None else nested_theta  # type: ignore[return-value]
+    if len(set(found.values())) > 1:
+        places = ", ".join(f"{theta} in {where}" for where, theta in found.items())
+        raise ValueError(f"rope_theta disagrees between locations: {places}")
+    return next(iter(found.values()))
 
 
 def _check_default_rope(raw: dict[str, Any]) -> None:
     """Refuse any rope scaling: only plain (``default``) rotary embeddings are implemented."""
     for field_name in ("rope_scaling", "rope_parameters"):
-        value = raw.get(field_name)
+        value = _rope_object(raw, field_name)
         if value is None:
             continue
-        if not isinstance(value, dict):
-            raise ValueError(f"{field_name} must be an object or null, got {value!r}")  # noqa: TRY004
+        for key, entry in value.items():
+            if isinstance(entry, dict):
+                raise ValueError(  # noqa: TRY004
+                    f"{field_name}[{key!r}] is an object: nested per-layer rope parameters "
+                    "are not supported yet (Gemma 3 uses them; see S05)"
+                )
         for key in ("rope_type", "type"):
             if value.get(key, "default") != "default":
                 raise ValueError(
@@ -177,13 +207,14 @@ def load_config(path: str | os.PathLike[str]) -> ModelConfig:
     A missing required key raises ``ValueError`` naming it. The required keys are
     ``model_type``, ``vocab_size``, ``hidden_size``, ``num_hidden_layers``,
     ``num_attention_heads``, ``num_key_value_heads``, ``head_dim``, ``intermediate_size``,
-    ``max_position_embeddings``, and a ``rope_theta`` (top level or in ``rope_parameters``).
+    ``max_position_embeddings``, and a ``rope_theta`` (top level, in ``rope_parameters`` or in
+    ``rope_scaling``; ``rope_scaling`` and ``rope_parameters`` must not both be non-empty).
     The sizes must be positive integers, and the number of query heads must be a multiple of
     the number of KV heads. ``rms_norm_eps`` defaults to 1e-6 and ``tie_word_embeddings`` to
     False.
 
     The checkpoint must be what the engine's Qwen3 layers compute, so these raise
-    ``ValueError`` naming the field: any rope scaling, ``attention_bias`` true, a
+    ``ValueError`` naming the field: any rope scaling (including nested per-layer rope parameters), ``attention_bias`` true, a
     ``hidden_act`` other than ``silu``, ``use_sliding_window`` true, and any ``layer_types``
     entry other than ``full_attention``. ``max_position_embeddings`` is stored as published
     and is not checked against any context length.
