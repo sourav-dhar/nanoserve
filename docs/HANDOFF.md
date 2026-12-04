@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 2026-12-04: S01, S02, and S03 are done and merged. Next is S04.
+State as of 2026-12-04: S01, S02, S03, and S04 are done and merged. Next is S05.
 
 ## State
 
@@ -12,18 +12,67 @@ State as of 2026-12-04: S01, S02, and S03 are done and merged. Next is S04.
   `docs/progress.yml`.
 - S03 merged as two PRs. PR #39 (squash commit `8ea9c9a`) closed issue #4: block allocator and
   block table. PR #40 (squash commit `2c087c9`) closed issue #5: KV pool and reference paged
-  attention, with the GQA fix. This close-out PR (`Refs #4, #5`) rewrites this file and sets S03
+  attention, with the GQA fix. Its close-out PR #41 (`Refs #4, #5`) rewrote this file and set S03
   to done in `docs/progress.yml`.
-- `main` passes 478 tests with `make check`; `make test-mps` runs 16 MPS tests, all passed.
-- The GQA regression was proven: with the fix reverted to `key.shape[2]`, 13 of the 16 selected
-  attention tests fail with a matmul shape error. The 3 that pass are the group size 1 cases,
-  where the wrong axis gives the same answer.
+- S04 merged as PR #42 (squash commit `36c3e1a`) and closed issue #6: the Qwen3 loader, the layer
+  functions, the forward over the paged KV cache, and Hugging Face parity on the real
+  Qwen3-0.6B. This close-out PR (`Refs #6`) rewrites this file and sets S04 to done in
+  `docs/progress.yml`.
+- Test counts on `main` at `36c3e1a`, run for this PR:
+  - `make check` passes with 649 tests (`uv run pytest -m "not mps and not cuda and not parity"`:
+    649 passed, 64 deselected), plus lint, format, and the README check.
+  - `uv run pytest -m "mps and not parity" -rs`: 56 passed, 657 deselected, no skips.
+  - `make test-parity` (needs the downloaded weights): 8 passed, no skips. The 64 deselected tests
+    in the first line are these 56 and 8.
+- The S03 GQA regression was proven: with the fix reverted to `key.shape[2]`, 13 of the 16
+  selected attention tests fail with a matmul shape error. The 3 that pass are the group size 1
+  cases, where the wrong axis gives the same answer.
+- The measured differences against Hugging Face (FP32, max absolute difference over the full
+  vocabulary), from the PR #42 body and the comments in `tests/test_parity.py`. On the real
+  Qwen3-0.6B, HF runs on the same device as our model. The logit range is about 18 to 34
+  depending on the prompt.
+
+  | Case | CPU measured | MPS measured | Tolerance (CPU / MPS) |
+  |---|---|---|---|
+  | first token, "The capital of France is" (5 tokens) | 2.77e-5 | 1.21e-5 | 3e-4 / 2e-4 |
+  | first token, "Hello" (1 token) | 0 | 0 | `torch.equal` |
+  | first token, 75-token paragraph | 2.38e-5 | 3.34e-5 | 3e-4 / 4e-4 |
+  | prefill and 5 greedy decode steps, "The capital of France is" | 4.72e-5 | 4.82e-5 | 5e-4 / 5e-4 |
+
+  Each tolerance is the smallest one-digit number at least 10 times the measurement (plan rule
+  R11), and a measured 0 is asserted with `torch.equal`. The tiny-model tolerances are in the
+  comment next to each constant in `tests/test_qwen3.py` and `tests/test_layers.py`. The fix wave
+  re-measured them after the tiny `rms_norm_eps` changed, so the PR body's tiny-model table is
+  out of date and the test comments are the record. The layer functions against HF are exactly 0
+  on CPU. On MPS the worst case is RoPE at position 30000 with theta 10000 (measured 2.4e-4 for
+  the cache and 4.7e-4 for the rotation). The CPU full-model difference is not exactly 0, except
+  for the 1-token case, because our paged attention takes a different softmax path.
+- Mutants checked (each applied alone, seen failing, then reverted):
+  - On the real model: theta hard-coded to 10000.0 and QK-Norm dropped. The first-token tests
+    failed on CPU and MPS by 2.256 and 2.780 (theta; "France" and the paragraph) and by 19.54 and
+    21.15 (no QK-Norm), against tolerances of 3e-4 to 4e-4. The single-token prompt passes both
+    mutants: with one token, position 0 has zero rotation and the softmax over one key is 1, so
+    attention ignores q and k. The 5- and 75-token prompts carry that signal.
+  - On the tiny model: no QK-Norm, layer 0 weights in every layer, positions ignored, theta
+    hard-coded to 10000, K viewed with the query head count, no final norm, an untied model that
+    falls back to the embeddings, a different `lm_head` ignored on a tied checkpoint,
+    `num_kv_heads` returning the group size, and the cache check moved after the layer loop. Each
+    failed at least one test; the PR #42 body lists the tests and the sizes. The positions mutant
+    is invisible to prefill-only tests and is caught only by the chunked and mixed-batch tests.
+  - On the layers: the RMSNorm weight multiplied before the dtype cast (fails the BF16 test only),
+    swapped `_rotate_half` halves, and theta hard-coded in `build_rope_cache`.
+  - On the loader: theta read from one location only, a theta default, eos ids from `config.json`
+    only, and any rope scaling accepted.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
   (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
   `LICENSE`, `NOTICE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the design and plans under
   `docs/superpowers/`, the README framework (`scripts/readme_sync.py`, `docs/progress.yml`,
-  `docs/assets/hero-{dark,light}.svg`), and now `nanoserve/config.py`, `nanoserve/utils/`,
-  `nanoserve/tokenizer.py`, `nanoserve/kv/`, `nanoserve/attention/`, and `scripts/env_report.py`.
+  `docs/assets/hero-{dark,light}.svg`), `nanoserve/config.py`, `nanoserve/utils/`,
+  `nanoserve/tokenizer.py`, `nanoserve/kv/`, `nanoserve/attention/`, `scripts/env_report.py`, and
+  now `nanoserve/model/` (`__init__.py`, `loader.py`, `layers.py`, `qwen3.py`),
+  `scripts/download_model.py`, `tests/tiny_model.py`, `tests/model_helpers.py`, and
+  `tests/test_{tiny_model,loader,layers,qwen3,parity}.py`. The real weights live in `./models/`,
+  which is gitignored; `.env` is gitignored too.
 - Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
   request is required; linear history; 0 required approvals; `strict: true` (a branch must be up
   to date with `main` before merging); admins are not enforced, so the owner can bypass protection
@@ -183,7 +232,126 @@ Decisions made during the S03 session:
   `AttentionMetadata.from_context_slots` constructor, a copy-on-write predicate, and the device
   type versus full device comparison in attention.
 
-## Interfaces now frozen for S04 to S09
+Rulings from the S04 plan (R1 to R14), as they landed in the code:
+
+- R1 config form (`nanoserve/model/loader.py`, `load_config`). The required keys are
+  `model_type`, `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`,
+  `num_key_value_heads`, `head_dim`, `intermediate_size`, `max_position_embeddings`, and a
+  `rope_theta`; the first eight sizes must be positive integers (`bool` rejected), because HF
+  would silently default several of them. `rms_norm_eps` defaults to 1e-6 and
+  `tie_word_embeddings` to false.
+  - `rope_theta` is read from three places: the top level (where Qwen3-0.6B publishes it),
+    `rope_parameters` (where transformers 5 writes it), and `rope_scaling`. HF 5.22.2 treats
+    `rope_scaling` as the legacy alias of `rope_parameters`: a non-empty `rope_scaling` replaces
+    `rope_parameters` wholesale, and its theta wins over the top-level one. This was the PR
+    review's Important finding, fixed with a test. Every place that holds a theta must agree
+    (else `ValueError` naming the places), none at all raises naming all three, and a theta that
+    is not a positive finite int or float (bool, `inf`, a huge int) raises. An int such as the
+    published `1000000` loads as a float.
+  - `rope_scaling` and `rope_parameters` both non-empty raises, because HF would discard one.
+    Any `rope_type` or `type` other than `default` raises, and so does any dict-valued entry
+    inside either object (nested per-layer rope parameters, which Gemma 3 uses; see the S05
+    to-do). The scaling check runs before the theta read, so yarn without a theta reports the
+    scaling.
+  - `attention_bias: true`, a `hidden_act` other than `silu`, `use_sliding_window: true`, a
+    `layer_types` entry other than `full_attention`, and a `layer_types` length different from
+    `num_hidden_layers` each raise a `ValueError` naming the field.
+- R2 `rms_norm` follows HF's op order: normalize in float32, cast back to the input dtype, then
+  multiply by the weight in the input dtype. The two orders agree in FP32 and differ in BF16,
+  and the later tolerance gates compare against HF.
+- R3 the LM head follows `tie_word_embeddings`, never the presence of a key. A tied checkpoint
+  with no `lm_head.weight` uses the embedding matrix. A tied checkpoint with an `lm_head.weight`
+  `torch.equal` to the embeddings is accepted and the copy is dropped from the model's dict (the
+  real Qwen3-0.6B ships such a copy, 311 tensors in all); a different one raises `ValueError`
+  (HF 5.22.2 would silently untie it, which S04 does not support). A tied copy of the wrong
+  shape, dtype, or device type raises `ValueError` before the comparison. An untied checkpoint
+  with no `lm_head.weight` raises (the reference fell back to the embeddings). The caller's dict
+  is never changed: the model keeps a shallow copy.
+- R4 `eos_token_ids` is `generation_config.json`'s ids first, then `config.json`'s, each an int
+  or a list of ints (`null` counts as absent), without repeats, in order; empty when neither file
+  names one. Entries must be non-negative integers (bool rejected).
+- R5 `build_model` rejects an unsupported attention backend first, before any path is resolved
+  (`_check_attention_backend`). It then resolves `device` and `dtype` through `resolve_device`
+  and `default_dtype` (S02; the reference defaulted to CUDA and BF16), where an explicit dtype
+  must be float32, float16, or bfloat16. It then locates the checkpoint, reads the config, and
+  rejects an unknown `model_type` before reading any weight. For a Hub id the files may already
+  be downloaded by then (see the parked minors).
+- R6 `attention_backend="triton"` raises `NotImplementedError` naming S10; any other string but
+  `"reference"` raises `ValueError`. `forward` keeps `block_tables` and `seq_lens` and ignores
+  them on the reference backend.
+- R7 `forward` validates before it writes anything, from tensor metadata and Python values only
+  (no device sync). The pool's layer count must equal the model's exactly (too few and too many
+  both raise), and so must its KV head count, `head_dim`, dtype, and device type. Position
+  values and `slot_mapping` values are not checked, as in S03 R8, and `compute_logits` does not
+  range-check `indices`.
+- R8 the constructor checks the weight dict against the config: a missing key, a wrong shape, a
+  wrong dtype, or a wrong device type raises `ValueError` listing up to the first 5 problems.
+  Unexpected keys are ignored on purpose, as HF ignores them.
+- R9 the parity tests fail with a setup error, not a skip, when the real weights are missing; the
+  message prints the path looked at and the download command.
+- R10 the tiny checkpoint is written by HF (`save_pretrained`) from a seeded init, then every
+  matrix is re-drawn from N(0, 0.2^2) and every norm weight from 1 + 0.25 N(0, 1), because HF's
+  default init makes the logits nearly flat. Its sizes all differ from each other, `head_dim`
+  differs from `hidden_size // num_attention_heads`, its theta is 54321.0, and (after the PR
+  review) its `rms_norm_eps` is 1e-5, so a hard-coded default fails.
+- R11 every tolerance is measured: the observed maximum is in the comment next to it and the
+  tolerance is the smallest one-digit number at least 10 times larger. A measured 0 is asserted
+  with `torch.equal`. CPU and MPS have separate tolerances.
+- R12 `huggingface-hub>=1.31.0` is a direct dependency (the loader and the script import it;
+  `transformers==5.22.2` requires that floor), and the `transformers` floor rose from `>=4.56` to
+  `>=5.22`, because the loader and tests depend on 5.x behavior. No locked version moved.
+- R13 the parity fixture reads `MODEL_DIR` when set and non-empty, else `<repo root>/models`,
+  and looks for `<that>/Qwen__Qwen3-0.6B`. `scripts/download_model.py` and
+  `EngineConfig.from_env` use the same variable.
+- R14 oracle device: in the tiny-model tests HF runs on the CPU in FP32, so an MPS result is
+  checked against an oracle that did not run on MPS. In `tests/test_parity.py` HF runs on the
+  same device as our model. The integer rule (`numbers.Integral`, bool rejected) is imported from
+  `nanoserve.config._is_int` by the loader.
+
+Decisions made during the S04 session:
+
+- Sourav's instruction mid-session (2026-12-04): "going forward use opus high not extra high for
+  reviews". It overrides the roadmap's and `~/.claude/CLAUDE.md`'s extra-high default for all
+  later sessions, not only S04 (S03's note above covered S03 only). The S04 plan review had
+  already started at extra-high; every later review ran on Opus at high effort.
+- Sourav approved the 1.5 GB download of Qwen3-0.6B (ungated). It is saved under `./models/`,
+  which is gitignored.
+- The plan review (Opus) found 14 issues, all folded into the plan before any code. The most
+  important: HF 5.22.2 does not ignore a tied checkpoint's differing `lm_head.weight` (the plan had
+  it backwards, and the real checkpoint ships an equal copy); theta needed required-key,
+  precedence, and distinctive-value rules; the BF16 RMSNorm test needed a non-unit weight to see
+  the op order; and `TINY_DIMS` had a look-alike (group size 2 equal to the KV head count 2).
+- Each of Tasks 1 to 5 had its own Opus task review. The SDD whole-branch review and the PR
+  review were one review (a ruling: two passes would cost the same twice), posted on PR #42 as
+  the comment "Automated review (Claude Opus)": 0 Critical, 1 Important, 8 Minor; all six of
+  issue #6's acceptance criteria met.
+  - Important, fixed with a test: a theta inside `rope_scaling` was ignored (R1).
+  - Minor, fixed: nested per-layer rope dicts now raise (finding 2); the tiny `rms_norm_eps` is
+    1e-5 (5); `assert_close` and `blocks_for` moved to `tests/model_helpers.py` (7, in part); long
+    lines reflowed (8).
+  - Minor, documented only: the docstrings now say weights are not read before the config check
+    but a Hub id's files may already be downloaded (3); the `build_model` docstring notes the
+    622 MB transient peak from a tied duplicate head (4); unexpected weight keys are ignored
+    knowingly, with a comment (9).
+  - Minor, skipped: consolidating the two `_is_int` helpers and the private cross-module imports
+    (6). The two helpers differ in what they accept, so swapping is not a drive-by; see to-do 10.
+  - The `device` fixture stays duplicated per test file, because importing it trips ruff F401 and
+    F811 (the rest of finding 7).
+- One cleanup wave over the deferred task-review minors ran before the PR was opened (glob
+  escaping, a huge-int theta, `inf` theta, the backend check order, `input_ids` dtype, a tied head
+  of the wrong device, and more), each with a test seen failing first. Then one PR-review fix wave
+  and its scoped re-review (approved), with a follow-up commit `cf8816e` that re-measured the BF16
+  comment and reworded `MODEL_DIR`.
+- The Task 5 real-model mutants (theta 10000, no QK-Norm) failed by orders of magnitude. The
+  single-token prompt cannot detect RoPE or QK-Norm errors (attention over one token ignores q
+  and k), so the 5- and 75-token prompts carry the gate.
+- Facts about the checkpoint and library: the real Qwen3-0.6B ships a `lm_head.weight` equal to
+  the embeddings (311 tensors; checked by the reviewer). Its `config.json` has
+  `eos_token_id` 151645 while `generation_config.json` has `[151645, 151643]`, so reading only
+  `config.json` would miss 151643. transformers 5 writes `rope_parameters` where the published
+  config has a top-level `rope_theta`.
+
+## Interfaces now frozen for S05 to S09
 
 Config (`nanoserve/config.py`), frozen in S02:
 
@@ -290,7 +458,108 @@ frozen in S03:
     `sum(query_lens)` equal to the token count; `slot_mapping` of shape `(num_tokens,)`; a layer in
     range.
 
-Scripts and test helpers:
+Model (`nanoserve.model`, exports `ModelConfig`, `Qwen3ForCausalLM`, and `build_model`; the other
+names below are imported from their submodules), frozen in S04. `nanoserve/model/loader.py`:
+
+- `ModelConfig`, a dataclass: `model_type: str`, `vocab_size: int`, `hidden_size: int`,
+  `num_hidden_layers: int`, `num_attention_heads: int`, `num_key_value_heads: int`,
+  `head_dim: int`, `intermediate_size: int`, `rms_norm_eps: float`, `rope_theta: float`,
+  `max_position_embeddings: int`, `tie_word_embeddings: bool`, `eos_token_ids: list[int]`
+  (default empty), `extra: dict[str, Any]` (default empty; the whole `config.json`). Property
+  `num_query_groups` (`num_attention_heads // num_key_value_heads`).
+  `max_position_embeddings` is the checkpoint's own field (40960 in Qwen3-0.6B), not the
+  context length.
+- `load_config(path) -> ModelConfig`: reads `<path>/config.json` and `generation_config.json` if
+  present; the rules are R1 and R4 above.
+- `load_weights(path, device: str, dtype: torch.dtype) -> dict[str, torch.Tensor]`: every
+  `*.safetensors` shard in sorted order, one tensor at a time, each moved and cast as it is
+  read, keyed by the checkpoint's own names. No shard raises `FileNotFoundError`; a key in two
+  shards raises `ValueError`.
+- `download_model(model: str, model_dir: str, token: str | None = None) -> str`:
+  `snapshot_download` into `<model_dir>/<model with "/" as "__">`, fetching `*.safetensors`,
+  `*.json`, `*.model`, `*.txt`, and `tokenizer*` only. Returns the local path.
+- `resolve_model_path(model: str, model_dir: str, token: str | None = None) -> str`: `model`
+  itself when it is a directory, else the cached directory when it holds a `*.safetensors` file,
+  else `download_model`.
+- `hf_token_from_env() -> str | None`: `HF_TOKEN`, or `None` when unset or empty.
+
+`nanoserve/model/layers.py` (plain functions over tensors; weights are `(out_features,
+in_features)`; no `nn.Module`):
+
+- `rms_norm(x, weight, eps: float) -> Tensor`: R2 op order. Used on the hidden state and per head
+  as QK-Norm.
+- `build_rope_cache(positions: Tensor, head_dim: int, theta: float, dtype: torch.dtype) ->
+  tuple[Tensor, Tensor]`: `cos, sin`, each `(len(positions), head_dim)`, neox layout, computed in
+  float32 on the positions' device and then cast. `positions` is a 1-D integer tensor (any
+  integer dtype, bool rejected); `head_dim` a positive even integer; `theta` a positive finite
+  number; else `ValueError`.
+- `apply_rope(q, k, cos, sin) -> tuple[Tensor, Tensor]`: `q` is `(T, num_query_heads, head_dim)`,
+  `k` is `(T, num_kv_heads, head_dim)`, `cos` and `sin` are `(T, head_dim)`.
+- `swiglu_mlp(x, gate_weight, up_weight, down_weight) -> Tensor`: `down(silu(gate(x)) * up(x))`.
+- `linear(x, weight) -> Tensor`: `x @ weight.T`, no bias.
+
+`nanoserve/model/qwen3.py`:
+
+- `Qwen3ForCausalLM(weights: dict[str, Tensor], config: ModelConfig, device: str, dtype:
+  torch.dtype, attention_backend: str = "reference")`. The constructor applies R3, R6, and R8.
+  Attributes `config`, `device`, `dtype`, `attention_backend`, `scale` (`head_dim ** -0.5`), and
+  `weights` (a shallow copy, minus a dropped tied `lm_head.weight`). Properties `num_layers`,
+  `num_kv_heads`, `num_query_heads`, `head_dim`, read from the config.
+- `forward(input_ids, positions, kv_cache: KVCache, meta: AttentionMetadata, block_tables:
+  Tensor | None = None, seq_lens: Tensor | None = None) -> Tensor`: runs every layer over a flat
+  batch, writes each token's K and V into the pool at `meta.slot_mapping`, and returns the
+  hidden states `(T, hidden_size)` in the model dtype, not final-normed. `input_ids` is 1-D int32
+  or int64; `positions` is 1-D of any integer dtype; both have the same non-zero length on the
+  model's device type. Validation is R7. `block_tables` and `seq_lens` are ignored on the
+  reference backend. `T` is `sum(meta.query_lens)`.
+- `compute_logits(hidden: Tensor, indices: Tensor) -> Tensor`: the rows `indices` of `hidden`
+  (1-D int64 on the model's device, not range-checked), then the final RMSNorm, then the head
+  (the embedding matrix for a tied model). Returns `(len(indices), vocab_size)` in the model
+  dtype.
+- `build_model(model: str, model_dir: str = "./models", device: str | None = None, dtype:
+  torch.dtype | None = None, attention_backend: str = "reference") -> tuple[Qwen3ForCausalLM,
+  ModelConfig, str]`: returns the model, its config, and the local checkpoint path. R5 gives the
+  order of its checks. `_REGISTRY = {"qwen3": Qwen3ForCausalLM}`; a new model is one entry there
+  and a new `model/<name>.py`. It reads the weights on every call.
+
+`scripts/download_model.py`: `python scripts/download_model.py --model Qwen/Qwen3-0.6B` (also
+`--model-dir`). `--model` defaults to `MODEL_ID` and `--model-dir` to `MODEL_DIR` when those are
+non-empty, else to the `EngineConfig` defaults. `main(argv) -> int` prints `Downloaded <model> to
+<path>`. The token comes from `HF_TOKEN` only and is never printed or written.
+
+Test helpers (S05 and S07 may reuse them):
+
+- `tests/tiny_model.py`: `TINY_DIMS` (vocab 97, hidden 48, intermediate 80, 5 layers, 6 query
+  heads, 2 KV heads, `head_dim` 16, max positions 256, `rms_norm_eps` 1e-5, `rope_theta` 54321.0;
+  an import-time `assert` keeps every dimension distinct); `MATRIX_STD = 0.2`,
+  `NORM_JITTER = 0.25`; `CONFIG_EOS_TOKEN_ID = 11`, `GENERATION_EOS_TOKEN_IDS = [11, 13]`;
+  `write_tiny_checkpoint(path, *, seed=0, tie_word_embeddings=True, rope_style="theta") ->
+  Path`, which writes `config.json`, `generation_config.json`, and `model.safetensors`
+  (`rope_style="theta"` is the published format with a top-level theta and `rope_scaling: null`;
+  `"parameters"` is what transformers 5 writes); `load_hf_reference(path, device="cpu")`, the HF
+  FP32 eager eval-mode oracle; `random_token_ids(n, seed=0)`.
+- `tests/model_helpers.py`: `PagedRunner(model, *, num_blocks, block_size=4, seed=0)`, which owns a
+  pool, a scrambled allocator, and one block table per sequence id (attributes `model`, `kv`,
+  `allocator`, `tables`); `run(work: dict[int, list[int]]) -> Tensor` (hidden states of one flat
+  step) and `step(work) -> dict[int, Tensor]` (float32 CPU logits of each sequence's last new
+  token); the `slot_mapping` it builds is the last `query_lens[i]` entries of each
+  `context_slots[i]`. Also `hf_last_logits(hf, ids) -> Tensor` (HF's float32 CPU logits for the
+  last position), `assert_close(actual, expected, tol)` (`torch.equal` when `tol == 0`), and
+  `blocks_for(block_size, *totals) -> int` (the blocks for those sequence lengths plus 4 spare).
+  The `device` fixture is not shared; each test file defines its own.
+
+Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, so each spells out
+`not parity` unless it runs parity on purpose):
+
+- Fast gate (CPU, CI): `uv run pytest -m "not mps and not cuda and not parity"` (`make test`).
+- MPS gate: `uv run pytest -m "mps and not parity"` (`make test-mps`); add `-rs` to see skips.
+- Parity gate: first `uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B`, then
+  `uv run pytest -m "parity and not cuda" -rs tests/test_parity.py`, which is `make test-parity`.
+  `-rs` must show no skips on the Mac.
+- One test by node id: add the marker the test carries, for example
+  `uv run pytest -m "not parity" tests/test_qwen3.py::test_name`, or `-m parity` for a parity test.
+
+Scripts and test helpers from S02 and S03:
 
 - `scripts/env_report.py`: `PINNED_BANDWIDTH_GBPS`, `match_bandwidth(gpu_name) -> int | None`,
   `roofline(weight_gb, bandwidth_gbps, bandwidth_source) -> dict`, `credential_status`,
@@ -298,7 +567,7 @@ Scripts and test helpers:
 - `tests/tiny_tokenizer.py`: `CHAT_TEMPLATE`, `build_tiny_tokenizer(path)`,
   `build_metaspace_tokenizer()`, `build_cleanup_tokenizer(path)`,
   `build_bytefallback_tokenizer()`; S07 and S08 may reuse them for CPU tests in CI.
-- `tests/paged_helpers.py` (S04 and S07 may reuse it): `HEAD_CASES` (`(num_query_heads,
+- `tests/paged_helpers.py` (S07 may reuse it): `HEAD_CASES` (`(num_query_heads,
   num_kv_heads, head_dim)` tuples with group sizes 1, 2, and 8) and `HEAD_CASE_IDS`; the `Batch`
   dataclass; `build_batch(specs, *, hq, hkv, d, dtype, device, block_size=4, interleave=True,
   seed=0, num_layers=1, layer=0, magnitude=1.0) -> Batch`, where `specs` is a list of `(ctx_len,
@@ -320,9 +589,9 @@ Scripts and test helpers:
 3. A command-line `-m` replaces the `-m 'not parity'` in pytest `addopts`, so every command must
    spell out `not parity` itself (the Makefile targets and CI do).
 4. Issue-body polish is deferred to each session's plan: #20 lacks the GPU logit-tolerance gate;
-   #25 lacks "golden ids unchanged"; the S10 `scripts/kaggle_run.py` has no issue line; #6 should
-   mention `ModelConfig.eos_token_ids`; #17 and #18 both mention the v0.1.0 tag; #26 should cite
-   design section 12 (not section 3) for the compute policy.
+   #25 lacks "golden ids unchanged"; the S10 `scripts/kaggle_run.py` has no issue line; #17 and
+   #18 both mention the v0.1.0 tag; #26 should cite design section 12 (not section 3) for the
+   compute policy. (Issue #6 was polished in S04 and now names `ModelConfig.eos_token_ids`.)
 5. Author identity: every commit carries the owner's personal (non-noreply) git email, and
    already-pushed commits stay reachable. The owner chose to leave it as is, and the local git
    author identity stays the same.
@@ -336,8 +605,14 @@ Scripts and test helpers:
    out-of-range slot can fail during the copy and leave the pool partly written. Callers must
    build slots from a `BlockTable`.
 10. `_is_int` is duplicated in `nanoserve/config.py` and `nanoserve/kv/block_allocator.py`, and
-    the kv and attention packages import it across modules as a private name. Consolidate it
-    (for example one public helper in `nanoserve/utils`) when next touching config.
+    the kv and attention packages import it across modules as a private name. S04 extends this:
+    the two helpers accept different things (`block_allocator`'s takes any `numbers.Integral`,
+    `config`'s takes `int` and numpy integers, bool rejected), `nanoserve/model/layers.py` imports
+    the one in `kv/block_allocator.py`, and `loader.py` imports the one in `config.py`.
+    `qwen3.py` and `__init__.py` also import private names (`_is_integer_dtype`,
+    `_ACCEPTED_INTEGER_DTYPES`, `_ALLOWED_DTYPES`, `_check_attention_backend`). Consolidate them
+    (for example one public helper in `nanoserve/utils`) when next touching config, and decide
+    then which rule wins, since swapping one for the other changes what is accepted.
 11. Multi-GPU: attention's `_validate` compares device type, not the full device, so on a
     multi-GPU host a wrong-index device fails after the write. Multi-GPU is a design non-goal;
     this is noted only.
@@ -419,20 +694,85 @@ New to-dos from S03, by session:
    that count and likely a predicate such as `needs_copy_on_write(num_new_tokens)`, and must
    replace the `RuntimeError` in `allocate_for`.
 
+New to-dos from S04, by session:
+
+1. S05 (Gemma 3 1B):
+   - `ModelConfig` has only Qwen3's fields. Gemma needs its extras and `text_config` nesting;
+     `load_config` reads the top level of `config.json` only. Read the real Gemma 3 1B
+     `config.json` and `modeling_gemma3.py` in the installed transformers before fixing the field
+     list.
+   - Layers: `rms_norm_gemma` and a GELU MLP. `swiglu_mlp` lost the reference's
+     `approximate_gelu` argument, and `linear` lost `bias`; add back what is needed.
+   - `load_config` today raises for what Gemma uses: nested per-layer rope dicts inside
+     `rope_parameters` or `rope_scaling`, `use_sliding_window: true`, and any `layer_types`
+     entry other than `full_attention`. S05 must relax each of those per `model_type`, and keep
+     rejecting them for `qwen3`.
+   - The model-level checks in `Qwen3ForCausalLM._checked_weights` and `_expected_shapes` are
+     Qwen3-specific; give the registry a per-model check rather than loosening Qwen3's.
+   - Gemma is gated: it needs `HF_TOKEN` in the environment (the script and `build_model` read
+     it with `hf_token_from_env`), and its `eos_token_id` is a list. Do not print the token.
+2. S07 (engine, model runner):
+   - Build `AttentionMetadata` for real (see the S03 to-do 3). `PagedRunner` in
+     `tests/model_helpers.py` shows the invariant and is test code only.
+   - `ModelConfig.max_position_embeddings` is the checkpoint's field (40960 for Qwen3-0.6B), not
+     the context length `FACTS.md` section 1 quotes (32,768). Decide `max_model_len` on purpose.
+   - Take the stop ids from `model.config.eos_token_ids`, not from the tokenizer's single
+     `eos_token_id`; for Qwen3-0.6B that is `[151645, 151643]`.
+   - The default MPS dtype is BF16, and the BF16 smoke test (`test_bf16_forward_runs_on_mps` in
+     `tests/test_qwen3.py`) measured a maximum difference of 0.0878 on a logit range of 7.346, a
+     fraction of 0.0120 (the bound is 0.2), so S07's golden ids are per device and dtype.
+   - `build_model` reads the weights on every call; load once and reuse the model.
+   - `Qwen3ForCausalLM.forward` ignores `block_tables` and `seq_lens` on the reference backend.
+3. S10 (Triton): `attention_backend="triton"` raises `NotImplementedError` naming S10 today, from
+   `_check_attention_backend` in `nanoserve/model/qwen3.py`; `build_model` and the constructor
+   both call that helper, so S10 relaxes it in one place. `forward` already takes `block_tables`
+   and `seq_lens` for the kernel.
+4. Parked minors from the S04 reviews, not fixed:
+   - `load_config` raises `OverflowError`, not `ValueError`, for a huge integer `rms_norm_eps`
+     (for example `10**400`), because `float(eps)` overflows after the check.
+   - For a Hub id, `build_model` downloads the files (`resolve_model_path`) before it can read
+     `model_type`, so an unsupported model still downloads first. Fetching `config.json` before
+     the snapshot would fix it.
+   - A tied checkpoint's duplicate `lm_head.weight` is moved to the device by `load_weights`
+     before the constructor drops it. The PR reviewer measured 622 MB in FP32 for Qwen3-0.6B,
+     which raises the load peak from about 2.4 GB to about 3.0 GB.
+   - Unexpected weight keys are ignored, as HF ignores them.
+   - The `device` fixture is duplicated in each test file, because importing it from a helper
+     module trips ruff F401 and F811.
+   - Two `_is_int` helpers with different acceptance rules (see risk 10).
+5. Parity is on demand only. The parity tests are deselected by default, need the 1.5 GB download
+   (`uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B`), and are not run in CI. No
+   `.github/workflows/parity.yml` nightly exists yet, although design section 6 describes one.
+   The Makefile target `test-parity` runs the gate locally. A missing checkpoint is a setup error with a non-zero exit, not a skip.
+6. CI platform: the CPU `torch.equal` test cases (the layer functions, the BF16 RMSNorm, and the
+   1-token prefill) passed on the Linux CI runner as well as on the Mac, per the PR #42 review and
+   its green `test` job. If a later torch or BLAS change breaks one, re-measure it (R11) and
+   record the new number in the comment; do not loosen a tolerance without a measurement.
+7. Tolerances come from one run per device on one machine (the fix wave saw two identical MPS
+   runs on this Mac; the PR body notes MPS values can vary slightly, and the 10 times margin is
+   there for that). A different Mac or torch version needs a re-measurement before a failure is
+   read as a bug.
+8. Not run in S04: CUDA, and BF16 or FP16 parity on the real model. S10 measures the T4 (FP16).
+
 ## Next session
 
-S04: loader, layers, Qwen3 forward, and Hugging Face parity (design row #5 = issue #6), so its
-branch is `feat/6-<slug>`. The roadmap row lists `nanoserve/model/{__init__,loader,layers,qwen3}.py`,
-`scripts/download_model.py`, `tests/test_parity.py`, and `tests/tiny_model.py`; the acceptance
-criteria on issue #6 are Qwen3 first-token logits matching Hugging Face in FP32 on MPS and CPU,
-and a tiny random Qwen3 for CI. The roadmap's cross-session interfaces also add
-`ModelConfig.eos_token_ids: list[int]` in S04, which issue #6 does not mention yet (see risk 4).
-First read this file, the S04 roadmap row, and the design sections it cites; write the S04 plan
-first with `superpowers:writing-plans`; branch from `main`. Every pytest command spells out
-`not parity`. The S04 parity gate itself uses the `parity` marker, and the HF parity tests are
-deselected by default, so the S04 plan must say how and where they are run (a command line `-m`
-replaces the default, so it names the marker itself). Each PR updates `docs/progress.yml` first,
-then runs `uv run python scripts/readme_sync.py`, then commits (a stale README fails the `readme`
-check). The model objects will call
-`paged_attention_reference(query, key, value, kv_cache, layer, meta, scale)` with `key` and
-`value` shaped `(tokens, num_kv_heads, head_dim)`.
+S05: Gemma 3 1B with a real sliding window (design row #6 = issue #7), so its branch is
+`feat/7-<slug>`. First read this file, the S05 row of the roadmap
+(`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`), the design sections that row cites,
+and issue #7. Then write the S05 plan with `superpowers:writing-plans`; branch from `main`. The
+S05 to-dos above list what the S04 code does not yet handle (Gemma's config extras, `text_config`
+nesting, `rms_norm_gemma`, the GELU MLP, nested rope parameters, sliding-window and layer-type
+checks, the gated download).
+
+Standing rules for the session:
+
+- Reviewers run on Opus at high effort, not extra-high (Sourav's instruction in S04, which
+  overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on Sonnet at high effort.
+- Every pytest command spells out `not parity` (a command-line `-m` replaces the default).
+  The parity gate is run by name: `uv run pytest -m "parity and not cuda" -rs
+  tests/test_parity.py` (`make test-parity`), after the weights are downloaded.
+- Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
+  then commits (a stale README fails the `readme` check).
+- The model objects call `paged_attention_reference(query, key, value, kv_cache, layer, meta,
+  scale)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`; how a sliding window
+  reaches attention is S05's decision.
