@@ -286,9 +286,11 @@ WINDOW_TOL = {
     ("mps", 513): 5e-4,
     ("mps", 640): 4e-4,
 }
-# Measured over the 640-token prefill and the 3 decode steps (contexts 640 to 643): CPU 5.3e-5
-# (at step 1; the four steps range 0, the prefill, to 5.3e-5); MPS 1.0e-4 (at step 1; the four
-# steps range 3.3e-5 to 1.0e-4).
+# Measured over the 640-token prefill and the 3 decode steps (contexts 640 to 643), unrounded:
+# CPU 5.34e-5 (at step 1; the four steps range 0, the prefill, to 5.34e-5); MPS 1.030e-4 (at
+# step 1; the four steps range 3.3e-5 to 1.030e-4; Apple M6, torch 2.15.0, transformers 5.22.2).
+# 1.030e-4 is above 1.0e-4, so ten times it is above 1e-3 and the smallest one-digit number at
+# least that is 2e-3 (the PR review's "1.0e-4, so 1e-3" used the rounded value).
 LONG_DECODE_TOL = {"cpu": 6e-4, "mps": 2e-3}
 # The attention scale is not covered by a mutant on the real model: the 1B's
 # ``query_pre_attn_scalar`` equals ``head_dim`` (both 256), so ``scalar ** -0.5`` and
