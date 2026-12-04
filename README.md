@@ -78,7 +78,7 @@ flowchart LR
 | Session | Goal | Status | PRs |
 |---|---|---|---|
 | S01 | Bootstrap repo, CI, SDLC, README framework | ✅ done | [#34](https://github.com/sourav-dhar/nanoserve/pull/34), [#35](https://github.com/sourav-dhar/nanoserve/pull/35) |
-| S02 | Config, utils, env report, tokenizer, streaming | ⏳ todo | — |
+| S02 | Config, utils, env report, tokenizer, streaming | 🚧 in progress | [#36](https://github.com/sourav-dhar/nanoserve/pull/36) |
 | S03 | Paged KV cache and reference attention | ⏳ todo | — |
 | S04 | Loader, layers, Qwen3 forward, HF parity | ⏳ todo | — |
 | S05 | Gemma 3 1B with real sliding window | ⏳ todo | — |
