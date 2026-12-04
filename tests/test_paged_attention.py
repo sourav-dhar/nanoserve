@@ -430,11 +430,17 @@ def test_sliding_window_boundary_matches_dense_oracle(window, name, hq, hkv, d, 
 
 
 @pytest.mark.parametrize("hq, hkv, d", WINDOW_HEAD_CASES, ids=WINDOW_HEAD_IDS)
-def test_window_at_least_context_equals_full_attention(hq, hkv, d):
-    specs = [(0, 12), (11, 1), (9, 7), (30, 1)]
+@pytest.mark.parametrize(
+    "specs",
+    [[(0, 12), (11, 1), (9, 7), (30, 1)], [(0, 12)]],
+    ids=["mixed_batch", "prefill_window_is_s_len"],
+)
+def test_sliding_window_at_least_context_equals_full_attention(specs, hq, hkv, d):
+    # The longest context is s_len for the last query, so the first window is exactly
+    # s_len (12 for the lone prefill: the last query's window just reaches key 0).
     longest = max(ctx + q for ctx, q in specs)
+    full = run(build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device="cpu"))
     for window in (longest, longest + 1, 4 * longest):
-        full = run(build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device="cpu"))
         batch = build_batch(specs, hq=hq, hkv=hkv, d=d, dtype=torch.float32, device="cpu")
         assert torch.equal(run_windowed(batch, window), full), f"window {window}"
 

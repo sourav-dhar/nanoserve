@@ -369,7 +369,7 @@ def test_rms_norm_gemma_differs_from_qwen_norm():
 GEGLU_TOL = {"cpu": 0, "mps": 2e-5}
 
 
-def hf_geglu_mlp(device: str = "cpu"):
+def hf_geglu_mlp():
     hf = Gemma3MLP(make_gemma_config())
     with torch.no_grad():
         for seed, proj in enumerate((hf.gate_proj, hf.up_proj, hf.down_proj), start=10):
@@ -391,14 +391,16 @@ def test_geglu_mlp_matches_hf_mlp(device):
 
 
 def test_geglu_uses_the_tanh_approximation():
-    """The exact GELU gives a result that HF's ``gelu_pytorch_tanh`` MLP rules out."""
+    """HF's config says tanh, and our function is far from the exact-GELU result."""
+    assert make_gemma_config().hidden_activation == "gelu_pytorch_tanh"
     x, expected, (gate_w, up_w, down_w) = hf_geglu_mlp()
     gelu = torch.nn.functional.gelu
     gate = torch.nn.functional.linear(x, gate_w)
     up = torch.nn.functional.linear(x, up_w)
     exact = torch.nn.functional.linear(gelu(gate, approximate="none") * up, down_w)
-    diff = (exact - expected).abs().max().item()
-    assert diff > 10 * max(GEGLU_TOL.values())
+    floor = 10 * max(GEGLU_TOL.values())
+    assert (exact - expected).abs().max().item() > floor
+    assert (exact - geglu_mlp(x, gate_w, up_w, down_w)).abs().max().item() > floor
 
 
 # Measured maximum absolute difference against HF: 0 for float32 and bfloat16 on CPU.
@@ -407,7 +409,8 @@ EMBED_DTYPES = [torch.float32, torch.bfloat16]
 
 @pytest.mark.parametrize("dtype", EMBED_DTYPES, ids=str)
 def test_scaled_embedding_matches_hf(dtype):
-    hf = Gemma3TextScaledWordEmbedding(VOCAB, HIDDEN, padding_idx=0, embed_scale=EMBED_SCALE)
+    # padding_idx=None: token 0 below is an ordinary row, not HF's padding row.
+    hf = Gemma3TextScaledWordEmbedding(VOCAB, HIDDEN, padding_idx=None, embed_scale=EMBED_SCALE)
     with torch.no_grad():
         hf.weight.copy_(0.2 * randn(VOCAB, HIDDEN, seed=20))
     hf = hf.to(dtype)
