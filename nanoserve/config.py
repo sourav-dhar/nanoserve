@@ -16,7 +16,7 @@ because multi-GPU is a non-goal.
 ``EngineConfig`` sizes the KV cache and the batch budgets, and ``SamplingParams`` controls
 how each request turns logits into tokens. Both validate their fields when they are built,
 so a bad value fails at construction and names the field. ``EngineConfig.from_env`` reads
-the settings listed in ``.env.example``; nothing in this module stores a secret.
+the engine settings listed in ``.env.example``; nothing in this module stores a secret.
 
 Importing this module touches no accelerator. Availability checks and the BF16 probe run
 only when the functions are called.
@@ -53,7 +53,9 @@ def resolve_device(preferred: str | None) -> str:
     if preferred is None or preferred == "auto":
         return next(device for device in DEVICES if _is_available(device))
     if preferred not in DEVICES:
-        raise ValueError(f"unknown device '{preferred}'; expected one of auto, cuda, mps, cpu")
+        raise ValueError(
+            f"unknown device {preferred!r}; expected one of auto, {', '.join(DEVICES)}"
+        )
     if not _is_available(preferred):
         raise ValueError(f"device '{preferred}' was requested but is not available")
     return preferred
@@ -82,7 +84,7 @@ def default_dtype(device: str) -> torch.dtype:
         return torch.bfloat16 if _mps_supports_bf16() else torch.float32
     if device == "cpu":
         return torch.float32
-    raise ValueError(f"unknown device '{device}'; expected one of cuda, mps, cpu")
+    raise ValueError(f"unknown device {device!r}; expected one of {', '.join(DEVICES)}")
 
 
 _ALLOWED_DTYPES: tuple[torch.dtype, ...] = (torch.float32, torch.float16, torch.bfloat16)
@@ -91,6 +93,13 @@ _ATTENTION_BACKENDS: tuple[str, ...] = ("reference", "triton")
 
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_int(name: str, value: object, *, optional: bool = False) -> None:
+    if optional and value is None:
+        return
+    if not _is_int(value):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
 
 
 def _env_text(name: str) -> str | None:
@@ -105,7 +114,8 @@ def _env_number(name: str, parse: Callable[[str], int | float]) -> int | float |
     try:
         return parse(value)
     except ValueError:
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+        kind = "an integer" if parse is int else "a number"
+        raise ValueError(f"{name} must be {kind}, got {value!r}") from None
 
 
 @dataclass
@@ -131,6 +141,10 @@ class EngineConfig:
     that device (see ``default_dtype``). A dtype passed explicitly is kept as given. After
     construction ``device`` is one of ``"cuda"``, ``"mps"``, ``"cpu"`` and ``dtype`` is one
     of ``float32``, ``float16``, ``bfloat16``.
+
+    The integer fields (``seed``, ``block_size``, ``max_num_seqs``, ``max_num_batched_tokens``,
+    ``max_model_len``, ``num_kv_blocks``) must be ``int``; a ``bool``, a float, or a string
+    raises ``ValueError``.
 
     Only ``preemption_mode="recompute"`` exists; ``"swap"`` raises ``ValueError``. The
     ``"triton"`` attention backend needs the resolved device to be ``"cuda"``; the check
@@ -163,7 +177,18 @@ class EngineConfig:
         if self.dtype is None:
             self.dtype = default_dtype(self.device)
         if self.dtype not in _ALLOWED_DTYPES:
-            raise ValueError(f"dtype must be one of float32, float16, bfloat16, got {self.dtype}")
+            raise ValueError(f"dtype must be one of float32, float16, bfloat16, got {self.dtype!r}")
+        for name in ("seed", "block_size", "max_num_seqs", "max_num_batched_tokens"):
+            _require_int(name, getattr(self, name))
+        for name in ("max_model_len", "num_kv_blocks"):
+            _require_int(name, getattr(self, name), optional=True)
+        if isinstance(self.gpu_memory_utilization, bool) or not isinstance(
+            self.gpu_memory_utilization, int | float
+        ):
+            # ValueError on purpose: every bad config value fails the same way.
+            raise ValueError(  # noqa: TRY004
+                f"gpu_memory_utilization must be a number, got {self.gpu_memory_utilization!r}"
+            )
         if self.block_size < 1:
             raise ValueError(f"block_size must be at least 1, got {self.block_size}")
         if self.max_num_seqs < 1:
@@ -201,8 +226,8 @@ class EngineConfig:
 
         An unset or empty variable means the field default. Overrides win over the
         environment, and the merged values are validated together in one construction.
-        An unknown override raises ``TypeError``, and a non-numeric value raises
-        ``ValueError`` naming the variable.
+        An unknown override raises ``TypeError``, and a value that does not parse as
+        an integer or number raises ``ValueError`` naming the variable.
         """
         env_values = {
             "model": _env_text("MODEL_ID"),
@@ -225,9 +250,11 @@ class SamplingParams:
     ``temperature == 0`` selects greedy decoding, in which case ``top_k`` and ``top_p`` are
     ignored. Otherwise the logits are divided by the temperature and then truncated to the
     ``top_k`` highest tokens (``-1`` disables this) and to the smallest set whose
-    cumulative probability reaches ``top_p`` (``1.0`` disables this, which is nucleus
-    sampling). ``stop`` holds strings that end generation and ``stop_token_ids`` holds
-    token ids that do; this class only validates them and does no matching.
+    cumulative probability reaches ``top_p``. A ``top_p`` below ``1.0`` keeps only that
+    smallest set (nucleus sampling), and ``1.0`` disables the cut. ``max_tokens`` and
+    ``top_k`` must be integers. ``stop`` holds strings that end generation and
+    ``stop_token_ids`` holds token ids that do; this class only validates them and does no
+    matching.
     """
 
     max_tokens: int = 128
@@ -244,6 +271,8 @@ class SamplingParams:
         return self.temperature == 0.0
 
     def __post_init__(self) -> None:
+        _require_int("max_tokens", self.max_tokens)
+        _require_int("top_k", self.top_k)
         if self.max_tokens < 1:
             raise ValueError(f"max_tokens must be at least 1, got {self.max_tokens}")
         if not (math.isfinite(self.temperature) and self.temperature >= 0.0):

@@ -40,11 +40,31 @@ def test_unknown_device_raises(bad):
         resolve_device(bad)
 
 
+def test_unknown_device_message_shows_the_value_with_its_type():
+    with pytest.raises(ValueError, match=r"unknown device 'gpu'"):
+        resolve_device("gpu")
+    with pytest.raises(ValueError, match=r"unknown device device\(type='cuda'\)"):
+        resolve_device(torch.device("cuda"))
+
+
 def test_default_dtype_cuda_without_native_bf16_is_fp32(monkeypatch):
     monkeypatch.setattr(config, "_cuda_has_native_bf16", lambda: False)  # T4, sm75
     assert default_dtype("cuda") is torch.float32
     monkeypatch.setattr(config, "_cuda_has_native_bf16", lambda: True)  # A100, sm80
     assert default_dtype("cuda") is torch.bfloat16
+
+
+def test_cuda_native_bf16_check_excludes_emulation(monkeypatch):
+    seen = {}
+
+    def fake(**kwargs):
+        seen.update(kwargs)
+        return False
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", fake)
+    assert config._cuda_has_native_bf16() is False
+    # torch defaults to including_emulation=True, which would make a T4 report BF16.
+    assert seen["including_emulation"] is False
 
 
 def test_default_dtype_mps_follows_bf16_support(monkeypatch):
@@ -56,7 +76,7 @@ def test_default_dtype_mps_follows_bf16_support(monkeypatch):
 
 def test_default_dtype_cpu_and_unknown():
     assert default_dtype("cpu") is torch.float32
-    with pytest.raises(ValueError, match="auto"):
+    with pytest.raises(ValueError, match="unknown device 'auto'; expected one of cuda, mps, cpu"):
         default_dtype("auto")
 
 
@@ -123,10 +143,24 @@ def test_engine_config_unavailable_device_raises(cpu_only):
         ({"gpu_memory_utilization": 0.0}, "gpu_memory_utilization"),
         ({"gpu_memory_utilization": 1.5}, "gpu_memory_utilization"),
         ({"num_kv_blocks": 0}, "num_kv_blocks"),
-        ({"preemption_mode": "swap"}, "swap"),
+        ({"gpu_memory_utilization": math.nan}, "gpu_memory_utilization"),
+        ({"preemption_mode": "swap"}, "not implemented"),  # R3
+        ({"preemption_mode": "bogus"}, "preemption_mode must be 'recompute', got 'bogus'"),
         ({"attention_backend": "flash"}, "attention_backend"),
-        ({"attention_backend": "triton"}, "triton"),  # resolved device is cpu
+        ({"attention_backend": "triton"}, "needs device 'cuda'"),  # R4; resolved device is cpu
         ({"dtype": torch.float64}, "dtype"),
+        ({"dtype": "bfloat16"}, "got 'bfloat16'"),
+        # Integer fields reject bool, non-integer numbers, and strings, all as ValueError.
+        ({"block_size": True}, "block_size must be an integer"),
+        ({"block_size": 16.0}, "block_size must be an integer"),
+        ({"block_size": "16"}, "block_size must be an integer"),
+        ({"max_num_seqs": 2.5}, "max_num_seqs must be an integer"),
+        ({"max_num_batched_tokens": False}, "max_num_batched_tokens must be an integer"),
+        ({"max_model_len": 1.5}, "max_model_len must be an integer"),
+        ({"num_kv_blocks": True}, "num_kv_blocks must be an integer"),
+        ({"seed": 1.5}, "seed must be an integer"),
+        ({"gpu_memory_utilization": "0.9"}, "gpu_memory_utilization must be a number"),
+        ({"gpu_memory_utilization": True}, "gpu_memory_utilization must be a number"),
     ],
 )
 def test_engine_config_rejects_invalid(cpu_only, kwargs, match):
@@ -158,7 +192,17 @@ def test_from_env_overrides_are_validated(cpu_only):
 
 def test_from_env_bad_number_names_the_variable(cpu_only, monkeypatch):
     monkeypatch.setenv("NANOSERVE_MAX_NUM_SEQS", "many")
-    with pytest.raises(ValueError, match="NANOSERVE_MAX_NUM_SEQS"):
+    with pytest.raises(ValueError, match="NANOSERVE_MAX_NUM_SEQS must be an integer"):
+        EngineConfig.from_env()
+
+
+def test_from_env_says_integer_for_int_variables_and_number_for_floats(cpu_only, monkeypatch):
+    monkeypatch.setenv("NANOSERVE_BLOCK_SIZE", "16.0")
+    with pytest.raises(ValueError, match="NANOSERVE_BLOCK_SIZE must be an integer, got '16.0'"):
+        EngineConfig.from_env()
+    monkeypatch.delenv("NANOSERVE_BLOCK_SIZE")
+    monkeypatch.setenv("NANOSERVE_GPU_MEMORY_UTILIZATION", "high")
+    with pytest.raises(ValueError, match="NANOSERVE_GPU_MEMORY_UTILIZATION must be a number"):
         EngineConfig.from_env()
 
 
@@ -177,9 +221,14 @@ def test_sampling_params_greedy():
         ({"top_p": 1.01}, "top_p"),
         ({"top_k": 0}, "top_k"),
         ({"top_k": -2}, "top_k"),
+        ({"top_k": 2.5}, "top_k must be an integer"),
+        ({"top_k": True}, "top_k must be an integer"),
+        ({"max_tokens": 1.5}, "max_tokens must be an integer"),
+        ({"max_tokens": True}, "max_tokens must be an integer"),
         ({"stop": "\n"}, "stop"),  # a bare string would become per-character stops
         ({"stop": [""]}, "stop"),
         ({"stop_token_ids": [-1]}, "stop_token_ids"),
+        ({"stop_token_ids": [True]}, "stop_token_ids"),
     ],
 )
 def test_sampling_params_reject_invalid(kwargs, match):
