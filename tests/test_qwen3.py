@@ -89,16 +89,17 @@ def assert_close(actual: torch.Tensor, expected: torch.Tensor, tol: float) -> No
 # ---------------------------------------------------------------------------------------
 # logits against HF
 
-# Measured maximum absolute difference against HF (tied / untied): on CPU 0 / 0 for 1 token
-# (a one-token softmax is exact), 3.6e-7 / 4.5e-7 for 5, 8.3e-7 / 7.2e-7 for 17; on MPS
-# 1.2e-6 / 1.4e-6 for 1, 1.7e-6 / 1.7e-6 for 5, 3.6e-6 / 4.1e-6 for 17.
+# Measured maximum absolute difference against HF (tied / untied; tiny eps 1e-5, re-measured
+# per R11 after the eps change): on CPU 0 / 0 for 1 token (a one-token softmax is exact),
+# 3.0e-7 / 4.8e-7 for 5, 9.5e-7 / 3.9e-7 for 17; on MPS 2.4e-6 / 2.2e-6 for 1, 1.7e-6 /
+# 2.4e-6 for 5, 2.9e-6 / 3.1e-6 for 17.
 PREFILL_TOL = {
     ("cpu", 1): 0,
     ("cpu", 5): 5e-6,
-    ("cpu", 17): 9e-6,
-    ("mps", 1): 2e-5,
-    ("mps", 5): 2e-5,
-    ("mps", 17): 5e-5,
+    ("cpu", 17): 1e-5,
+    ("mps", 1): 3e-5,
+    ("mps", 5): 3e-5,
+    ("mps", 17): 4e-5,
 }
 
 
@@ -113,8 +114,8 @@ def test_prefill_logits_match_hf(length, tie, device, checkpoints, hf_models):
 
 
 # Measured maximum over the five steps (18, 15, then the decodes at 33, 34, 35), tied / untied:
-# CPU 3.3e-6 / 3.7e-6; MPS 4.2e-6 / 5.0e-6.
-CHUNKED_TOL = {"cpu": 4e-5, "mps": 6e-5}
+# CPU 3.2e-6 / 3.0e-6; MPS 8.0e-6 / 4.7e-6.
+CHUNKED_TOL = {"cpu": 4e-5, "mps": 8e-5}
 
 
 def test_chunked_prefill_then_decode_matches_hf(tie, device, checkpoints, hf_models):
@@ -129,9 +130,9 @@ def test_chunked_prefill_then_decode_matches_hf(tie, device, checkpoints, hf_mod
         assert_close(actual, expected, CHUNKED_TOL[device])
 
 
-# Measured maximum over the three sequences, tied / untied: CPU 4.9e-6 / 4.1e-6; MPS 3.8e-6 /
-# 4.1e-6.
-MIXED_TOL = {"cpu": 5e-5, "mps": 5e-5}
+# Measured maximum over the three sequences, tied / untied: CPU 4.4e-6 / 3.8e-6; MPS 4.5e-6 /
+# 6.2e-6.
+MIXED_TOL = {"cpu": 5e-5, "mps": 7e-5}
 
 
 def test_mixed_batch_matches_hf(tie, device, checkpoints, hf_models):
@@ -151,9 +152,9 @@ def test_mixed_batch_matches_hf(tie, device, checkpoints, hf_models):
         assert_close(actual[seq_id], hf_last_logits(hf_models[tie], ids), MIXED_TOL[device])
 
 
-# Measured maximum over the three sequences, tied / untied: CPU 8.6e-6 / 7.3e-6; MPS 4.5e-6 /
-# 3.9e-6.
-MID_BLOCK_TOL = {"cpu": 9e-5, "mps": 5e-5}
+# Measured maximum over the three sequences, tied / untied: CPU 5.4e-6 / 6.9e-6; MPS 6.3e-6 /
+# 7.8e-6.
+MID_BLOCK_TOL = {"cpu": 7e-5, "mps": 8e-5}
 
 
 def test_mixed_batch_with_a_chunk_resuming_mid_block_matches_hf(
@@ -176,9 +177,9 @@ def test_mixed_batch_with_a_chunk_resuming_mid_block_matches_hf(
         assert_close(actual[seq_id], hf_last_logits(hf_models[tie], ids), MID_BLOCK_TOL[device])
 
 
-# Measured maximum over the prefill and the decode step, tied / untied: CPU 4.1e-6 / 3.9e-6;
-# MPS 3.3e-6 / 4.1e-6.
-INDEPENDENCE_TOL = {"cpu": 5e-5, "mps": 5e-5}
+# Measured maximum over the prefill and the decode step, tied / untied: CPU 2.9e-6 / 2.6e-6;
+# MPS 5.2e-6 / 4.3e-6.
+INDEPENDENCE_TOL = {"cpu": 3e-5, "mps": 6e-5}
 
 
 def test_logits_do_not_depend_on_batch_composition(tie, device, checkpoints):
@@ -197,8 +198,8 @@ def test_logits_do_not_depend_on_batch_composition(tie, device, checkpoints):
     assert_close(decode_beside, decode_alone, INDEPENDENCE_TOL[device])
 
 
-# Measured maximum absolute difference, tied / untied: CPU 9.5e-7 / 7.2e-7; MPS 4.6e-6 / 4.3e-6.
-SELECT_TOL = {"cpu": 1e-5, "mps": 5e-5}
+# Measured maximum absolute difference, tied / untied: CPU 8.3e-7 / 9.5e-7; MPS 5.1e-6 / 4.3e-6.
+SELECT_TOL = {"cpu": 1e-5, "mps": 6e-5}
 
 
 def test_compute_logits_selects_rows(tie, device, checkpoints, hf_models):
@@ -480,8 +481,8 @@ def test_forward_rejects_other_device_type(checkpoints):
 # build_model
 
 
-# Measured maximum absolute difference against HF: 8.3e-7.
-BUILD_MODEL_TOL = 9e-6
+# Measured maximum absolute difference against HF: 7.2e-7.
+BUILD_MODEL_TOL = 8e-6
 
 
 def test_build_model_from_checkpoint_dir(checkpoints, hf_models):

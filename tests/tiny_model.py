@@ -24,13 +24,14 @@ TINY_DIMS: dict[str, int | float] = {
     "num_key_value_heads": 2,
     "head_dim": 16,
     "max_position_embeddings": 256,
-    "rms_norm_eps": 1e-6,
+    "rms_norm_eps": 1e-5,
     "rope_theta": 54321.0,
 }
 """Every dimension differs from every other, so a layer that reads the wrong one fails.
 
 The rope theta is neither HF's default (10000.0), nor the reference's (1_000_000.0), nor the
-real model's.
+real model's. The ``rms_norm_eps`` (1e-5) is not the 1e-6 that the loader, HF and the real
+model all default to, so a forward that hard-codes the default fails.
 """
 
 _GROUP_SIZE = TINY_DIMS["num_attention_heads"] // TINY_DIMS["num_key_value_heads"]

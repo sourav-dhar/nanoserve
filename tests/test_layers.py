@@ -61,13 +61,14 @@ def assert_close(actual: torch.Tensor, expected: torch.Tensor, tol: float) -> No
 # rms_norm
 
 RMS_SHAPES = [(5, HIDDEN), (5, HQ, HEAD_DIM)]  # the second is the per-head QK-Norm shape
-# Measured maximum absolute difference against HF in float32 (fixed seeds): 0 on CPU for both
-# shapes; on MPS 0 for (5, 48) and 3.6e-7 for (5, 6, 16).
+# Measured maximum absolute difference against HF in float32 (fixed seeds, tiny eps 1e-5): 0 on
+# CPU for both shapes; on MPS 2.4e-7 for both (with the earlier eps of 1e-6: 0 for (5, 48) and
+# 3.6e-7 for (5, 6, 16)). Re-measured after the eps change (R11).
 RMS_TOL = {
     ("cpu", (5, HIDDEN)): 0,
     ("cpu", (5, HQ, HEAD_DIM)): 0,
-    ("mps", (5, HIDDEN)): 0,
-    ("mps", (5, HQ, HEAD_DIM)): 4e-6,
+    ("mps", (5, HIDDEN)): 3e-6,
+    ("mps", (5, HQ, HEAD_DIM)): 3e-6,
 }
 
 

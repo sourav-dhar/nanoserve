@@ -108,6 +108,15 @@ def test_rope_theta_from_both_formats(tmp_path: pathlib.Path, style: str) -> Non
     assert load_config(path).rope_theta == 12345.5
 
 
+def test_tiny_rms_norm_eps_is_carried_into_the_config(tmp_path: pathlib.Path) -> None:
+    # The tiny eps differs from the 1e-6 default (the loader's, HF's and the real model's), so
+    # a loader that stores a constant instead of the file's value fails here.
+    assert TINY_DIMS["rms_norm_eps"] == 1e-5
+    cfg = load_config(write_tiny_checkpoint(tmp_path))
+    assert cfg.rms_norm_eps == TINY_DIMS["rms_norm_eps"]
+    assert cfg.rms_norm_eps != 1e-6
+
+
 def test_integer_rope_theta_loads_as_float(write_config: Callable[..., pathlib.Path]) -> None:
     theta = load_config(write_config(rope_theta=1000000)).rope_theta
     assert theta == 1_000_000.0
