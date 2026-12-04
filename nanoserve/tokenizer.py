@@ -1,0 +1,64 @@
+"""The tokenizer surface: text to token ids, the chat template, and token ids back to text.
+
+We wrap Hugging Face's fast tokenizer rather than reimplement byte-pair encoding. A streaming
+engine needs one more piece on top of it, an incremental detokenizer, because a BPE token
+boundary is not a character boundary. Decoding a single token id in isolation can produce a
+replacement character in the middle of a multi-byte glyph, so the engine must hold back text
+until the glyph is complete.
+
+This module imports ``transformers`` only and does no device work.
+"""
+
+from __future__ import annotations
+
+from transformers import AutoTokenizer, PreTrainedTokenizerBase
+
+
+class Tokenizer:
+    """A thin wrapper over a Hugging Face fast tokenizer.
+
+    ``encode`` and ``apply_chat_template`` cover input and ``decode`` covers output. The chat
+    template is the model's own (Qwen3 and Gemma 3 ship different ones), read from its
+    tokenizer config.
+
+    Attributes:
+        hf: The underlying Hugging Face tokenizer.
+        eos_token_id: The single EOS id the tokenizer reports, or None. Stopping on the full
+            set of EOS ids is the model config's job, not this class's.
+        pad_token_id: The tokenizer's pad id, or the EOS id only when the tokenizer has no pad
+            id. A pad id of 0 is a real id and is kept.
+    """
+
+    def __init__(self, model_id_or_path: str, trust_remote_code: bool = False) -> None:
+        # transformers 5 returns a TokenizersBackend here, so we type it by its base class.
+        self.hf: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
+            model_id_or_path, trust_remote_code=trust_remote_code
+        )
+        self.eos_token_id: int | None = self.hf.eos_token_id
+        pad_token_id = self.hf.pad_token_id
+        self.pad_token_id: int | None = self.eos_token_id if pad_token_id is None else pad_token_id
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        """Encode ``text`` to token ids."""
+        return self.hf.encode(text, add_special_tokens=add_special_tokens)
+
+    def apply_chat_template(
+        self, messages: list[dict[str, str]], add_generation_prompt: bool = True
+    ) -> list[int]:
+        """Render a chat message list to token ids using the model's own template."""
+        # return_dict=False keeps the plain list of ids; transformers 5 otherwise returns a
+        # BatchEncoding.
+        return self.hf.apply_chat_template(
+            messages,
+            add_generation_prompt=add_generation_prompt,
+            tokenize=True,
+            return_dict=False,
+        )
+
+    def decode(self, token_ids: list[int], skip_special_tokens: bool = True) -> str:
+        """Decode token ids to text, leaving the text's spacing exactly as the tokens give it."""
+        return self.hf.decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=False,
+        )

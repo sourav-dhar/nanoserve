@@ -1,0 +1,30 @@
+import pytest
+
+from nanoserve.tokenizer import Tokenizer
+from tests.tiny_tokenizer import build_tiny_tokenizer
+
+
+@pytest.fixture
+def tok(tmp_path) -> Tokenizer:
+    return Tokenizer(str(build_tiny_tokenizer(tmp_path)))
+
+
+def test_special_token_ids(tok):
+    assert tok.eos_token_id == 1
+    assert tok.pad_token_id == 0  # the reference's `pad or eos` returned 1 here
+
+
+def test_encode_decode_roundtrip(tok):
+    text = "A€B café, naïve"
+    assert tok.decode(tok.encode(text, add_special_tokens=False)) == text
+    assert tok.encode("café", add_special_tokens=False) == [260, 104]
+
+
+def test_decode_skips_special_tokens(tok):
+    assert tok.decode([*tok.encode("hi", add_special_tokens=False), tok.eos_token_id]) == "hi"
+
+
+def test_apply_chat_template_returns_token_ids(tok):
+    ids = tok.apply_chat_template([{"role": "user", "content": "hi"}])
+    assert isinstance(ids, list) and all(isinstance(i, int) for i in ids)
+    assert ids == tok.encode("<|user|>hi\n<|assistant|>", add_special_tokens=False)
