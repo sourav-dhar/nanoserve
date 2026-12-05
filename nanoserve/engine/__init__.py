@@ -7,7 +7,13 @@ from nanoserve.engine.async_engine import (
     RequestSpec,
 )
 from nanoserve.engine.errors import InvalidRequestError
-from nanoserve.engine.llm_engine import LLM, EngineError, EngineGenerators, LLMEngine
+from nanoserve.engine.llm_engine import (
+    LLM,
+    EngineError,
+    EngineGenerators,
+    EngineStats,
+    LLMEngine,
+)
 from nanoserve.engine.model_runner import ModelRunner, ModelRunnerOutput
 from nanoserve.engine.sampler import (
     SamplingMetadata,
@@ -23,6 +29,7 @@ __all__ = [
     "EngineDeadError",
     "EngineError",
     "EngineGenerators",
+    "EngineStats",
     "InvalidRequestError",
     "LLMEngine",
     "ModelRunner",

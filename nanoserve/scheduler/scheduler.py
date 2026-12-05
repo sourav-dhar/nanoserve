@@ -55,10 +55,15 @@ class ScheduledSequence:
 
 @dataclass
 class SchedulerOutput:
-    """What one scheduling step decided: who runs, and how many sequences were evicted."""
+    """What one scheduling step decided: who runs, and how many sequences were evicted.
+
+    ``num_discarded_tokens`` is the sum of ``num_computed_tokens`` over the sequences evicted
+    this step: the KV entries thrown away that the recompute must rebuild.
+    """
 
     scheduled: list[ScheduledSequence] = field(default_factory=list)
     num_preempted: int = 0
+    num_discarded_tokens: int = 0
 
     @property
     def is_empty(self) -> bool:
@@ -238,8 +243,11 @@ class Scheduler:
         if seq in self.waiting:
             self.waiting.remove(seq)
 
-    def _preempt(self, seq: Sequence) -> None:
+    def _preempt(self, seq: Sequence) -> int:
         """Evict a running sequence, keeping its output, and put it first in ``waiting``.
+
+        Returns the number of KV tokens thrown away (``num_computed_tokens`` before the
+        reset), which the recompute has to rebuild.
 
         The table is freed before ``reset_for_recompute`` (which refuses a sequence that
         still holds blocks), and the sequence goes to the front, so it is admitted before
@@ -247,10 +255,12 @@ class Scheduler:
         ``seq`` out of ``running`` (it is in neither queue when this is called); this method
         only puts it into ``waiting``.
         """
+        discarded = seq.num_computed_tokens  # read before reset_for_recompute zeroes it
         if seq.block_table is not None:
             seq.block_table.free()
         seq.reset_for_recompute()
         self.waiting.appendleft(seq)
+        return discarded
 
     # --- the scheduling step ---
     def schedule(self) -> SchedulerOutput:
@@ -306,7 +316,8 @@ class Scheduler:
             chunk = min(seq.num_tokens_to_process, budget)
             need = table.blocks_needed_to_add(chunk)
             while need > allocator.num_free_blocks and policy.enable_preemption and unprocessed:
-                self._preempt(unprocessed.pop())  # the newest running sequence
+                # The newest running sequence goes.
+                output.num_discarded_tokens += self._preempt(unprocessed.pop())
                 output.num_preempted += 1
 
             if need <= allocator.num_free_blocks:
@@ -331,7 +342,7 @@ class Scheduler:
                     "evicted, so the pool is smaller than admission assumed"
                 )
             else:
-                self._preempt(seq)
+                output.num_discarded_tokens += self._preempt(seq)
                 output.num_preempted += 1
             is_oldest = False
 
