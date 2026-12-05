@@ -117,10 +117,12 @@ def sample_sharegpt(
 ) -> list[WorkItem]:
     """Sample ``num_requests`` distinct prompts from the ShareGPT file at ``path``.
 
-    Raises ``ValueError`` when the file's sha256 differs from ``expected_sha256`` (pass ``None``
-    to skip the check, as the tests do for their fixture) and when fewer than ``num_requests``
-    entries pass the filters.
+    Raises ``ValueError`` when ``num_requests`` is below 1, when the file's sha256 differs from
+    ``expected_sha256`` (pass ``None`` to skip the check, as the tests do for their fixture) and
+    when fewer than ``num_requests`` entries pass the filters.
     """
+    if num_requests < 1:
+        raise ValueError(f"num_requests must be at least 1, got {num_requests}")
     if expected_sha256 is not None:
         verify_sha256(path, expected_sha256)
     with open(path, encoding="utf-8") as handle:

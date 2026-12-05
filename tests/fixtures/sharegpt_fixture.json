@@ -247,6 +247,61 @@
   ]
  },
  {
+  "id": "multi_3turn",
+  "conversations": [
+   {
+    "from": "human",
+    "value": "what is a dog today"
+   },
+   {
+    "from": "gpt",
+    "value": "a dog is a loyal pet"
+   },
+   {
+    "from": "human",
+    "value": "and what about a horse or a bird now"
+   }
+  ]
+ },
+ {
+  "id": "multi_4turn",
+  "conversations": [
+   {
+    "from": "human",
+    "value": "name two big animals"
+   },
+   {
+    "from": "gpt",
+    "value": "a whale and an elephant"
+   },
+   {
+    "from": "human",
+    "value": "ok"
+   },
+   {
+    "from": "gpt",
+    "value": "x"
+   }
+  ]
+ },
+ {
+  "id": "gptfirst",
+  "conversations": [
+   {
+    "from": "gpt",
+    "value": "how can i help you today"
+   },
+   {
+    "from": "human",
+    "value": "tell me a short story"
+   }
+  ]
+ },
+ {
+  "id": "drop_no_conversations",
+  "title": "no conversations key"
+ },
+ {
   "id": "drop_one_turn",
   "conversations": [
    {

@@ -28,7 +28,13 @@ them), and five ``drop_*`` entries that each break one filter."""
 WORDS = str.split
 """The test encoder: one token per word."""
 NORMAL = 17
+EXTRA = 3
+"""``multi_3turn``, ``multi_4turn`` (a last turn that differs from turn 1 in length) and
+``gptfirst`` (turn 0 is from ``gpt``): kept by vLLM, which looks at turns 0 and 1 only."""
 KEEP_WORDS = 2
+KEPT = NORMAL + EXTRA + KEEP_WORDS
+"""Entries that survive under the word-count encoder."""
+SHORT = NORMAL + EXTRA
 SEED = 7
 
 
@@ -38,7 +44,9 @@ def fixture_entries() -> list[dict]:
 
 def ids_of(items: list[WorkItem]) -> list[str]:
     """Map sampled items back to the fixture ids through their prompts."""
-    by_prompt = {e["conversations"][0]["value"]: e["id"] for e in fixture_entries()}
+    by_prompt = {
+        e["conversations"][0]["value"]: e["id"] for e in fixture_entries() if "conversations" in e
+    }
     return [by_prompt[item.prompt] for item in items]
 
 
@@ -95,19 +103,19 @@ def test_sample_leaves_global_random_untouched():
 
 
 def test_filters_follow_vllm():
-    items = sample(NORMAL + KEEP_WORDS)
+    items = sample(KEPT)
     got = set(ids_of(items))
     assert not {i for i in got if i.startswith("drop_")}
     # The boundary cases are kept: prompt of exactly 1024, total of exactly 2048, 4-word prompt.
     assert {"keep_prompt_1024_words", "keep_total_2048_words", "normal_16"} <= got
-    assert len(items) == NORMAL + KEEP_WORDS
+    assert len(items) == KEPT
     with pytest.raises(ValueError):
-        sample(NORMAL + KEEP_WORDS + 1)  # nothing else survives
+        sample(KEPT + 1)  # nothing else survives
 
 
 def test_max_tokens_is_reference_reply_length():
     by_id = {e["id"]: e for e in fixture_entries()}
-    items = sample(NORMAL + KEEP_WORDS)
+    items = sample(KEPT)
     for entry_id, item in zip(ids_of(items), items, strict=True):
         conversation = by_id[entry_id]["conversations"]
         assert item.prompt == conversation[0]["value"]
@@ -116,13 +124,39 @@ def test_max_tokens_is_reference_reply_length():
         assert item.max_tokens == len(conversation[1]["value"].split())
 
 
+def test_only_turns_zero_and_one_are_used():
+    """vLLM reads turns 0 and 1 of any entry with at least two turns, whoever speaks first."""
+    by_id = {e["id"]: e for e in fixture_entries() if "conversations" in e}
+    assert len(by_id["multi_3turn"]["conversations"]) == 3
+    assert len(by_id["multi_4turn"]["conversations"]) == 4
+    assert by_id["gptfirst"]["conversations"][0]["from"] == "gpt"
+    for seed in (0, SEED):
+        reference = vllm_reference_ids(seed)
+        assert {"multi_3turn", "multi_4turn", "gptfirst"} <= set(reference)
+        items = dict(zip(ids_of(sample(KEPT, seed=seed)), sample(KEPT, seed=seed), strict=True))
+        assert list(items) == reference
+    for entry_id in ("multi_3turn", "multi_4turn"):
+        turns = by_id[entry_id]["conversations"]
+        # The last turn is deliberately not the same length as turn 1, so reading it would show.
+        assert len(turns[-1]["value"].split()) != len(turns[1]["value"].split())
+        assert items[entry_id].max_tokens == len(turns[1]["value"].split())
+    assert items["gptfirst"].prompt == by_id["gptfirst"]["conversations"][0]["value"]
+    assert "drop_no_conversations" not in items
+
+
 def test_takes_the_first_n_of_the_shuffle():
     assert ids_of(sample(5)) == vllm_reference_ids(SEED)[:5]
 
 
+@pytest.mark.parametrize("num_requests", [0, -1])
+def test_num_requests_below_one_raises(num_requests):
+    with pytest.raises(ValueError, match="num_requests"):
+        sample(num_requests)
+
+
 def test_too_few_entries_raises():
     with pytest.raises(ValueError, match="fewer than"):
-        sample(NORMAL + KEEP_WORDS + 1)
+        sample(KEPT + 1)
 
 
 def test_sha256_mismatch_raises():
@@ -185,26 +219,31 @@ def test_workload_meta_fields():
 def test_pinned_constants():
     assert SHAREGPT_REPO == "anon8231489123/ShareGPT_Vicuna_unfiltered"
     assert SHAREGPT_FILE == "ShareGPT_V3_unfiltered_cleaned_split.json"
-    assert len(SHAREGPT_REVISION) == 40
-    assert len(sharegpt.SHAREGPT_SHA256) == 64
+    assert SHAREGPT_REVISION == "192ab2185289094fc556ec8ce5ce1e8e587154ca"
+    assert (
+        sharegpt.SHAREGPT_SHA256
+        == "35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4"
+    )
 
 
 def test_fixture_normal_entries_pass_under_the_tiny_tokenizer(tmp_path):
     build_engine_tokenizer(tmp_path)
     encode = tokenizer_encoder(str(tmp_path))
     # Under characters-as-tokens the two short-word entries (8 and 5 characters) are long enough
-    # and the four entries of 1000+ words are over the limits, so 19 entries survive.
-    items = sample(NORMAL + 2, encode=encode)
+    # and the four entries of 1000+ words are over the limits, so SHORT + 2 entries survive.
+    items = sample(SHORT + 2, encode=encode)
     got = set(ids_of(items))
     assert {f"normal_{k:02d}" for k in range(NORMAL)} <= got
-    assert got - {f"normal_{k:02d}" for k in range(NORMAL)} == {
-        "drop_short_prompt",
-        "drop_short_reply",
-    }
+    assert {"multi_3turn", "multi_4turn", "gptfirst"} <= got
+    assert got - {f"normal_{k:02d}" for k in range(NORMAL)} - {
+        "multi_3turn",
+        "multi_4turn",
+        "gptfirst",
+    } == {"drop_short_prompt", "drop_short_reply"}
     # One id per character in the tiny tokenizer.
     assert all(item.prompt_len == len(item.prompt) for item in items)
     with pytest.raises(ValueError):
-        sample(NORMAL + 3, encode=encode)
+        sample(SHORT + 3, encode=encode)
 
 
 def test_tokenizer_encoder_keeps_special_tokens(monkeypatch):
@@ -250,5 +289,5 @@ def test_download_verifies_the_hash(monkeypatch):
 def test_matches_vllm_reference_order():
     for seed in (0, 1, SEED, 12345):
         reference = vllm_reference_ids(seed)
-        assert len(reference) == NORMAL + KEEP_WORDS
+        assert len(reference) == KEPT
         assert ids_of(sample(len(reference), seed=seed)) == reference
