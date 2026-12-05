@@ -250,7 +250,10 @@ def _placeholder_table() -> str:
         "| Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |",
         "|---|---|---|---|---|",
         f"| nanoserve | any | {NOT_MEASURED} | {NOT_MEASURED} | {_PLACEHOLDER_SOURCE} |",
-        f"| vLLM | same GPU, same model | {NOT_MEASURED} | {NOT_MEASURED} | {_PLACEHOLDER_SOURCE} |",
+        (
+            f"| vLLM | same GPU, same model | {NOT_MEASURED} | {NOT_MEASURED} "
+            f"| {_PLACEHOLDER_SOURCE} |"
+        ),
     ]
     return "\n".join(rows) + "\n"
 

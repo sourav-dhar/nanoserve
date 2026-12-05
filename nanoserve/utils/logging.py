@@ -135,8 +135,8 @@ def git_state(directory: Path | None = None) -> tuple[str | None, bool | None]:
     file, ``False`` when it exits 0 with no output, so untracked files (result files) do not
     count. Both parts are ``None`` when git is missing, fails, or times out, and when the
     commit cannot be read (a repository with no commit yet), in which case ``git status`` is
-    not run. The dirty check does not go through ``_run``, which would turn the empty output of a clean tree into
-    ``None``.
+    not run. The dirty check does not go through ``_run``, which would turn the empty output of
+    a clean tree into ``None``.
     """
     from_env = os.environ.get(_COMMIT_ENV)
     if from_env:

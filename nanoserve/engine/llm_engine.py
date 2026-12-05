@@ -306,17 +306,17 @@ class LLMEngine:
 
         Call it between steps. Allocated blocks are ``total - free``; no block is shared
         between tables in this engine, so that equals the sum of the live tables' lengths.
+        Only running sequences hold a table (admission creates it, ``_preempt`` and
+        ``free_finished`` drop it), so the sum goes over ``scheduler.running``.
         """
         total = self.allocator.num_blocks
         free = self.allocator.num_free_blocks
         allocated = total - free
         utilization: float | None = None
         if allocated > 0:
-            computed = sum(
-                seq.num_computed_tokens
-                for seq in self._seqs.values()
-                if seq.block_table is not None
-            )
+            # Prefix sharing (a later session) would make ``total - free`` differ from the sum of
+            # the table lengths, so this formula must become refcount-aware then.
+            computed = sum(seq.num_computed_tokens for seq in self.scheduler.running)
             utilization = computed / (allocated * self.config.block_size)
         return EngineStats(
             kv_blocks_total=total,
@@ -527,8 +527,9 @@ class LLM:
         passed to the engine as they are (no second BOS). ``chat_template_kwargs`` (for example
         ``{"enable_thinking": False}``) goes to the template for every chat of the batch. A
         tokenizer without a chat template, or a ``chat_template_kwargs`` that is not a dict or
-        has a non-string key or names a reserved key (``nanoserve.tokenizer.RESERVED_TEMPLATE_KWARGS``),
-        raises ``ValueError`` before anything is queued.
+        has a non-string key or names a reserved key
+        (``nanoserve.tokenizer.RESERVED_TEMPLATE_KWARGS``), raises ``ValueError`` before anything
+        is queued.
         """
         params = self._params_per_prompt(len(messages_list), sampling_params)
         tokenizer = self.engine.tokenizer

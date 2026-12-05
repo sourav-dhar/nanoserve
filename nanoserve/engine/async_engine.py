@@ -237,8 +237,9 @@ class AsyncEngine:
     are delivered, so a client that saw its stream end never reads older stats; the event loop
     only reads the reference and never calls the engine. Before ``start`` it is the snapshot
     taken in ``__init__``. A failure while building a snapshot is fatal on purpose, like a
-    raising ``step()``: the engine thread fails every group and exits. ``engine_info`` describes the engine's settings (every field of
-    ``EngineConfig`` and ``kv_budget_bytes``, JSON-safe), also taken in ``__init__``.
+    raising ``step()``: the engine thread fails every group and exits. ``engine_info`` describes
+    the engine's settings (every field of ``EngineConfig`` and ``kv_budget_bytes``, JSON-safe),
+    also taken in ``__init__``.
     """
 
     def __init__(self, engine: LLMEngine) -> None:
@@ -283,7 +284,7 @@ class AsyncEngine:
 
     @property
     def engine_info(self) -> dict[str, object]:
-        """A copy of the engine's settings: every ``EngineConfig`` field plus ``kv_budget_bytes``."""
+        """A copy of the engine's settings: ``EngineConfig`` fields plus ``kv_budget_bytes``."""
         return copy.deepcopy(self._engine_info)
 
     @property

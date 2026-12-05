@@ -105,7 +105,10 @@ def test_check_returns_2_for_overlapping_markers(tmp_path, kind, first, second):
 
 
 def test_adjacent_pairs_with_no_gap_still_render():
-    readme = "<!-- BEGIN:progress -->\nold\n<!-- END:progress --><!-- BEGIN:results -->\nold\n<!-- END:results -->\n"
+    readme = (
+        "<!-- BEGIN:progress -->\nold\n<!-- END:progress -->"
+        "<!-- BEGIN:results -->\nold\n<!-- END:results -->\n"
+    )
     out = render_sections(readme, {"progress": "a", "results": "b"})
     assert out == (
         "<!-- BEGIN:progress -->\na\n<!-- END:progress --><!-- BEGIN:results -->\nb\n"

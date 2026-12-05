@@ -210,10 +210,12 @@ make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf"
 The other options, such as `--seed`, `--warmup`, `--slo-ttft-ms`, `--slo-tpot-ms`,
 `--request-timeout` (600 s by default) and `--overwrite`, are listed by
 `uv run python -m bench.run_ours --help`. The server's log goes to `artifacts/bench/server.log`.
-Each request holds one connection open, so the shell's open-file limit must exceed the number of
-requests per point by at least 72 (8 for the poller and a margin of 64). A macOS shell defaults
-to a limit of 256. The harness stops before the point and prints the value to use when the limit
-is too low, for example:
+Each request holds one connection open, so the open-file limit must exceed the number of
+requests per point by at least 72 (8 for the poller and a margin of 64). The check reads the
+process's soft limit. On the Apple M6 Mac used here shells report 1048576, while launchd's default
+soft limit (`launchctl limit maxfiles`) is 256, so a process started outside a shell can get 256;
+run `ulimit -n` to see yours. The harness stops before the point and prints the value to use when
+the limit is too low, for example:
 
 ```bash
 ulimit -n 4096    # in the same shell, before make bench

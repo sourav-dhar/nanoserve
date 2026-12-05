@@ -202,7 +202,8 @@ def _number(value: Any) -> str:
 def print_point(point: dict[str, Any]) -> None:
     print(
         f"rate {_rate_text(point['request_rate'])}: {point['num_ok']}/{point['num_requests']} ok, "
-        f"{_number(point['output_throughput'])} tok/s, p95 TTFT {_number(point['ttft_ms_p95'])} ms, "
+        f"{_number(point['output_throughput'])} tok/s, "
+        f"p95 TTFT {_number(point['ttft_ms_p95'])} ms, "
         f"{_number(point['duration_s'])} s",
         flush=True,
     )

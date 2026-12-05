@@ -24,7 +24,8 @@ from urllib.parse import quote
 import yaml
 
 # ``bench.report`` lives in the repository root, so a run as ``python scripts/readme_sync.py``
-# (where only ``scripts/`` is on the path) puts the root on the path, as make_tiny_checkpoint.py does.
+# (where only ``scripts/`` is on the path) puts the root on the path, as make_tiny_checkpoint.py
+# does.
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

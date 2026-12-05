@@ -28,6 +28,9 @@ so a harness that counted chunks as tokens would be caught:
   forever (bytes keep arriving, so only a bound on the whole request ends it);
 * ``http500``: HTTP 500 before any stream;
 * ``hang``: one text chunk, then silence.
+
+``FakeBench(hang_side_reads=True)`` makes ``GET /v1/models`` and ``GET /health`` answer only
+after ``HANG_SIDE_DELAY`` seconds (long past a test's patched side timeout).
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ MODEL_ID = "fake-model"
 SLOW_DELAY = 0.3
 EMPTY_FIRST_DELAY = 0.2
 TRICKLE_GAP = 0.1
+HANG_SIDE_DELAY = 1.0  # longer than the tests' patched side timeout, short enough to stop fast
 ERROR_MESSAGE = "engine exploded"
 
 
@@ -113,6 +117,8 @@ class FakeBench:
     ``scripts`` maps a prompt to a kind. ``health`` is a list of ``/health`` answers: the n-th
     call (from 0) gets entry n, the last entry repeats; a dict is a 200 body, an int is a bare
     status code. ``bodies`` collects the JSON of every completions request, in arrival order.
+    With ``hang_side_reads`` the two side endpoints (``/v1/models``, ``/health``) hang for
+    ``HANG_SIDE_DELAY`` seconds before answering.
     """
 
     def __init__(
@@ -120,8 +126,10 @@ class FakeBench:
         scripts: dict[str, str] | None = None,
         *,
         health: list[dict[str, Any] | int] | None = None,
+        hang_side_reads: bool = False,
     ) -> None:
         self.scripts = scripts or {}
+        self.hang_side_reads = hang_side_reads
         self.health = health if health is not None else [{"status": "ok"}]
         self.bodies: list[dict[str, Any]] = []
         self.health_calls = 0
@@ -143,9 +151,13 @@ class FakeBench:
         return StreamingResponse(stream, media_type="text/event-stream")
 
     async def _models(self, request: Request) -> Response:
+        if self.hang_side_reads:
+            await asyncio.sleep(HANG_SIDE_DELAY)
         return JSONResponse({"object": "list", "data": [{"id": MODEL_ID, "object": "model"}]})
 
     async def _health(self, request: Request) -> Response:
+        if self.hang_side_reads:
+            await asyncio.sleep(HANG_SIDE_DELAY)
         entry = self.health[min(self.health_calls, len(self.health) - 1)]
         self.health_calls += 1
         if isinstance(entry, int):

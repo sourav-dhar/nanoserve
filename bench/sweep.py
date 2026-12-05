@@ -109,7 +109,8 @@ def check_open_files(num_items: int) -> None:
     """Raise ``OpenFileLimitError`` when the soft open-file limit cannot hold the point.
 
     A point opens one connection per request plus ``POOL_HEADROOM`` for the poller, and
-    ``OPEN_FILE_MARGIN`` more are kept free. macOS shells default to a soft limit of 256.
+    ``OPEN_FILE_MARGIN`` more are kept free. The check reads this process's soft limit, which
+    can differ from the shell's (see the README, "Benchmark it").
     """
     soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
     needed = num_items + POOL_HEADROOM + OPEN_FILE_MARGIN

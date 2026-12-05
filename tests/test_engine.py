@@ -54,7 +54,7 @@ SPECIAL_IDS = {0, 1, 9, 11, 12, 13}  # decode to "" (the default special set of 
 
 @pytest.fixture(scope="module", params=["qwen3", "gemma3"])
 def arch_ckpt(request, tmp_path_factory):
-    """``(arch, path)`` of a tiny checkpoint written with ``CHECKPOINT_SEED`` and default EOS ids."""
+    """``(arch, path)`` of a tiny checkpoint written with ``CHECKPOINT_SEED``, default EOS ids."""
     arch = request.param
     path = write_tiny_engine_checkpoint(
         tmp_path_factory.mktemp(arch), arch=arch, seed=CHECKPOINT_SEED
@@ -189,6 +189,8 @@ def test_step_logs_python_ints_at_debug(arch_ckpt, caplog, monkeypatch):
         payload = json.loads(line.removeprefix("step "))
         assert not {"level", "event", "logger"} & payload.keys()
         assert "num_prefill" not in payload and "num_decode" not in payload
+        assert "num_discarded_tokens" in payload
+        assert type(payload["num_discarded_tokens"]) is int
         assert all(type(value) in (int, float) for value in payload.values())
 
     # At INFO nothing is logged, and the isEnabledFor guard means log_step is not even called

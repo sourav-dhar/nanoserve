@@ -12,7 +12,8 @@ Definitions:
   count is a failure and is named "length mismatch".
 * TTFT is the first text chunk minus the send time. A request with ``done`` and no text
   chunk at all (the final chunk and ``[DONE]`` arrive together) takes ``end_time`` minus the
-  send time instead; this is an approximation, and such a request has no TPOT. TTFT, TPOT, inter-chunk gap and E2E percentiles are over ok requests only. TPOT is
+  send time instead; this is an approximation, and such a request has no TPOT. TTFT, TPOT,
+  inter-chunk gap and E2E percentiles are over ok requests only. TPOT is
   (E2E - TTFT) / (completion_tokens - 1) and is None for a request with one token or fewer.
   The inter-chunk gaps are the differences between successive ``text_times`` of each
   request, pooled across requests.

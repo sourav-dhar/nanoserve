@@ -42,7 +42,7 @@ from tests.engine_helpers import assert_drained, run_request, tiny_config
 
 
 async def within[T](seconds: float, awaitable: Awaitable[T]) -> T:
-    """Await ``awaitable`` for at most ``seconds``; a timeout fails the test with a clear message."""
+    """Await ``awaitable`` for at most ``seconds``; a timeout fails the test with a message."""
     scope = asyncio.timeout(seconds)
     try:
         async with scope:
@@ -404,7 +404,7 @@ class UvicornServer:
             app,
             host="127.0.0.1",
             port=0,
-            log_config=None,  # uvicorn's dictConfig would reconfigure logging for the whole test run
+            log_config=None,  # uvicorn's dictConfig would reconfigure logging for the whole run
             log_level="warning",
             lifespan="on",
             timeout_graceful_shutdown=5,

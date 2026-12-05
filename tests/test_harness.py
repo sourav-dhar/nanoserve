@@ -323,6 +323,18 @@ async def test_read_health_of_a_200_without_json_is_an_empty_dict():
             assert await within(TIMEOUT, read_health(client, server.url)) == {}
 
 
+async def test_side_reads_that_hang_end_at_the_side_timeout(monkeypatch):
+    """A hung ``/health`` is None and a hung ``/v1/models`` is a RuntimeError, not a stall."""
+    monkeypatch.setattr(harness, "SIDE_TIMEOUT", 0.3)
+    with UvicornServer(FakeBench(hang_side_reads=True).app) as server:
+        async with httpx.AsyncClient() as client:
+            start = time.perf_counter()
+            assert await within(TIMEOUT, read_health(client, server.url)) is None
+            with pytest.raises(RuntimeError, match="cannot read"):
+                await within(TIMEOUT, served_model(client, server.url))
+            assert time.perf_counter() - start < 2.0
+
+
 async def test_served_model_without_a_model_raises():
     async def models(request):
         return JSONResponse({"object": "list", "data": []})

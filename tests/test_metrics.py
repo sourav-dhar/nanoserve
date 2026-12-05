@@ -315,7 +315,8 @@ def test_duration_runs_to_the_end_of_a_timed_out_request():
 
 
 def test_duration_of_unfinished_failure_uses_last_known_time():
-    # A hand-built record with no end time falls back to the latest of send, first text and text arrivals (here 7.0) stands in.
+    # A hand-built record with no end time: the latest of send, first text and text arrivals
+    # (here 7.0) stands in for it.
     stuck = make_record(
         send_time=1.0,
         first_text_time=2.0,

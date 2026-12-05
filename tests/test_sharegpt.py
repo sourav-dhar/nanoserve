@@ -57,7 +57,7 @@ def sample(num: int, *, seed: int = SEED, encode=WORDS) -> list[WorkItem]:
 
 
 def vllm_reference_ids(seed: int) -> list[str]:
-    """vLLM v0.34.0 ``ShareGPTDataset`` written out longhand (global ``random``, words as tokens)."""
+    """vLLM v0.34.0 ``ShareGPTDataset`` written out longhand (global ``random``, word tokens)."""
     data = [e for e in fixture_entries() if "conversations" in e and len(e["conversations"]) >= 2]
     state = random.getstate()
     try:

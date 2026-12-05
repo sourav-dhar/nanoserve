@@ -418,8 +418,9 @@ def test_preempted_sequence_is_not_readmitted_in_the_same_step():
 def test_preemption_with_chunking_off_recomputes_whole():
     # The contention trio again, with chunked prefill off and a budget of 30: admission
     # needs a budget of P + M - 1 = 20 tokens for a request (preemption is on, so a
-    # recompute re-prefills everything), and the three prompts of 9 fit one step together. When c is evicted its
-    # recompute is admitted whole, sized prompt plus the tokens it kept, and samples at once.
+    # recompute re-prefills everything), and the three prompts of 9 fit one step together. When c
+    # is evicted its recompute is admitted whole, sized prompt plus the tokens it kept, and
+    # samples at once.
     scheduler = make_scheduler(
         num_blocks=6, max_model_len=200, max_num_batched_tokens=30, enable_chunked_prefill=False
     )

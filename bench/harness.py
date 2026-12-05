@@ -110,7 +110,10 @@ def _error_text(error: Any) -> str:
 
 
 def _apply_event(record: RequestRecord, event: Any, arrived: float) -> None:
-    """Fold one JSON event, read at time ``arrived``, into ``record``; a malformed one is an error."""
+    """Fold one JSON event, read at time ``arrived``, into ``record``.
+
+    A malformed event is an error.
+    """
     if not isinstance(event, dict):
         record.error = record.error or "malformed event"
         return
