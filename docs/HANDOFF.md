@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 2026-12-05: S01 to S06 are done and merged. Next is S07.
+State as of 2026-12-05: S01 to S07 are done and merged. Next is S08.
 
 ## State
 
@@ -24,19 +24,32 @@ State as of 2026-12-05: S01 to S06 are done and merged. Next is S07.
   rewrote this file and set S05 to done.
 - S06 merged as two PRs. PR #46 (squash commit `90e1905`) closed issue #8: the scheduler (the
   policy, the sequence state machine, admission control, and `schedule()`). PR #47 (squash commit
-  `49cd96e`) closed issue #9: the batched sampler with per-request seeds. This close-out PR #48
-  (`Refs #8, #9`) rewrites this file and sets S06 to done in `docs/progress.yml`.
-- Test counts on `main` at `49cd96e` (this branch adds docs only), run for this PR:
-  - `make check` passes: `uv run pytest -m "not mps and not cuda and not parity"` gives 1174
-    passed, 1 skipped, 298 deselected, plus lint, format, and the README check. The skip is the
-    sampler's wrong-device-generator case, which needs a second device type.
-  - `uv run pytest -m "mps and not parity" -rs`: 273 passed, 1 skipped, 1199 deselected. The
-    skip is the float64 sampler case (MPS has no float64).
-  - `make test-parity` (needs both downloaded checkpoints): 24 passed, no skips, in about 39 s
-    in this run (a second run of the controller took about 41 s). The 298 deselected tests in
-    the first line are the 274 MPS tests (273 passed and 1 skipped) and these 24. The 24 are 2
-    models x (3 first-token cases + 1 greedy decode) x 2 devices, plus the Gemma window tests (3
-    prefill lengths + 1 long decode) x 2 devices.
+  `49cd96e`) closed issue #9: the batched sampler with per-request seeds. Its close-out PR #48
+  (`Refs #8, #9`) rewrote this file and set S06 to done in `docs/progress.yml`.
+- S07 merged as PR #49 (squash commit `c05b735`, 2026-12-05) and closed issue #10: the engine
+  step loop (`ModelRunner`, `OutputProcessor` with stop-string hold-back, `LLMEngine`, and the
+  offline `LLM`), the widened `check_stop`, `AttentionMetadata.from_context_slots`, and golden
+  greedy ids for both real models on CPU and MPS. This close-out PR #50 (`Refs #10`) rewrites this
+  file and sets S07 to done in `docs/progress.yml`.
+- Test counts on `main` at `c05b735` (this branch adds docs only), run for this PR on the Apple M6
+  (torch 2.15.0, transformers 5.22.2), next to the S06 baseline at `4bde3ff` (the S06 close-out
+  commit), which was run in a scratch worktree with `uv run --extra dev` (pytest lives in the
+  `dev` extra):
+
+  | Command | S06 baseline (`4bde3ff`) | S07 (`c05b735`) |
+  |---|---|---|
+  | `make test` (`not mps and not cuda and not parity`) | 1174 passed, 1 skipped, 298 deselected in 7.57 s | 1662 passed, 1 skipped, 317 deselected in 13.01 s |
+  | `make test-mps` (`mps and not parity`) | 273 passed, 1 skipped, 1199 deselected in 4.68 s | 280 passed, 1 skipped, 1699 deselected in 5.37 s |
+  | `make test-golden` (`parity and not cuda`, `tests/test_golden.py`) | does not exist | 12 passed, 6 deselected in 32.34 s |
+  | `make test-parity` (`tests/test_parity.py`) | 24 passed, about 39 s (S06 handoff) | 24 passed in 37.03 s |
+
+  - `make check` passes at `c05b735` (lint, format, the 1662-test run in 11.12 s, and the README
+    check). S07 adds 488 tests to the CPU gate and 7 to the MPS gate. The 317 deselected are the
+    281 MPS tests (280 passed and 1 skipped), the 24 parity tests, and the 12 golden tests (S06:
+    274 and 24). The CPU skip is the sampler's wrong-device-generator case, which needs a second
+    device type; the MPS skip is the float64 sampler case (MPS has no float64).
+  - The 24 parity tests are 2 models x (3 first-token cases + 1 greedy decode) x 2 devices, plus
+    the Gemma window tests (3 prefill lengths + 1 long decode) x 2 devices.
 - The S03 GQA regression was proven: with the fix reverted to `key.shape[2]`, 13 of the 16
   selected attention tests fail with a matmul shape error. The 3 that pass are the group size 1
   cases, where the wrong axis gives the same answer.
@@ -248,6 +261,127 @@ State as of 2026-12-05: S01 to S06 are done and merged. Next is S07.
     - A finite float64 value outside the float32 range becomes infinity after `.float()`, then
       NaN in the softmax, and `multinomial` raises after an earlier group has drawn: this is
       the PR #47 review's repro, and why only float32, float16, and bfloat16 are accepted.
+- S07 evidence, from the session ledger, the task, cleanup, and fix-wave reports, the two PR
+  reviews, and the comments in the tests (Apple M6, torch 2.15.0, transformers 5.22.2; the
+  Linux CI runner runs the tiny-checkpoint tests only).
+  - What merged: plan `docs/superpowers/plans/2026-12-05-s07-engine-step-loop.md`; code in
+    `nanoserve/engine/{model_runner,sequence,llm_engine}.py` (new), `nanoserve/engine/__init__.py`
+    and `nanoserve/__init__.py` (exports); golden ids in `tests/golden/` (four JSON files); the
+    tests `tests/test_{engine,engine_pressure,engine_setup,engine_helpers,llm,model_runner,
+    output_processor,golden}.py`, `tests/engine_helpers.py`, and additions to
+    `tests/test_{sequence,paged_attention,package}.py`. The PR changed 29 files, 8766 lines added
+    and 28 removed. Files outside the roadmap row, and why: `nanoserve/scheduler/request.py`
+    (`check_stop` takes the EOS list; `mark_stop_string`), `nanoserve/attention/
+    paged_attention.py` (`from_context_slots`, S03 to-do 3), `scripts/record_golden.py` (the
+    recording must be reproducible), `Makefile` (`test-golden`), `tests/engine_helpers.py` (tiny
+    checkpoints with a matching 97-id tokenizer), and the one-line type-hint change in
+    `tests/model_helpers.py` (`PagedRunner` keys are `Hashable`).
+  - Gates, all run on the Mac: `test_stops_on_any_eos_id` and `test_stop_string_across_deltas`
+    (`tests/test_engine.py`), and the golden ids (`tests/test_golden.py`, `make test-golden`).
+    Issue #10's three acceptance criteria are those three.
+  - Reviews, all Opus at high effort. Tasks 1, 2, 3, 4, 6, 8, and 9 were clean at their first
+    review. Tasks 5, 7, and 7b each had one Important finding and one fix round, then a clean
+    re-review: Task 5, an MPS tolerance of 1e-5 where the measurement was exactly 0 (it is now
+    `torch.equal`); Task 7, the Hugging Face oracle and the chunked-prefill test ran on a tied
+    tiny Gemma that repeats one token (R4); Task 7b, no test pinned that healthy rows are
+    re-sampled with their own generators after a fault. The whole-branch review (given only the
+    diff, issue #10's criteria, and the Review Focus) found 0 Critical, 0 Important, and 9
+    Minor, verdict merge. The fix wave (`4b4c863`) fixed minors 1, 2, 3, 5, 6, and 9; the
+    scoped re-review found all six addressed. Minors 4, 7, and 8 were deferred (see the S07
+    to-dos and rulings). The review's own checks: an 80-workload differential fuzz of batched
+    against solo runs (greedy and seeded stochastic requests, stop strings, `ignore_eos`, pools of
+    6 to 14 blocks, budgets of 3 to 9, `max_num_seqs` 1 to 5; 0 mismatches), and 12 random
+    stop strings of 2 to 5 characters on real Qwen3 text (none leaked).
+  - Mutants (each applied alone, seen failing, reverted), by task:
+    - Task 1: 5, all killed (first list element only, `== last token`, `ignore_eos` not applied
+      to the list, `mark_stop_string` leaving `length`, and overwriting an abort).
+    - Task 2: 4, all killed on CPU and MPS (the first `q` slots, reversed sequence order, a slice
+      one too wide, and one too narrow).
+    - Task 3: 7 on the fixtures, all killed; one variant (the oracle reading row 0) is
+      equivalent, because `logits_to_keep=1` leaves one row.
+    - Task 4: 11 killed (no hold-back, no flush on `length`, matching in the delta only, matching
+      before the flush text is added, stop not beating `length`, first stop instead of leftmost,
+      `fail` emitting held text, the stop token decoded, no flush after a match, the shortest
+      hold, `record_finish` removed). One survives as an equivalent mutant: holding a suffix
+      that equals a whole stop string (`<=` for `<`), because such a suffix is already a match
+      and is cut before the hold length is computed.
+    - Task 5: 8 killed, plus 3 in the fix round (row offset from sampling lengths only, the
+      `num_tokens` check removed, every sequence sampled).
+    - Task 6: 12 killed (tokenizer EOS, first EOS id only, `if seed:`, a generator rebuilt per
+      call, processor registered before the scheduler, abort without releasing the generator or
+      the processor state, `max_model_len` unchecked, no vocabulary check, encode without special
+      tokens, the caller's config mutated, the budget constant read at import).
+    - Task 7: 7 killed (advance skipped for non-sampling rows, `free_finished` missing, advance
+      before execute, tokenizer EOS only, first EOS id only, stop token text emitted, `sample`
+      with no rows). The fix round added two sliding-window mutants against the Gemma oracle and
+      chunked tests (window `None` on every layer; the window mask using the chunk-local row
+      index): both fail the Gemma tests.
+    - Task 7b: 13 killed with no survivor (no `free_finished`; no generator release on finish,
+      failure, and abort; no processor cleanup on abort; the advance loop not skipping aborted
+      rows; healthy rows dropped; token appended before the fault check; `isfinite(x).all(-1)`;
+      `if seed:` for the engine and for the request; a failed request left in `_seqs` or not
+      aborted in the scheduler). The fix round added two (healthy rows re-sampled with the shared
+      generator, or with a misaligned generator list), both killed by
+      `test_healthy_rows_are_resampled_with_their_own_generators`.
+    - Task 8: 4 killed (finish-order results, text from `decode(output_ids)`, no rollback on a
+      failed add, raising before draining; the last survived a first draft of its test).
+    - Task 9: 3 killed (one id changed in a golden file; Gemma recorded with a doubled BOS; the
+      recorder stopping on the tokenizer EOS only). The third survived its first test, which
+      checked only the fresh engine run, so the test now checks the stored case too.
+    - Cleanup pass: 15 killed (a wrong printable range, `itemsize` hard-coded, a conditional
+      `kv_budget_bytes` field, the abort wrapper removed, generators keyed by seed, four fuzz
+      mutants, and six recorder and golden-test mutants).
+    - Fix wave: 2 killed (the processor decoding an EOS token; `step` not releasing a finished
+      request's generator). The whole-branch review ran its own in a scratch copy: processor
+      given only the first EOS id, the tokenizer EOS added to the list, no hold-back, held text
+      dropped at finish, and the shared-generator re-sample.
+  - The CPU tiny-model fuzz in the repo: `test_step_protocol_no_hang_fuzz` runs 30 seeded cases
+    (aborts, one NaN row, a step cap of 400, block accounting after every step); the stop-string
+    fuzz `test_stop_string_fuzz_with_stop_ids_and_held_chunks` runs 150 cases. A Task 4
+    reviewer's own probe ran 5000 cases against the processor with 0 mismatches.
+  - Model runner measurements (max absolute difference over the full vocabulary; 3 identical
+    runs):
+
+    | Against | CPU Qwen3 / Gemma | MPS Qwen3 / Gemma | Bound (CPU / MPS) |
+    |---|---|---|---|
+    | `PagedRunner` (a different block scatter) | 0 / 0 | 0 / 0 | `torch.equal` |
+    | Hugging Face (FP32, eager, same device) | 1.8e-6 / 2.4e-6 | 3.1e-6 / 3.2e-6 | 3e-5 / 4e-5 |
+
+    - The MPS file was run 8 times in all (3 measuring runs and 5 more in the fix round): every
+      run was bit-equal to `PagedRunner`. The mixed batch is not bit-equal to Hugging Face on
+      CPU, unlike the prefill-only cases of S05, so the CPU Hugging Face bound is not 0.
+    - In the fix round, a CPU difference of up to 7.2e-7 appeared against `PagedRunner.step`
+      for a non-sampling sequence between sampling ones, because `step` projects the chunk's
+      row too (a 3-row head against a 2-row head). With the same head rows the difference is
+      exactly 0, so that oracle projects the sampling rows only.
+  - The HF oracle for the engine (tiny models, CPU FP32, `test_engine_matches_hf_greedy`): the
+    smallest gap between the top-1 and top-2 logits along the greedy path over the oracle
+    prompts is 0.0283 for Qwen3 and 0.0480 for the untied Gemma, so no rounding can flip a
+    token; the three oracle prompts give 8, 7, and 6 distinct tokens (Qwen3) and 9, 7, and 8
+    (Gemma) of 12, and the test asserts at least 6. The first gate prompts, on a tied Gemma,
+    measured gaps of 0.0192 and 0.0764 and a Gemma that repeats one token: no tied checkpoint
+    probed (0 of 600 runs) gave four distinct leading tokens, and the final review saw 0 of 24.
+  - Golden ids (Qwen3-0.6B and Gemma 3 1B, CPU FP32 and MPS BF16). Every CPU case matches
+    Hugging Face `generate(do_sample=False)` over its whole output, so `hf_match_len` is 24
+    for both models (the shortest case is the Gemma chat, 16 ids). Block use in the recording:
+    at most 72 blocks for Gemma and 33 for Qwen3 against a pool of 128, so nothing is
+    preempted. MPS against CPU: the Gemma ids are identical in all six cases. Qwen3 departs at
+    id 5 of `short-1` and at id 9 of `long-chunked` (BF16 against FP32); the review measured the
+    FP32 top-1 to top-2 gaps at those two positions as 0.024 and 0.144, near-ties, so the
+    departures are rounding and not an engine bug recorded into the MPS files. The other three
+    Qwen3 cases are identical on both devices. Recording times (two engine runs plus Hugging
+    Face on CPU): Qwen3 2.9 s and 2.4 s, then 4.1 s; Gemma 6.1 s and 4.2 s, then 6.6 s; MPS
+    1.7 s and 1.5 s (Qwen3) and 2.2 s and 2.0 s (Gemma). The cleanup pass re-recorded both CPU
+    files into a scratch directory with the final recorder (12.3 s and 21.7 s wall) and they
+    were key-for-key identical to the committed ones, so the files were not re-recorded.
+  - Python cost of the runner (not a measurement of this session's code on a GPU): a Task 5
+    reviewer measured 0.41 ms per 2048-token context for rebuilding each sequence's context
+    slots in Python every step.
+  - Import time: `import nanoserve` takes about 1.35 s since `nanoserve/__init__.py` imports
+    the engine (about 0.44 s `transformers`, 0.63 s `torch`; a Task 8 reviewer's measurement).
+  - CI on PR #49 (the final state seen): `lint`, `test`, `readme`, and `gitleaks` green, and the
+    `ci` and `secrets` runs on `main` after the merge succeeded. Not run in S07: CUDA, and BF16
+    or FP16 on the real models outside the golden recordings.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
   (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
   `LICENSE`, `NOTICE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the design and plans under
@@ -256,10 +390,13 @@ State as of 2026-12-05: S01 to S06 are done and merged. Next is S07.
   `nanoserve/tokenizer.py`, `nanoserve/kv/`, `nanoserve/attention/`, `scripts/env_report.py`,
   `nanoserve/model/` (`__init__.py`, `loader.py`, `layers.py`, `base.py`, `qwen3.py`,
   `gemma3.py`), `scripts/download_model.py`, `nanoserve/scheduler/{__init__,policy,request,
-  scheduler}.py`, `nanoserve/engine/{__init__,sampler}.py`, `tests/tiny_model.py`,
-  `tests/model_helpers.py`, `tests/scheduler_helpers.py`, and
-  `tests/test_{tiny_model,loader,layers,qwen3,gemma3,parity}.py` and
-  `tests/test_{scheduler_policy,sequence,scheduler,scheduler_schedule,sampler}.py`. The real
+  scheduler}.py`, `nanoserve/engine/{__init__,sampler,sequence,model_runner,llm_engine}.py`,
+  `scripts/record_golden.py`, `tests/golden/` (four JSON files), `tests/tiny_model.py`,
+  `tests/model_helpers.py`, `tests/scheduler_helpers.py`, `tests/engine_helpers.py`, and
+  `tests/test_{tiny_model,loader,layers,qwen3,gemma3,parity}.py`,
+  `tests/test_{scheduler_policy,sequence,scheduler,scheduler_schedule,sampler}.py`, and
+  `tests/test_{engine,engine_pressure,engine_setup,engine_helpers,llm,model_runner,
+  output_processor,golden}.py`. The real
   weights live in `./models/` (`Qwen__Qwen3-0.6B`, and `google__gemma-3-1b-it` at about 2.04
   GB), which is gitignored; `.env` is gitignored too.
 - Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
@@ -280,6 +417,11 @@ Use ISSUE numbers, not design row numbers, in branch names (`feat/<issue#>-<slug
 |---|---|
 | #N for N = 0 to 17 (bootstrap is #0, baseline results is #17) | #N+1 (#1 to #18) |
 | #18 (website) | moved to v1.0-companion as `[S22]`, issue #28 |
+
+Sessions done so far, with their design rows and issues: S06 is rows #7 and #8, so issues #8
+(PR #46) and #9 (PR #47); S07 is row #9, so issue #10, merged by PR #49 (squash commit `c05b735`,
+issue closed), with its close-out PR #50 (`Refs #10`). S08 is rows #10 and #11, so issues #11 and
+#12 (checked with `gh issue view`); S09 is row #12.
 
 Later milestones have no design row number:
 
@@ -814,7 +956,124 @@ Decisions made during the S06 session:
     were split in A4. Nothing in S06 carries the `parity` marker, and `tests/conftest.py` was
     not touched.
 
-## Interfaces now frozen for S07 to S09
+Rulings from the S07 plan (D1 to D12), as they landed in the code:
+
+- D1 `Sequence` stays in `nanoserve/scheduler/request.py`; no fork and no re-export.
+  `nanoserve/engine/sequence.py` holds `RequestOutput` and `OutputProcessor`, the same split as
+  the reference tree. Reason: one class, one home (S06 to-do 1).
+- D2 `AsyncEngine` is S08. The roadmap's cross-session list names it under `nanoserve.engine`,
+  but its engine thread is design row #10's "engine loop off the event loop". S07 ships
+  `LLMEngine`, `LLM`, and `RequestOutput`; `nanoserve/__init__.py` exports those plus
+  `EngineConfig` and `SamplingParams`; `__version__` is untouched. It was flagged for Sourav in
+  the plan and in the PR text, and the PR merged under that text.
+- D3 `check_stop` takes `int | Collection[int] | None`. An `int` is a one-element set, so the S06
+  tests and `FakeEngine` keep working; `str`, `bytes`, `bytearray`, `bool` entries, and
+  non-ints raise `ValueError` before any state change. New `mark_stop_string()` finishes as
+  `stop` unless the sequence was aborted, so a stop string completing on the last token wins
+  over `length`. Reason: the EOS list is the model's, and the engine, not the scheduler, knows
+  about stop strings.
+- D4 `max_model_len` defaults to the checkpoint's `max_position_embeddings` (40960 for
+  Qwen3-0.6B, 32768 for Gemma 3 1B; `FACTS.md` quotes 32,768 for Qwen3, the model card's native
+  context). An explicit larger value raises. The engine works on a `dataclasses.replace` copy,
+  and `RequestTooLargeError` replaces the reference's `prompt >= max_model_len` check. If wrong:
+  Qwen3 accepts prompts past the 32,768 its card promises.
+- D5 Pool sizing: an explicit `num_kv_blocks` is kept; otherwise `compute_num_kv_blocks` over
+  the free bytes, which are `torch.cuda.mem_get_info()[0]` on CUDA (after the weights are
+  loaded) and the named constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB) on MPS and CPU, where no
+  reliable free-memory query exists. The constant is read at call time and logged in
+  `engine_ready`; a test pins the sizing's bytes per token to `KVCache.bytes_per_token()`.
+  Consequence: on CPU and MPS `gpu_memory_utilization` scales the constant, not the device, so
+  a long request can fail with a pool-size `RequestTooLargeError` below `max_model_len`.
+- D6 Stop ids are exactly `model_config.eos_token_ids`; the tokenizer's single `eos_token_id` is
+  never consulted, and an empty list raises `ValueError` at construction (no silent default).
+  `stop_token_ids` and prompt ids at or above `vocab_size` raise in `add_request`. The loader
+  merges `generation_config.json` ids first and `config.json`'s after, so a test that wants an
+  exact list rewrites both files.
+- D7 Stop strings: the order in the `OutputProcessor` interface above. The text of a token that
+  ends a request by EOS or `stop_token_ids` is never decoded into the output (this follows
+  OpenAI and was reported to match vLLM; not verified here, and S11's text diffs must watch it).
+  The search runs only after the detokenizer is flushed, because the detokenizer itself holds
+  text back (probe: `add_token(260)` then EOS gives `''`, and `flush()` then gives
+  `'caf�'`), so searching earlier would leak the start of a stop string. Deferred to S08
+  with a risk entry: the S02 cap on a held window of lone continuation bytes or a literal U+FFFD,
+  and a token-id prompt that ends mid-glyph.
+- D8 Failure: `_seqs` maps a request id to its live sequence, because `scheduler.abort` returns
+  a bool and processor state is keyed by `seq_id`. A non-finite logits row fails only that
+  request: on a `ValueError` from `sample`, `bad = ~isfinite(logits.max(-1).values)` (a row with
+  some `-inf` entries and a finite maximum is legal, probed on CPU and MPS, where
+  `isfinite(x).all(-1)` would wrongly flag it); with no bad row the error propagates as an
+  engine bug. Each bad row is aborted, marked `"error"`, has its generator released and its
+  `_seqs` entry dropped, and gets a `fail` output; the healthy rows are re-sampled with their own
+  generators (a rejected `sample` leaves every generator untouched). Sequences that did not
+  sample advance normally, since their KV was written.
+- D9 Logging: one `engine_ready` (INFO) and one DEBUG `log_step` per step, Python ints only,
+  behind `isEnabledFor`; no phase counts from `num_prefill` and `num_decode`.
+- D10 `enable_chunked_prefill` is not exposed (`EngineConfig` has no field); tests exercise
+  chunking with a small `max_num_batched_tokens`.
+- D11 Real-model golden ids live in `tests/golden/<model>.<device>.<dtype>.json`, recorded by the
+  new `scripts/record_golden.py`; they carry the `parity` mark and run with the new
+  `make test-golden`. CPU FP32 ids are also checked against Hugging Face greedy as an
+  independent oracle, and CI gets the same oracle on the tiny checkpoints instead of checked-in
+  numbers.
+- D12 Defaults are documented, not changed: `SamplingParams()` is temperature 1.0 and
+  `max_tokens` 128, the engine seed is 0, and `LLM` auto-picks MPS and BF16 on the Mac. The
+  `LLM` docstring says so. `LLM.generate(text)` encodes with special tokens, so a chat rendered
+  to text and passed as `prompt` would double a Gemma BOS; `LLM.chat` uses ids.
+
+Decisions made during the S07 session:
+
+- Sourav's standing instruction held: reviews and rechecks on Opus at high effort, implementers
+  on Sonnet at high effort. Sourav approved the merge of PR #49.
+- Every `Ruling:` line in the session ledger, with what it costs if it is wrong:
+  - R1 The near-miss test in Task 7 uses the stop string `X[-2:] + c`, where `c` is a printable
+    character that makes it absent from `X`, run with `ignore_eos` and `max_tokens` equal to
+    `len(X)`; it expects the full `X` and reason `length`. The plan's wording was ambiguous. If
+    wrong: a test rewrite.
+  - R2 Task 6 adds `_free_kv_bytes(device) -> int` (CUDA: `torch.cuda.mem_get_info()[0]`;
+    else `NON_CUDA_KV_BUDGET_BYTES` at call time). It makes D5's branch testable; the task text
+    mentioned the helper without listing it. No cost if wrong.
+  - R3 Task numbering: the plan has a "Task 7b"; where the task-brief script could not extract
+    it, the brief was extracted by hand. Tooling only.
+  - R4 The gate tests use an untied tiny Gemma. A tied one degenerates to one repeated greedy
+    token (0 of 600 probed runs had four distinct tokens), so the gate preconditions cannot
+    hold for it. `write_tiny_engine_checkpoint` gained an optional `tie_word_embeddings` (the
+    default is unchanged) and `write_gate_checkpoint` passes `False` for Gemma. If wrong: the
+    gates exercise the untied Gemma only; the tied one is covered by the other tests.
+  - Final review minor 7 was not fixed: `OutputProcessor.fail` emits no held text, by design (a
+    failed request returns an error, not text), and the plan's Review Focus 1 wording ("emitted
+    when the request ends") applies to stop, EOS, and length only. If wrong: a caller who kept
+    the earlier deltas sees a truncated prefix on an error finish.
+  - Final review minor 4 was deferred to S08: attaching the finished texts to `EngineError`
+    (`EngineError.texts`) changes an exception's shape, an API choice for the server session.
+    If wrong: the compute of the healthy requests is wasted when a batch has one error.
+- Other decisions, not ledger rulings:
+  - `check_stop`'s parameter was renamed from `eos_token_id` to `eos_token_ids` (per D3), so
+    the 11 keyword calls in `tests/test_sequence.py` became positional; an out-of-tree keyword
+    caller would break, and none exists in the repo.
+  - `from_context_slots` also rejects mixed device types (not in the plan): without that check
+    `torch.cat` would raise a `RuntimeError` instead of a `ValueError`. It compares device types
+    only, to avoid a sync.
+  - The EOS ids of the tiny checkpoints are special tokens of the tokenizer, so an EOS token has
+    no visible text and "the stop token's text is not emitted" could not fail. The fix wave
+    added `eos_special=False` (EOS ids stay ordinary table characters) and the EOS gate uses it.
+  - `LLM.generate` and `chat` are atomic on the way in and abort their own requests when
+    anything raises on the way out; an error finish drains the others first and then raises
+    `EngineError`.
+  - The Task 7b implementer died when the machine slept, with uncommitted partial work; the same
+    agent was resumed and told to re-verify the partial state before continuing.
+  - The golden chat case: Qwen3 gets `/no_think` (the template honors it with an empty think
+    block), and the first chat prompt (12 and 8 ids) was lengthened to clear the 12-id bar.
+- Honest corrections to what was said during the session:
+  - The commit body of `6777b5e` says "each recording 10 to 15 s". The Task 9 recorder timings
+    total about 9.4 s for Qwen3 on CPU (two runs and Hugging Face) and about 17 s for Gemma on
+    CPU (6.1 s, 4.2 s, and 6.6 s), and the cleanup pass's re-recordings took 12.3 s and 21.7 s
+    wall. Gemma's CPU recording is over 15 s.
+  - The Task 9 report says "Gemma short-1 matches across devices on the first 70 chars". That
+    understates it: every one of the six Gemma cases has identical ids on CPU and MPS (checked
+    again for this close-out by comparing the files, and by the final gate run). Only Qwen3's
+    `short-1` and `long-chunked` differ across devices.
+
+## Interfaces now frozen for S08 to S10
 
 Config (`nanoserve/config.py`), frozen in S02:
 
@@ -1098,10 +1357,12 @@ Scheduler (`nanoserve.scheduler`, exports `RequestTooLargeError`, `ScheduledSequ
   - Methods: `all_token_ids()`; `tokens_at(start, end)` (needs `0 <= start <= end <=
     total_tokens`, else `ValueError`, never a wrapped slice); `will_sample_this_step()`;
     `advance_computed()`; `append_output_token(token_id)` (no validation: pass plain ints);
-    `check_stop(eos_token_id: int | None) -> bool` (a stop token id first, then the EOS id unless
-    `ignore_eos`, then `max_tokens`; sets `FINISHED_STOPPED` with reason "stop" or
+    `check_stop(eos_token_ids: int | Collection[int] | None) -> bool` (S07 widened it from
+    `eos_token_id: int | None`; see the S07 interfaces below: a stop token id first, then any EOS
+    id unless `ignore_eos`, then `max_tokens`; sets `FINISHED_STOPPED` with reason "stop" or
     `FINISHED_LENGTH` with "length"; on an already finished sequence it changes nothing and
-    returns False, so an abort is never overwritten); `reset_for_recompute()` (drops
+    returns False, so an abort is never overwritten); `mark_stop_string()` (S07: finishes as
+    "stop", never over an abort); `reset_for_recompute()` (drops
     `num_computed_tokens` and the table, sets `PREEMPTED`, keeps the output; raises
     `RuntimeError` without changing anything while the table still holds blocks; it does not
     refuse a finished sequence).
@@ -1210,7 +1471,167 @@ Sampler (`nanoserve.engine`, exports `SamplingMetadata`, `build_sampling_metadat
   - Cost: reading the checks back takes `meta.is_greedy.tolist()` and four `bool(...)`
     reductions per call, so up to five device-to-host reads on a GPU.
 
-Test helpers (S07 and later sessions may reuse them):
+Engine (`nanoserve.engine`, frozen in S07; also exports `EngineError`, `EngineGenerators`,
+`LLM`, `LLMEngine`, `ModelRunner`, `ModelRunnerOutput`, `OutputProcessor`, and `RequestOutput`
+next to the sampler names above). `nanoserve` itself exports `LLM`, `LLMEngine`, `EngineConfig`,
+`SamplingParams`, `RequestOutput`, and `__version__` (`AsyncEngine` is S08). The code is in
+`nanoserve/engine/{llm_engine,model_runner,sequence}.py`.
+
+`nanoserve/engine/llm_engine.py`:
+
+- `LLMEngine(config: EngineConfig)`. The constructor loads the model with `build_model` (once),
+  builds `Tokenizer(model_path)`, and then checks, in this order: the checkpoint names at least
+  one EOS id (else `ValueError` naming the path); `max_model_len` (None means the checkpoint's
+  `max_position_embeddings`, 40960 for Qwen3-0.6B and 32768 for Gemma 3 1B; a larger explicit
+  value raises `ValueError`, after the weights are resident). It sizes the pool: an explicit
+  `num_kv_blocks` is kept, otherwise `compute_num_kv_blocks(_free_kv_bytes(device),
+  gpu_memory_utilization, bytes_per_token, block_size)`. It wires the allocator, the `KVCache`,
+  the scheduler (`SchedulerPolicy.from_engine_config` on the resolved copy), the runner, the
+  output processor and the generators, and logs `engine_ready` (INFO) with `model`,
+  `num_kv_blocks`, `block_size`, `max_model_len`, `device`, `dtype`, and `kv_budget_bytes` (None
+  when `num_kv_blocks` was explicit). The caller's config is never changed.
+  - Attributes: `config` (the resolved copy, with `max_model_len` and `num_kv_blocks` filled),
+    `logger`, `model`, `model_config`, `model_path`, `tokenizer`, `eos_token_ids` (a tuple,
+    exactly `model_config.eos_token_ids`; the tokenizer's own EOS id is never consulted),
+    `max_model_len`, `allocator`, `kv_cache`, `scheduler`, `runner`, `output_processor`,
+    `generators`. The private `_seqs: dict[str, Sequence]` maps a request id to its live
+    scheduler sequence; an entry always means a live sequence, and it is dropped, with the
+    generator and the processor state, in the step that finishes the request.
+- `add_request(prompt: str | None = None, sampling_params: SamplingParams | None = None,
+  request_id: str | None = None, prompt_token_ids: list[int] | None = None) -> Sequence`: exactly
+  one of `prompt` and `prompt_token_ids`. `prompt` is encoded with the tokenizer's special
+  tokens (a Gemma prompt gets its one BOS). `sampling_params=None` means `SamplingParams()`.
+  Atomic: it raises `ValueError` (both or neither prompt, an empty prompt, an id at or above
+  `model_config.vocab_size` in the prompt or in `stop_token_ids`, a request id that is still
+  queued or running) or `RequestTooLargeError` without changing the scheduler, the allocator,
+  the processor, the generators, or `_seqs`. Between steps only.
+- `abort_request(request_id: str) -> bool`: True when a live request was found and dropped
+  (scheduler blocks, generator, processor state, and the `_seqs` entry); an unknown id returns
+  False and changes nothing. Between steps only.
+- `has_unfinished() -> bool`.
+- `step() -> list[RequestOutput]` (under `torch.inference_mode()`): schedule, run the model,
+  sample one token for each sequence that reaches its frontier this step, advance every scheduled
+  sequence, then `OutputProcessor.process` per sampled row, in row order. A finished request
+  gets `free_finished`, its generator released, and its processor state dropped in the same
+  step. An idle engine returns `[]`; a step in which every scheduled sequence is still inside its
+  prompt runs the model and returns `[]`. An empty schedule while requests are unfinished raises
+  `EngineError`. A logits row with no finite maximum fails only that request (D8): it is aborted,
+  `finish_reason` is `"error"`, its output has `token_id=None`, and the healthy rows are sampled
+  again with their own generators. Any other exception propagates and the engine is then not
+  reusable. With the logger at DEBUG it calls `log_step` with `num_scheduled`,
+  `num_batched_tokens`, `num_sampled`, `num_finished`, `num_preempted`, `num_waiting`,
+  `num_running`, and `num_free_blocks` (Python ints only, behind `isEnabledFor`).
+- `class EngineError(RuntimeError)`: the engine cannot continue from this state (an empty
+  schedule with work queued); `LLM` also raises it after an error finish.
+- `EngineGenerators(engine_seed: int, device: str)`: `shared` (the engine generator, seeded with
+  `engine_seed`; 0 is a seed), property `num_cached`, `for_rows(rows: Sequence[tuple[str,
+  SamplingParams]]) -> list[torch.Generator]` (the shared generator for a row whose `seed` is
+  None, else one generator per request id, created once and cached), and `release(request_id)`
+  (an id with none is fine).
+- `NON_CUDA_KV_BUDGET_BYTES = 2 * 1024**3`, read at call time, and `_free_kv_bytes(device: str)
+  -> int` (CUDA: `torch.cuda.mem_get_info()[0]`; else the constant).
+- `LLM(model: str = "Qwen/Qwen3-0.6B", **engine_kwargs)`: builds `LLMEngine(EngineConfig.from_env(
+  model=model, **engine_kwargs))`, kept as `LLM.engine`. `generate(prompts: list[str],
+  sampling_params: SamplingParams | list[SamplingParams] | None = None) -> list[str]` returns one
+  text per prompt in prompt order; a bare `str` for `prompts` raises `TypeError`, a list of the
+  wrong length raises `ValueError` before anything is queued. `chat(messages_list:
+  list[list[dict[str, str]]], sampling_params=None) -> list[str]` renders each chat with
+  `Tokenizer.apply_chat_template` straight to ids (no second BOS). Both are atomic on the way in
+  (a prompt that fails to queue aborts the ones already queued and re-raises), run the engine
+  until it is idle (so also requests added through `llm.engine`, whose outputs are dropped), and
+  return the concatenated `delta_text`, so a text never holds a stop string or the stop token. If a
+  request ends with `"error"`, the others run to completion and then `EngineError` names the
+  failed ids (the engine stays usable). Any other exception aborts this call's requests (a
+  failing abort is logged, never raised over the original) and propagates; the engine is then
+  not guaranteed to be reusable.
+
+`nanoserve/engine/sequence.py`:
+
+- `RequestOutput(request_id: str, seq_id: int, token_id: int | None, delta_text: str, finished:
+  bool, finish_reason: str | None, num_output_tokens: int)`, a dataclass. `token_id` is None
+  only on an error finish. `delta_text` can be empty (held back) and can carry text of earlier
+  tokens. `finish_reason` is `"stop"` (EOS id, `stop_token_ids`, or a stop string), `"length"`,
+  `"error"`, or None while running.
+- `OutputProcessor(tokenizer: Tokenizer, eos_token_ids: Collection[int])`: `eos_token_ids` must
+  be a non-empty `list`, `tuple`, `set`, or `frozenset` of ints (`bool` is not an int), else
+  `ValueError`. State per registered sequence, keyed by `seq_id`: its incremental detokenizer and
+  the text held back. `num_registered`; `register(seq)` (`ValueError` for a registered
+  `seq_id`); `process(seq, token_id) -> RequestOutput` (`KeyError` for an unregistered sequence,
+  nothing changed); `fail(seq) -> RequestOutput` (an error output with no token and no text,
+  state dropped; the engine sets `finish_reason = "error"` before calling it); `cleanup(seq)`
+  (idempotent). **The caller calls `cleanup(seq)` after an output with `finished=True`**, or the
+  state stays registered for good.
+  - `process` order (D7): append the token and record its timing; `done = seq.check_stop(eos)`;
+    a token-level stop (EOS or a stop token id) is not decoded (only the detokenizer is
+    flushed), any other token goes through `add_token`, plus `flush()` when `done`; only then
+    `pending = held + delta`; the leftmost match over all stop strings emits `pending[:start]`,
+    calls `seq.mark_stop_string()` and discards the rest; with no match and not done it holds
+    the longest suffix of `pending` that is a proper prefix of a stop string; done without a
+    match emits everything. Nothing of a stop string is ever emitted.
+
+`nanoserve/engine/model_runner.py`:
+
+- `ModelRunner(model: PagedCausalLM, kv_cache: KVCache)`, attributes `model`, `kv_cache`,
+  `device`; `execute(scheduled: Sequence[ScheduledSequence]) -> ModelRunnerOutput`. It must run
+  right after `Scheduler.schedule()` and before anything advances; it never advances a sequence.
+  It builds `input_ids`, `positions`, and one context-slot tensor per sequence
+  (`block_table.slots_for_range(0, end)`), calls `AttentionMetadata.from_context_slots`, runs
+  `model.forward(input_ids, positions, kv_cache, meta)` (no `block_tables` or `seq_lens`) and
+  `compute_logits` on the last row of each sequence that samples, under `torch.no_grad()`. It
+  raises `ValueError` for an empty batch and for an entry whose `num_tokens` differs from its
+  sequence's `num_scheduled_tokens`.
+- `ModelRunnerOutput(logits, sampling_seqs, sampling_metadata)`, a dataclass: `logits` is
+  `(len(sampling_seqs), vocab)` in the model dtype (zero rows allowed), and `sampling_metadata`
+  has one entry per row, in schedule order.
+
+Other S07 changes to frozen interfaces:
+
+- `Sequence.check_stop(eos_token_ids: int | Collection[int] | None) -> bool` (the S06 parameter
+  was `eos_token_id: int | None`, so a keyword call `eos_token_id=` breaks; an `int` still
+  works). `None`, one int, or a `list`, `tuple`, `set`, or `frozenset` of ints; `str`, `bytes`,
+  `bytearray`, `bool` entries, a dict, or anything else raise `ValueError` before the sequence
+  is touched. The order is unchanged: a stop token id, then any EOS id unless `ignore_eos`,
+  then `max_tokens`. `ignore_eos` turns off the whole list; `stop_token_ids` always apply.
+- `Sequence.mark_stop_string() -> None`: finishes as `FINISHED_STOPPED` with `"stop"` (a stop
+  string completing on the last allowed token beats `length`); an aborted sequence is left alone.
+- `AttentionMetadata.from_context_slots(context_slots: list[torch.Tensor], query_lens: list[int])
+  -> AttentionMetadata` (a classmethod in `nanoserve/attention/paged_attention.py`):
+  `slot_mapping` is the concatenation of the last `query_lens[i]` entries of `context_slots[i]`,
+  int64, on the slots' device. `ValueError` for an empty batch, a length mismatch, a
+  `query_lens` entry that is not an int of at least 1 or that exceeds its context, and a context
+  that is not a 1-D int64 tensor or sits on another device type. It inspects shapes, dtypes,
+  devices, and Python values only (no device sync), so slot values are not checked (risk 9).
+
+Golden ids (`tests/golden/<model with "/" as "__">.<device>.<dtype>.json`: four files,
+`Qwen__Qwen3-0.6B` and `google__gemma-3-1b-it`, each on `cpu.float32` and `mps.bfloat16`):
+
+- Keys: `model`, `device`, `dtype`, `torch`, `transformers`, `machine_note`, `max_tokens`,
+  `engine` (`block_size` 16, `max_num_batched_tokens` 256, `num_kv_blocks` 128, `seed` 1234),
+  `batch` ("all cases submitted together"), `hf_match_len` (an int on CPU, None on MPS), and
+  `cases`. A case has `name`, `prompt_text` or `messages` (the chat case), `max_tokens`,
+  `prompt_token_ids`, `output_token_ids`, and `finish_reason`. The cases are `short-1`,
+  `short-2`, `short-3`, `long-chunked` (278 Qwen3 and 271 Gemma prompt tokens, past the 256
+  budget, so chunked), `chat` (ends on an EOS id with `"stop"`: Qwen3 24 ids ending on 151645,
+  Gemma 16 ids ending on 106), and, for Gemma only, `past-window` (595 prompt tokens, past the
+  512 window). Every other case ends with `"length"` at 24 ids.
+- The ids are exact only on the machine and versions recorded in the file (Apple M6, torch
+  2.15.0, transformers 5.22.2). `hf_match_len` is the minimum, over the cases that diverge from
+  Hugging Face greedy `generate`, of the leading ids they share; a case that matches in full
+  does not diverge; with none diverging it is the longest engine output. The test compares that
+  many leading ids of every case.
+- `scripts/record_golden.py --model <id> --device cpu|mps [--out-dir DIR]`: records one pair.
+  It submits all cases to one engine at once, runs it twice with a fresh engine each time, and
+  writes nothing unless both runs agree; on CPU it also runs HF `generate` per case and refuses
+  to write when a case shares fewer than `MIN_HF_MATCH` (12) ids with HF while either side has
+  more. Weights come from `$MODEL_DIR` (default `./models`). Regenerate only on purpose, one
+  pair at a time. It exports `case_specs`, `golden_path`, `run_engine`, `hf_greedy_ids`,
+  `check_hf_matches`, `checkpoint_path`, and the constants the tests pin.
+- `make test-golden` is `uv run pytest -m "parity and not cuda" -rs tests/test_golden.py`
+  (needs both real checkpoints). Its CI-safe tests (no weights, no `parity` mark) read the JSON
+  only: every case present, stored prompts equal the recorder's specs, the `engine` block equals
+  the recorder's constants, and each Gemma prompt starts with exactly one BOS id.
+
+Test helpers (S08 and later sessions may reuse them):
 
 - `tests/tiny_model.py`: `TINY_DIMS` (vocab 97, hidden 48, intermediate 80, 5 layers, 6 query
   heads, 2 KV heads, `head_dim` 16, max positions 256, `rms_norm_eps` 1e-5, `rope_theta` 54321.0;
@@ -1262,22 +1683,64 @@ Test helpers (S07 and later sessions may reuse them):
   eos=None, check=True)` with `step()` and `run(max_steps=500)`, and `run_to_completion(
   scheduler, *, sample_token=None, eos=None, max_steps=500, check=True) -> Trace`. `FakeEngine`
   is the step protocol in code (no model, no tensors).
-- `tests/test_sampler.py` carries `EngineGenerators` (`for_rows`, `release`) and
-  `test_engine_wiring_example`: the generator cache S07 must build (see the S07 to-do).
+- `tests/test_sampler.py` carries its own `EngineGenerators` copy (`for_rows`, `release`) and
+  `test_engine_wiring_example`, the contract S07 built into `nanoserve.engine.EngineGenerators`
+  (the engine tests exercise the real one).
+- `tests/engine_helpers.py` (S07; its own module because `conftest.py` stays self-contained):
+  - Constants: `VOCAB_SIZE` 97, `DEFAULT_SPECIAL_IDS = (9, 11, 12, 13)`, `PRINTABLE_ASCII` (the
+    95 printable characters), `TABLE_CHARS` (space to `z`), `PAD_TOKEN`, `EOS_TOKEN`,
+    `CHECKPOINT_SEED = 0`, and `POOL_BLOCKS = 40`.
+  - `build_engine_tokenizer(path, special_ids=DEFAULT_SPECIAL_IDS) -> Path`: a 97-id tokenizer
+    that matches the tiny models and carries `CHAT_TEMPLATE` of `tests/tiny_tokenizer.py`. Ids 0
+    (`<|pad|>`, also the unk) and 1 (`<|eos|>`, the tokenizer's own EOS) are always special,
+    and so is every id in `special_ids` (named `<|special_N|>`, skipped on decode). Each other id
+    is one printable character, taken in order. **With the default specials the table has 91
+    characters, ids to `chr(32)` through `chr(122)`: only space to `z`. The last four,
+    `{|}~`, get no id and encode to unk id 0 (decoding to `''`), and a newline run encodes to one
+    unk id** (so does the template's newline). Use only space to `z` in tests; more special ids
+    shrink the table further.
+  - `write_tiny_engine_checkpoint(path, *, arch="qwen3" | "gemma3", seed=0, eos_ids=None,
+    tie_word_embeddings=None, eos_special=True) -> Path`: the tiny model and its tokenizer.
+    `eos_ids` rewrites `eos_token_id` in both `generation_config.json` and `config.json` (the
+    loader merges the two, so rewriting one would leave the other's ids in the list) and makes
+    those ids special tokens, unless `eos_special=False` (they stay ordinary characters whose
+    text is visible; ids that are in `DEFAULT_SPECIAL_IDS` anyway stay special). Default EOS ids:
+    Qwen [11, 13], Gemma [1, 9, 12]. **A tied tiny Gemma repeats one token under greedy
+    decoding**, so anything that needs varied output passes `tie_word_embeddings=False`.
+  - `write_gate_checkpoint(path, arch, **kwargs)`: `CHECKPOINT_SEED` and an untied Gemma (R4).
+  - `tiny_config(path, **overrides) -> EngineConfig`: CPU, FP32, `block_size` 3, `max_num_seqs`
+    4, `max_num_batched_tokens` 7, seed 1234, `num_kv_blocks` 40. Every tiny-engine request must
+    pass an explicit `SamplingParams(max_tokens=M, ...)` with `ceil((P + M - 1) / block_size)`
+    at most 40: the default `max_tokens` of 128 is rejected by that pool.
+  - `hf_greedy_ids(hf_model, prompt_ids, n)`: `n` greedy ids by full-recompute argmax in FP32 on
+    CPU with `logits_to_keep=1` (pair it with `load_hf_reference` or `load_hf_gemma_reference`);
+    `greedy(max_tokens, **kwargs)`, `run_all(engine, *, max_steps=200)` (steps until idle and
+    fails on the bound), `run_request(engine, prompt_ids, params, request_id="r")`,
+    `greedy_run(engine, prompt_ids, n)`, and `assert_drained(engine, pool=POOL_BLOCKS)` (no
+    request, no blocks, no processor or generator state left).
+  - `tests/model_helpers.py`'s `PagedRunner` keys are `Hashable` now (the engine tests use string
+    request ids).
 
 Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, so each spells out
 `not parity` unless it runs parity on purpose):
 
-- Fast gate (CPU, CI): `uv run pytest -m "not mps and not cuda and not parity"` (`make test`).
+- Fast gate (CPU, CI): `uv run pytest -m "not mps and not cuda and not parity"` (`make test`);
+  at S07, 1662 passed, 1 skipped, 317 deselected in 13.01 s.
 - MPS gate: `uv run pytest -m "mps and not parity"` (`make test-mps`); add `-rs` to see skips
-  (the one skip since S06 is the float64 sampler case).
+  (the one skip since S06 is the float64 sampler case); at S07, 280 passed, 1 skipped, 1699
+  deselected in 5.37 s.
 - Parity gate: needs BOTH checkpoints in `./models/`. First `uv run python
   scripts/download_model.py --model Qwen/Qwen3-0.6B` (ungated, 1.5 GB), then `uv run --env-file
   .env python scripts/download_model.py --model google/gemma-3-1b-it` (gated, about 2.04 GB;
   needs `HF_TOKEN` in `.env` and the license accepted on huggingface.co). Then
   `uv run pytest -m "parity and not cuda" -rs tests/test_parity.py`, which is
-  `make test-parity` (about 36 s at S05 and 39 to 41 s at S06 on the Apple M6 and two models,
-  one FP32 copy at a time). `-rs` must show no skips on the Mac.
+  `make test-parity` (about 36 s at S05, 39 to 41 s at S06, and 37.03 s at S07 on the Apple M6
+  and two models, one FP32 copy at a time). `-rs` must show no skips on the Mac.
+- Golden gate (S07): needs the same two checkpoints. `uv run pytest -m "parity and not cuda" -rs
+  tests/test_golden.py`, which is `make test-golden`: 12 passed, 6 deselected in 32.34 s at S07
+  (30 to 35 s in the earlier runs). Run it whenever the engine, the runner, the sampler, the
+  scheduler, or a model changes. The golden ids must not change except on purpose, with
+  `scripts/record_golden.py`, one model and device pair at a time.
 - One test by node id: add the marker the test carries, for example
   `uv run pytest -m "not parity" tests/test_gemma3.py::test_name`, or `-m parity` for a parity
   test.
@@ -1354,6 +1817,14 @@ Scripts and test helpers from S02 and S03:
 14. The sampler and the S06 scheduler ran on CPU and MPS only. The sampler's tolerance tables
     are keyed `cpu` and `mps` and its `device` fixture has no `cuda` parameter, so S10 has
     nothing to run on the T4 until it adds one (see the S10 to-do).
+15. The golden ids and the real-model gates are machine-specific and are not run in CI: the files
+    record Apple M6, torch 2.15.0, transformers 5.22.2, and the Linux runner runs only the
+    tiny-checkpoint tests (plus the golden tests that read the JSON alone). On another machine
+    or a new torch or transformers version, a golden mismatch means look first (a near-tie
+    flipped by rounding, as Qwen3's MPS `short-1` and `long-chunked` do against CPU) and
+    re-record only on purpose, one pair at a time, with `scripts/record_golden.py`.
+16. On CPU and MPS the KV pool comes from the constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a
+    chosen number and not a measurement of free memory (S07 decision D5); see the S09 to-do.
 
 New to-dos from S02, by session:
 
@@ -1371,8 +1842,8 @@ New to-dos from S02, by session:
    `stop_token_ids` entries are bounded 0 to 2**63-1 and are not checked against the vocab size.
    Done in S06 for the seeds: `make_generator` has no truthiness test and no special case
    (`test_seed_zero_is_honored`, `test_negative_seeds_equal_wrapped_seeds`). The
-   `stop_token_ids` part is still open: the engine (S07) may check them against the vocabulary.
-3. S07 (engine):
+   `stop_token_ids` part was done in S07: `add_request` checks them against the vocabulary size.
+3. S07 (engine), done in S07 (see "Earlier to-dos that S07 resolved"):
    - Call `log_step` for the per-step log. If its arguments force a device sync (for example
      `.item()`), guard the call with `logger.isEnabledFor(logging.DEBUG)`.
    - Pass `finished=True`, or call `flush()`, on every finish path: EOS, stop token id, and
@@ -1392,7 +1863,7 @@ New to-dos from S02, by session:
      as well as from a server path such as `/v1/completions` if it accepts token ids.
    - `log_json` and `log_step` reserve the keyword names `level`, `event`, and `logger`; do not
      use them as field names.
-4. S08 (server): a tokenizer without a chat template makes `apply_chat_template` raise
+4. S08 (server), still open: a tokenizer without a chat template makes `apply_chat_template` raise
    transformers' `ValueError`; map it to HTTP 400.
 5. S09 (bench): add a `git_commit` key to the env stamp (from `git rev-parse HEAD`) before the
    results-JSON schema is fixed, because the S19 chart has one point per merged commit. This
@@ -1419,15 +1890,16 @@ New to-dos from S03, by session:
    `RuntimeError`, as do the copy-on-write error and the double-free error, so catch it by its own
    type; a bare `except RuntimeError` would also swallow those two bugs. Done in S06: every
    `allocate_for` in `schedule()` is pre-checked and nothing catches an allocator error.
-2. S07 (engine), sizing: take `EngineConfig.num_kv_blocks` from `compute_num_kv_blocks`, which
-   never returns below 1 (it raises `ValueError` when not even one block fits), or check `>= 1`
-   yourself, because `EngineConfig` validates only at construction. This replaces the S02
-   handoff to-do on this point: the function now handles the clamp, and S07 still has to assign
-   its result rather than a hand-computed number.
-3. S07 (engine), metadata: build `AttentionMetadata` so that `slot_mapping` equals the
-   concatenation of the last `query_lens[i]` entries of each `context_slots[i]`, with int64
-   tensors on the model device. Nothing checks this, and a mismatch makes attention run over
-   stale or zero K/V without an error. Consider a constructor that derives `slot_mapping` from
+2. S07 (engine), sizing (done in S07, `LLMEngine.__init__`): take `EngineConfig.num_kv_blocks`
+   from `compute_num_kv_blocks`, which never returns below 1 (it raises `ValueError` when not
+   even one block fits), or check `>= 1` yourself, because `EngineConfig` validates only at
+   construction. This replaces the S02 handoff to-do on this point: the function now handles the
+   clamp, and S07 still has to assign its result rather than a hand-computed number.
+3. S07 (engine), metadata (done in S07, `from_context_slots` and `ModelRunner`): build
+   `AttentionMetadata` so that `slot_mapping` equals the concatenation of the last
+   `query_lens[i]` entries of each `context_slots[i]`, with int64 tensors on the model device.
+   Nothing checks this, and a mismatch makes attention run over stale or zero K/V without an
+   error. Consider a constructor that derives `slot_mapping` from
    `context_slots` and `query_lens` (the PR #40 review suggested
    `AttentionMetadata.from_context_slots`; it is parked as S07 work). `tests/paged_helpers.py`
    already derives it that way.
@@ -1446,7 +1918,7 @@ New to-dos from S04, by session:
    `qwen3`; the model-level checks moved to `PagedCausalLM` with each constructor validating its
    own config fields; the gated download and the `eos_token_id` list work (the script and
    `build_model` read `HF_TOKEN` through `hf_token_from_env` and never print it).
-2. S07 (engine, model runner):
+2. S07 (engine, model runner), done in S07 (`ModelRunner`, `LLMEngine`):
    - Build `AttentionMetadata` for real (see the S03 to-do 3). `PagedRunner` in
      `tests/model_helpers.py` shows the invariant and is test code only.
    - `ModelConfig.max_position_embeddings` is the checkpoint's field (40960 for Qwen3-0.6B,
@@ -1501,7 +1973,7 @@ New to-dos from S05, by session:
 1. S06 (scheduler, sampler): nothing new is required. The window does not change block
    accounting: a sequence still holds every KV block, including those outside the window. S06
    confirmed it: the scheduler's block counts are the plain ones.
-2. S07 (engine):
+2. S07 (engine), done in S07 (the golden tests check one BOS per Gemma prompt):
    - Gemma's tokenizer adds BOS (the chat template and `add_special_tokens=True` both do). Do not
      double BOS when building prompts: the parity tests use BOS because Gemma's attention sink is
      BOS (the 1-token case is `[BOS]` alone).
@@ -1544,7 +2016,8 @@ New to-dos from S05, by session:
 
 New to-dos from S06, by session:
 
-1. S07 (engine), the sizes and the lengths:
+1. S07 (engine), the sizes and the lengths (done in S07, D4 and D5; the policy still always
+   has chunked prefill on, D10):
    - Resolve `max_model_len` before `SchedulerPolicy.from_engine_config(cfg)`: it raises
      `ValueError` when `cfg.max_model_len` is None. Decide it on purpose (see S04 to-do 2:
      `ModelConfig.max_position_embeddings` is the checkpoint's field, not necessarily the
@@ -1556,7 +2029,7 @@ New to-dos from S06, by session:
    - `Sequence` lives in `nanoserve/scheduler/request.py` and the roadmap's cross-session list
      names it under `nanoserve.scheduler`, while the S07 row lists `engine/sequence.py`. Decide in
      the S07 plan (a re-export is the cheap option); do not fork the class.
-2. S07 (engine), stopping:
+2. S07 (engine), stopping (done in S07, D3, D6, and D7):
    - Widen `Sequence.check_stop` to the EOS list. Today it takes `eos_token_id: int | None`; the
      engine has `model.config.eos_token_ids` (`[151645, 151643]` for Qwen3-0.6B, `[1, 106]` for
      Gemma 3 1B). `test_stops_on_any_eos_id` is the gate. The sampler and the scheduler do not
@@ -1574,12 +2047,13 @@ New to-dos from S06, by session:
    - Do not read `SchedulerOutput.num_prefill` and `num_decode` as phase counts: they classify
      by chunk length (a one-token prompt's prefill, and the last one-token chunk of a chunked
      prompt, count as decode). Count phases from the sequences if a metric needs them.
-3. S07 (engine), aborts: `Scheduler.abort(request_id)` returns a bool and must be applied
-   between steps, never while a step is in flight (queue aborts from the server and apply them
-   at the top of the loop). It returns False for a sequence that is finished but not yet freed;
-   such a sequence needs `free_finished`. Release the request's generator on abort too (below).
-4. S07 (engine), the sampler wiring (the contract is `EngineGenerators` and
-   `test_engine_wiring_example` in `tests/test_sampler.py`):
+3. S07 (engine), aborts (done in S07, `LLMEngine.abort_request`): `Scheduler.abort(request_id)`
+   returns a bool and must be applied between steps, never while a step is in flight (queue
+   aborts from the server and apply them at the top of the loop). It returns False for a
+   sequence that is finished but not yet freed; such a sequence needs `free_finished`. Release
+   the request's generator on abort too (below).
+4. S07 (engine), the sampler wiring (done in S07, `EngineGenerators` and D8; the contract was
+   `EngineGenerators` and `test_engine_wiring_example` in `tests/test_sampler.py`):
    - Build the engine generator with `make_generator(config.seed, device)`, with no truthiness
      test on the seed (0 is a seed), and share it among the unseeded rows.
    - A request with `params.seed is not None` gets its own generator, created once with
@@ -1597,7 +2071,7 @@ New to-dos from S06, by session:
      engine should fail that step or its requests, not return a token.
    - Any seeded-reproducibility test at engine level must say "given the same logits row" (risk
      13), and golden ids stay per device and dtype (S04 to-do 2).
-5. S08 (server): map `RequestTooLargeError` (a `ValueError`) to HTTP 400 with the other
+5. S08 (server), still open: map `RequestTooLargeError` (a `ValueError`) to HTTP 400 with the other
    validation errors; its message names the request, the quantity, the limit, and which of the
    three checks fired.
 6. S09 and S13 (bench, profile): measure the preempt and re-admit waste (risk 12) before
@@ -1649,47 +2123,193 @@ admission by `RequestTooLargeError`, `test_oversize_request_rejected`; there is 
 preemption mode, and `preemption_mode="swap"` raises in both `EngineConfig` and
 `SchedulerPolicy`), and S05 to-do 1 (nothing was needed).
 
+New to-dos from S07, by session:
+
+1. S08 (server and `AsyncEngine`):
+   - Build `AsyncEngine` (S07 decision D2): the engine thread, the queue of adds and aborts that
+     is applied between steps (never during one), and `test_disconnect_frees_blocks`. An abort
+     must also drop the request's generator and processor state, which `abort_request` does.
+   - Map the `ValueError`s of `add_request` and `RequestTooLargeError` to HTTP 400 (S06 to-do 5;
+     the interface list above names every case), and the chat-template `ValueError` too.
+   - `chat_template_kwargs` and `enable_thinking`: `LLM.chat` applies the template without
+     `enable_thinking`, so on Qwen3 the answer can start with visible `<think>` text and run out
+     of `max_tokens` before any answer (the final review's finding 5; only the docstring says so
+     now). The golden chat case avoids it with `/no_think`.
+   - `EngineError.texts` (final review minor 4, deferred by ruling): `LLM.generate` raises
+     `EngineError` after the other requests finish, and the finished texts are lost, so in a
+     batch of 100 prompts one non-finite row costs 99 texts. Attach the per-prompt texts (None
+     for a failed prompt) when S08 settles the exception's shape. The server streams per request
+     and does not lose them.
+   - `EngineError` is also what `step()` raises for an empty schedule with work queued (a
+     scheduler bug, after which the engine is not reusable), while an error finish leaves the
+     engine usable. The server should tell the two apart; a split into two types is the option.
+   - A token that ends a request (EOS or a stop token id) is not decoded into the text (D7). This
+     was reported to match OpenAI and vLLM and is not verified here: S11's text diffs must watch
+     it.
+   - Stop strings are searched over a whole released detokenizer chunk and the leftmost start
+     wins, so around incomplete UTF-8 a stop string that starts early beats one that starts later
+     but ends first (the `OutputProcessor` docstring says so). `fail()` emits no held text (see
+     the S07 rulings), so a request that ends with `"error"` shows none of its held near-miss.
+   - Both S02 detokenizer items were left alone on purpose: the cap on a held window of lone
+     continuation bytes or a literal U+FFFD (a stream of such tokens stalls and costs quadratic
+     time, and a stop string inside a held run cannot match before the flush), and a token-id
+     prompt that ends mid-glyph (reachable from `add_request(prompt_token_ids=...)` and from a
+     `/v1/completions` that accepts ids).
+   - `import nanoserve` now takes about 1.35 s (about 0.44 s of it `transformers` and about 0.63
+     s `torch`, a Task 8 reviewer's measurement), because `nanoserve/__init__.py` imports the
+     engine. A lazy module `__getattr__` is the option if the server or the CLI start-up cares.
+   - `LLM.generate` steps the engine until it is idle, so it also runs requests added through
+     `llm.engine` and drops their outputs (the docstring says so). The server should not share
+     one engine with an `LLM.generate` caller.
+   - `enable_chunked_prefill` is not exposed (D10), and the engine seed defaults to 0, so
+     `SamplingParams()` samples at temperature 1.0 and repeats per process (D12).
+2. S09 (bench):
+   - `log_step` (DEBUG) carries `num_scheduled`, `num_batched_tokens`, `num_sampled`,
+     `num_finished`, `num_preempted`, `num_waiting`, `num_running`, and `num_free_blocks`, all
+     Python ints; it has no phase counts (S06 to-do 2). Count preemptions from `num_preempted`
+     and measure the S06 re-admit waste (risk 12) before changing it.
+   - On CPU and MPS the KV pool is sized from the constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB),
+     scaled by `gpu_memory_utilization`: a chosen number, not a measurement of free memory. A
+     benchmark row must record `num_kv_blocks` (the `engine_ready` log has it, with
+     `kv_budget_bytes`), and a long request can fail with a pool-size `RequestTooLargeError`
+     below `max_model_len`.
+   - The runner rebuilds each running sequence's whole context slot list in Python every step
+     (see S13).
+3. S10 (CUDA, Triton):
+   - The CUDA branch of `_free_kv_bytes` (`torch.cuda.mem_get_info()[0]`) is tested only with a
+     monkeypatch (`tests/test_engine_setup.py`); nothing ran on a GPU. Check it on the T4, along
+     with the engine and sampler paths on CUDA (the sampler tests have no `cuda` parameter, S06
+     to-do 8).
+   - `ModelRunner` passes no `block_tables` and no `seq_lens` to `model.forward`, because the
+     reference backend ignores them; the Triton kernel needs them, so S10 adds them to the
+     runner (S04 to-do 3).
+   - `hf_greedy_ids` (in `scripts/record_golden.py` and in `tests/engine_helpers.py`) and every
+     gate run on CPU FP32 only. The golden files cover CPU FP32 and MPS BF16; the T4 would be
+     FP16 (S02 to-do 6) and needs its own recording or its own rule. Nothing decides it yet.
+   - `nanoserve.engine` and the tests were run on the Mac only: CUDA was not run in S07.
+4. S13 (profile):
+   - Python cost of the runner: it rebuilds each sequence's whole context slot list every step
+     (`block_table.slots_for_range(0, end)`), 0.41 ms per 2048-token context in a Task 5
+     reviewer's measurement (about 26 ms per step at 64 such contexts, an extrapolation, not a
+     measurement). Cache the slots per sequence or build them with tensor ops.
+   - `sample` already reads back its checks per call (S06 to-do 7) and `step` adds a
+     `.tolist()` of the sampled ids; the final review counted the syncs in `sampler._validate`.
+5. S18 (prefix caching):
+   - The runner builds `context_slots` from position 0 (`slots_for_range(0, end)`), the same
+     assumption as S05 to-do 4. A sequence that shares or skips a prefix, or a block freed
+     outside the window, needs a position offset in the metadata and a change in the runner.
+6. Deferred minors from the S07 reviews (the per-task lists are in the session ledger under
+   `.superpowers/sdd/`, not committed). Final review minors 7 and 8:
+   - Minor 7, by ruling not fixed: a held near-miss (for example `"ST"` of the stop `"STOP"`) is
+     not emitted when a request ends with an error, because `fail()` returns an error and no
+     text. The plan's Review Focus 1 wording ("emitted when the request ends") holds for stop,
+     EOS, and length only. A caller sees a truncated prefix if it kept the earlier deltas.
+   - Minor 8: the `REJECTED` table in `tests/test_engine_setup.py` has no case where prompt plus
+     `max_tokens` exceeds `max_model_len` with a pool large enough (the scheduler tests cover
+     that path); `test_gemma_prompts_have_one_bos` and the CI-safe
+     `test_gemma_golden_prompts_start_with_one_bos_id` overlap;
+     `test_step_logs_python_ints_at_debug` and `test_log_step_does_not_sync` both check that the
+     DEBUG payload is plain ints.
+   - From the re-review (optional): `test_tight_pool_preempts_and_finishes_without_leaks` reads
+     the private `engine.generators._per_request` (recording `num_cached` inside the spy would
+     avoid it); the `write_tiny_engine_checkpoint` docstring omits that ids 0 and 1 are always
+     special; the `LLM` docstring's dtype sentence could say "CPU is always FP32".
+   - From the task reviews, never fixed: `Sequence.check_stop` rebuilds its EOS set on every call
+     and accepts negative EOS ids (Task 1); `from_context_slots` does not compare the full device
+     (a CUDA index mismatch), raises `AttributeError` for a non-tensor entry, and has docstring
+     wording left (Task 2); the MPS order test's exact-0 rests on a mixed-step measurement by
+     analogy (Task 5); the Qwen3 HF-oracle prompt `r2` sits at exactly 6 distinct tokens, the
+     asserted minimum (Task 7); `_is_int` is imported from `nanoserve/config.py` by
+     `engine/sequence.py` (risk 10).
+
+Earlier to-dos that S07 resolved: S02 to-do 2 (the `stop_token_ids` part: ids at or above the
+vocabulary size raise in `add_request`, D6), S02 to-do 3 (`log_step` guarded by `isEnabledFor`,
+`finished=True` or `flush()` on every finish path, text built from the deltas; the held-window cap
+and the mid-glyph prompt stay open, above), S03 to-do 2 (`compute_num_kv_blocks` in the
+constructor, D5), S03 to-do 3 (`AttentionMetadata.from_context_slots`, used by `ModelRunner`),
+S04 to-do 2 (`ModelRunner`; the stop ids come from `model_config.eos_token_ids`; `max_model_len`
+is decided, D4; the model is loaded once), S05 to-do 2 (Gemma's BOS is not doubled and golden
+tests check it; the Gemma stream is built from deltas), and S06 to-dos 1 to 4 (the sizes and
+lengths, stopping, aborts, and the sampler wiring: `LLMEngine` and `EngineGenerators`). S06 to-do
+5 and the S02 to-do 4 move to S08 (above).
+
 ## Next session
 
-S07: engine step loop and golden regression (design row #9, so issue #10, "[S07] Engine"; the
-number was checked with `gh issue view 10 --json title`). The roadmap row lists one issue, so
-this is one PR: branch `feat/10-<slug>`, `Closes #10`, then a close-out PR as before. The row's
-files are `nanoserve/engine/{model_runner,sequence,llm_engine}.py`, `nanoserve/__init__.py`,
-`tests/golden/*`, and `tests/test_engine.py`; its gates are `test_stops_on_any_eos_id`,
-`test_stop_string_across_deltas`, and golden greedy token ids on CPU and MPS (compute: the Mac).
-Issue #10's three acceptance criteria are those same three. First read this file, the S07 row of
-the roadmap (`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`), design section 7 row #9,
-issue #10, and the to-dos below. Then write the S07 plan with `superpowers:writing-plans`. S07 is
-the first session that wires the scheduler, the model, and the sampler together, so run
-`make test-mps` as well as `make check`.
+S08: OpenAI-compatible server, examples, smoke, and the first demo (design rows #10 and #11, so
+issues #11 "[S08] Server" and #12 "[S08] Examples + smoke"; both numbers were checked with `gh
+issue view`). The roadmap row lists two issues, and S02, S03, and S06 each shipped two issues as
+two PRs, so expect the server first (`Closes #11`) and examples with the smoke script second
+(`Closes #12`), then a close-out PR (`Refs #11, #12`); the S08 plan decides the split. Branches
+are `feat/11-<slug>` and `feat/12-<slug>`. The row's files are `nanoserve/server/*` (issue #11
+names `server/api.py` and `server/protocol.py`), `examples/*`, `scripts/smoke.sh`,
+`tests/test_server.py`, and `docs/media/tapes/stream.tape`. The row's gates: the engine loop runs
+off the asyncio event loop; `test_disconnect_frees_blocks`; `stream_options.include_usage`
+returns exact token counts; the smoke script passes on MPS and, with the tiny model, on CPU in CI;
+a demo GIF is in the README. Issue #11 also asks for `tests/test_server.py` to cover stream,
+non-stream, chat, disconnect, and abort, for list prompts to yield one choice per prompt, for
+`lifespan` instead of `on_event`, and for an oversize request to be rejected with HTTP 400 (not
+500, not a hang). Compute: the Mac (MPS). First read this file, the S08 row of the roadmap
+(`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`), design section 7 rows #10 and #11,
+issues #11 and #12, the S07 to-dos below, the S07 plan's decisions D2, D7, and D8
+(`docs/superpowers/plans/2026-12-05-s07-engine-step-loop.md`), and the code of
+`nanoserve/engine/llm_engine.py` and `nanoserve/engine/sequence.py`. Then write the S08 plan with
+`superpowers:writing-plans`.
 
-To-dos for S07 from the earlier sessions:
+Starting facts from S07 (all verified in the merged code):
 
-- S06 to-dos 1 to 4 above (the sizes and lengths, stopping, aborts, and the sampler wiring).
-- Detokenizer and text comparisons: S02 to-dos 1 and 3 (stream text is not `decode(output_ids)`;
-  `finished=True` or `flush()` on every finish path; build the non-streaming text from the
-  deltas).
-- Sizing and metadata: S03 to-dos 2 and 3 (`compute_num_kv_blocks` for `num_kv_blocks`;
-  `AttentionMetadata` with `slot_mapping` equal to the last `query_lens[i]` entries of each
-  `context_slots[i]`; a running sequence's block table already holds this step's tokens after
-  `schedule()`).
-- The model runner: S04 to-do 2 (stop ids from `model.config.eos_token_ids`; `max_model_len` on
-  purpose; BF16 on MPS, so golden ids are per device and dtype; load the model once) and S05
-  to-do 2 (do not double BOS for Gemma; Gemma is the ByteFallback case).
-- R1 (b) of the S06 plan is still flagged for Sourav (see the decisions): it was merged under the
-  PR text that flagged it.
+- `LLMEngine` is single-threaded: `add_request` and `abort_request` are for use between `step()`
+  calls only. `AsyncEngine` does not exist (S07 decision D2). S08 builds it: an engine thread
+  that owns the `LLMEngine`, a queue of adds and aborts applied at the top of each loop
+  iteration, and a way to hand each `RequestOutput` to the event loop.
+- `step()` returns one `RequestOutput` per sequence that sampled in that step. A response text
+  is the concatenation of the `delta_text` values, so the stream and the non-stream paths agree.
+  `token_id` is None only on an error finish. Usage counts come from `num_output_tokens` and the
+  prompt length. An error finish (`finish_reason == "error"`) fails that request only; the engine
+  stays usable.
+- `EngineError` from `step()` means the scheduler scheduled nothing with work queued: the engine
+  is not reusable after it.
+- `add_request` raises `ValueError` (both or neither of `prompt` and `prompt_token_ids`, an empty
+  prompt, an id at or above the vocabulary size in the prompt or in `stop_token_ids`, a request id
+  that is still queued or running) or `RequestTooLargeError` (a `ValueError`), atomically. All of
+  these are HTTP 400 material (S06 to-do 5).
+- For chat, pass the ids of `Tokenizer.apply_chat_template(messages)` as `prompt_token_ids`:
+  rendering to text and passing `prompt` doubles Gemma's BOS. A tokenizer without a chat template
+  raises transformers' `ValueError` (S02 to-do 4).
+- `SamplingParams()` defaults are temperature 1.0 and `max_tokens` 128, and the engine seed is 0.
+  Choose the server's defaults on purpose.
+- A seeded request gets its own generator, created once and released on finish, abort, and error;
+  seed 0 is a seed. The model's logits are not batch-invariant (risk 13), so a server-level
+  "same seed, same text" claim must say "given the same logits row".
+- Linux CI runs the tiny-checkpoint tests only. `tests/engine_helpers.py`
+  (`write_tiny_engine_checkpoint`, `tiny_config`) is the CPU-tiny model for the CI smoke; its
+  tokenizer encodes only the characters space to `z` (see the interfaces).
+- Commands: `make check`, `make test-mps`, and `make test-golden` (about 32 s) whenever the
+  engine, the runner, the sampler, or the scheduler changes; golden ids must not change.
+
+To-dos for S08 from the earlier sessions:
+
+- The S07 to-dos for S08, S09, and S10 above (item 1 of "New to-dos from S07" is S08's list).
+- S06 to-do 5 (map `RequestTooLargeError` to HTTP 400), S02 to-do 4 (the chat-template
+  `ValueError` is a 400), and the S02 detokenizer items that S07 deferred (the cap on held
+  U+FFFD windows, and a token-id prompt that ends mid-glyph).
+- R1 (b) of the S06 plan is still flagged for Sourav (see the S06 decisions): it was merged
+  under the PR text that flagged it.
+- S11 to-do 8 and the other later-session items stay where they are.
 
 Standing rules for the session:
 
 - Reviewers and rechecks run on Opus at high effort, not extra-high (Sourav's instruction since
-  S04, held through S06; it overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on
+  S04, held through S07; it overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on
   Sonnet at high effort. Reading (PR comments and the like) runs on Sonnet at high effort.
 - Every pytest command spells out `not parity` (a command-line `-m` replaces the default). The
-  parity gate is run by name: `uv run pytest -m "parity and not cuda" -rs tests/test_parity.py`
-  (`make test-parity`), after both checkpoints are downloaded.
+  real-model gates are run by name: `make test-parity` and `make test-golden`, after both
+  checkpoints are downloaded.
 - Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
   then commits (a stale README fails the `readme` check).
 - Ask Sourav before every merge.
+- `tests/conftest.py` stays self-contained (`tests/test_conftest_markers.py` copies it into a
+  `pytester` run); shared test helpers go in their own module, as `tests/engine_helpers.py`
+  does.
 - The model objects call `paged_attention_reference(query, key, value, kv_cache, layer, meta,
   scale, sliding_window=...)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`.
   Gemma passes `config.sliding_window` on its sliding layers and `None` on the full ones; Qwen3
