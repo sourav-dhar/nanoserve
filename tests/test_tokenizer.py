@@ -2,7 +2,11 @@ import pytest
 from transformers import AutoTokenizer
 
 from nanoserve.tokenizer import Tokenizer
-from tests.tiny_tokenizer import build_metaspace_tokenizer, build_tiny_tokenizer
+from tests.tiny_tokenizer import (
+    build_metaspace_tokenizer,
+    build_tiny_tokenizer,
+    use_kwarg_chat_template,
+)
 
 
 @pytest.fixture
@@ -55,6 +59,51 @@ def test_apply_chat_template_without_generation_prompt(tok):
     assert "<|assistant|>" not in tok.decode(ids, skip_special_tokens=False)
     with_prompt = tok.apply_chat_template(messages, add_generation_prompt=True)
     assert with_prompt[: len(ids)] == ids and len(with_prompt) > len(ids)
+
+
+def test_template_kwargs_reach_the_template(tmp_path):
+    tok = Tokenizer(str(use_kwarg_chat_template(build_tiny_tokenizer(tmp_path))))
+    messages = [{"role": "user", "content": "hi"}]
+    plain = tok.apply_chat_template(messages)
+    z = tok.encode("z", add_special_tokens=False)
+    assert len(z) == 1
+
+    assert tok.apply_chat_template(messages, chat_template_kwargs={"enable_thinking": False}) == [
+        *plain,
+        *z,
+    ]
+    # the same variable set to True, an unrelated variable, None and {} leave the ids as they were
+    assert (
+        tok.apply_chat_template(messages, chat_template_kwargs={"enable_thinking": True}) == plain
+    )
+    assert tok.apply_chat_template(messages, chat_template_kwargs={"unused": 1}) == plain
+    assert tok.apply_chat_template(messages, chat_template_kwargs=None) == plain
+    assert tok.apply_chat_template(messages, chat_template_kwargs={}) == plain
+    # the kwarg is not remembered between calls, and the caller's dict is not changed
+    kwargs = {"enable_thinking": False}
+    tok.apply_chat_template(messages, chat_template_kwargs=kwargs)
+    assert kwargs == {"enable_thinking": False}
+    assert tok.apply_chat_template(messages) == plain
+
+
+@pytest.mark.parametrize("key", ["tokenize", "return_dict", "add_generation_prompt", "messages"])
+def test_reserved_template_kwargs_raise(tmp_path, key):
+    tok = Tokenizer(str(use_kwarg_chat_template(build_tiny_tokenizer(tmp_path))))
+    calls = []
+    real = tok.hf.apply_chat_template
+    tok.hf.apply_chat_template = lambda *a, **k: calls.append(1) or real(*a, **k)
+    with pytest.raises(ValueError, match=key):
+        tok.apply_chat_template(
+            [{"role": "user", "content": "hi"}], chat_template_kwargs={key: False}
+        )
+    assert calls == []  # rejected before the template ran
+
+
+@pytest.mark.parametrize("bad", [[("enable_thinking", False)], "enable_thinking", 3])
+def test_template_kwargs_must_be_a_dict(tmp_path, bad):
+    tok = Tokenizer(str(use_kwarg_chat_template(build_tiny_tokenizer(tmp_path))))
+    with pytest.raises(ValueError, match="chat_template_kwargs"):
+        tok.apply_chat_template([{"role": "user", "content": "hi"}], chat_template_kwargs=bad)
 
 
 def test_apply_chat_template_without_a_template_raises_value_error(tmp_path):

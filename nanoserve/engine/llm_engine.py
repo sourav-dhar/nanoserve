@@ -395,7 +395,7 @@ class LLM:
       ``device`` and ``dtype`` arguments win over both.
     - :meth:`chat` applies the model's chat template without ``enable_thinking``, so on Qwen3
       the answer may start with visible ``<think>`` text and run out of ``max_tokens`` before
-      any answer appears. ``chat_template_kwargs`` support is planned with the server (S08).
+      any answer appears. Pass ``chat_template_kwargs={"enable_thinking": False}`` to turn that off.
     - ``generate`` encodes each prompt as text with the tokenizer's special tokens. A chat that
       was rendered to text with ``tokenize=False`` and passed to ``generate`` would get a second
       BOS on a Gemma model. Use :meth:`chat`, which feeds the template's own ids to the engine.
@@ -442,15 +442,24 @@ class LLM:
         self,
         messages_list: list[list[dict[str, str]]],
         sampling_params: SamplingParams | list[SamplingParams] | None = None,
+        chat_template_kwargs: dict[str, object] | None = None,
     ) -> list[str]:
         """Like :meth:`generate`, with one chat (a list of role/content messages) per prompt.
 
         Each chat is rendered by the tokenizer's chat template straight to token ids, which are
-        passed to the engine as they are (no second BOS). A tokenizer without a chat template
-        raises ``ValueError`` before anything is queued.
+        passed to the engine as they are (no second BOS). ``chat_template_kwargs`` (for example
+        ``{"enable_thinking": False}``) goes to the template for every chat of the batch. A
+        tokenizer without a chat template, or a ``chat_template_kwargs`` that is not a dict or
+        names a reserved key (``tokenize``, ``return_dict``, ``add_generation_prompt``,
+        ``messages``), raises ``ValueError`` before anything is queued.
         """
         params = self._params_per_prompt(len(messages_list), sampling_params)
-        ids = [self.engine.tokenizer.apply_chat_template(messages) for messages in messages_list]
+        tokenizer = self.engine.tokenizer
+        tokenizer.check_template_kwargs(chat_template_kwargs)  # before encoding any chat
+        ids = [
+            tokenizer.apply_chat_template(messages, chat_template_kwargs=chat_template_kwargs)
+            for messages in messages_list
+        ]
         queued = [
             {"prompt_token_ids": prompt_ids, "sampling_params": one}
             for prompt_ids, one in zip(ids, params)

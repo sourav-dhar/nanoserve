@@ -26,6 +26,7 @@ from tests.engine_helpers import (
     tiny_config,
     write_tiny_engine_checkpoint,
 )
+from tests.tiny_tokenizer import use_kwarg_chat_template
 
 TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]  # space..z
 ENV_VARS = (
@@ -294,6 +295,52 @@ def test_chat_uses_the_template_ids(ckpt):
     assert all(kwargs.get("prompt") is None for kwargs in seen)  # ids, never re-encoded text
     expected, _ = reference_run(ckpt, [(prompt_ids, params) for prompt_ids in ids])
     assert got == expected
+    assert_clean(llm.engine)
+
+
+def test_llm_chat_forwards_template_kwargs(tmp_path):
+    ckpt = use_kwarg_chat_template(write_tiny_engine_checkpoint(tmp_path))
+    llm = make_llm(ckpt)
+    chats = [
+        [{"role": "user", "content": "hello there"}],
+        [{"role": "user", "content": "what is a cat"}],
+    ]
+    params = greedy(4, ignore_eos=True)
+    tokenizer = llm.engine.tokenizer
+    plain = [tokenizer.apply_chat_template(chat) for chat in chats]
+    z = tokenizer.encode("z", add_special_tokens=False)
+    quiet = [[*ids, *z] for ids in plain]
+
+    seen = []
+    real_add = llm.engine.add_request
+
+    def spy(**kwargs):
+        seen.append(kwargs["prompt_token_ids"])
+        return real_add(**kwargs)
+
+    llm.engine.add_request = spy
+    got = llm.chat(chats, params, chat_template_kwargs={"enable_thinking": False})
+    assert seen == quiet  # the kwargs reached every chat of the batch
+    expected, _ = reference_run(ckpt, [(ids, params) for ids in quiet])
+    assert got == expected
+    assert_clean(llm.engine)
+
+    seen.clear()
+    llm.chat(chats, params)  # nothing is remembered from the previous call
+    assert seen == plain
+
+
+def test_llm_chat_rejects_bad_template_kwargs_before_queuing(tmp_path):
+    llm = make_llm(use_kwarg_chat_template(write_tiny_engine_checkpoint(tmp_path)))
+    chats = [[{"role": "user", "content": "hello there"}]] * 2
+    queued = []
+    llm.engine.add_request = lambda **kwargs: queued.append(kwargs)
+    for bad in ({"add_generation_prompt": False}, ["enable_thinking"]):
+        with pytest.raises(ValueError, match="chat_template_kwargs|add_generation_prompt"):
+            llm.chat(chats, greedy(4), chat_template_kwargs=bad)
+    with pytest.raises(ValueError, match="messages"):  # checked even when no chat would use it
+        llm.chat([], greedy(4), chat_template_kwargs={"messages": []})
+    assert queued == []
     assert_clean(llm.engine)
 
 
