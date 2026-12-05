@@ -14,7 +14,16 @@
 #   HOST, PORT      where the server listens (default: 127.0.0.1:8000)
 #   SMOKE_TINY=1    write a tiny checkpoint into a temp dir, serve that on CPU
 #   SMOKE_SERVER_CMD  the command that starts the server (the tests replace it)
+#   SMOKE_HEALTH_TIMEOUT  seconds to wait for /health before failing (default: 120)
+#   SMOKE_KILL_GRACE      seconds the cleanup waits after SIGTERM before it SIGKILLs the
+#                         server and its children (default: 10)
 set -euo pipefail
+
+# A relative MODEL_ID that names a directory is relative to where the caller ran this script,
+# not to the repository root the script changes into next, so make it absolute first.
+if [ "${SMOKE_TINY:-0}" != "1" ] && [ -d "${MODEL_ID:-}" ]; then
+  MODEL_ID="$(cd "$MODEL_ID" && pwd)"
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -25,25 +34,57 @@ PORT="${PORT:-8000}"
 SMOKE_TINY="${SMOKE_TINY:-0}"
 BASE="http://$HOST:$PORT"
 TOTAL=7
-HEALTH_SECONDS=120
+HEALTH_TIMEOUT="${SMOKE_HEALTH_TIMEOUT:-120}"
+KILL_GRACE="${SMOKE_KILL_GRACE:-10}"
 
 WORK="$(mktemp -d)"
 LOG="$WORK/server.log"
 SERVER_PID=""
 
-# Kill a process and every descendant of it (the server command may be a shell that started
-# the real server), leaves first.
-kill_tree() {
+# The pid and every descendant of it, leaves first (the server command may be a shell that
+# started the real server).
+tree_pids() {
   local pid="$1" child
   for child in $(pgrep -P "$pid" 2>/dev/null || true); do
-    kill_tree "$child"
+    tree_pids "$child"
   done
-  kill "$pid" 2>/dev/null || true
+  echo "$pid"
+}
+
+any_alive() {
+  local pid
+  for pid in "$@"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Stop the server and its children: SIGTERM, then SIGKILL for whatever is still alive after
+# KILL_GRACE seconds. The pids are listed before the first signal, because a child outlives
+# a parent that dies of the SIGTERM and is then no longer found by its parent pid.
+stop_server() {
+  local pids until
+  pids="$(tree_pids "$SERVER_PID")"
+  # shellcheck disable=SC2086  # one word per pid
+  kill $pids 2>/dev/null || true
+  until=$((SECONDS + KILL_GRACE))
+  # shellcheck disable=SC2086
+  while any_alive $pids && [ "$SECONDS" -lt "$until" ]; do
+    sleep 0.2
+  done
+  # shellcheck disable=SC2086
+  if any_alive $pids; then
+    echo "server still running after ${KILL_GRACE}s; sending SIGKILL" >&2
+    # shellcheck disable=SC2086
+    kill -9 $pids 2>/dev/null || true
+  fi
 }
 
 cleanup() {
   if [ -n "$SERVER_PID" ]; then
-    kill_tree "$SERVER_PID"
+    stop_server
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   rm -rf "$WORK"
@@ -109,26 +150,26 @@ if curl -s --max-time 2 -o /dev/null "$BASE/health"; then
   fail "something already answers on $BASE; free the port or set PORT"
 fi
 if [ -z "${SMOKE_SERVER_CMD:-}" ]; then
-  SMOKE_SERVER_CMD="$(printf '%q' "$PYTHON") examples/serve.py --model $(printf '%q' "$MODEL_ID") --host $HOST --port $PORT"
+  SMOKE_SERVER_CMD="$(printf '%q' "$PYTHON") examples/serve.py --model $(printf '%q' "$MODEL_ID") --host $(printf '%q' "$HOST") --port $PORT"
 fi
 echo "server command: $SMOKE_SERVER_CMD"
 bash -c "$SMOKE_SERVER_CMD" >"$LOG" 2>&1 &
 SERVER_PID=$!
 
-waited=0
+started=$SECONDS
+deadline=$((started + HEALTH_TIMEOUT))
 until curl -sf --max-time 2 -o /dev/null "$BASE/health"; do
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     show_log_tail
     fail "server exited before /health answered"
   fi
-  if [ "$waited" -ge $((HEALTH_SECONDS * 2)) ]; then
+  if [ "$SECONDS" -ge "$deadline" ]; then
     show_log_tail
-    fail "/health did not answer within ${HEALTH_SECONDS}s"
+    fail "/health did not answer within ${HEALTH_TIMEOUT}s"
   fi
   sleep 0.5
-  waited=$((waited + 1))
 done
-echo "server healthy after about $((waited / 2))s"
+echo "server healthy after about $((SECONDS - started))s"
 
 step 5 "models, completion and chat"
 status="$(fetch "$WORK/models.json" "$BASE/v1/models")" || fail "GET /v1/models: curl failed"

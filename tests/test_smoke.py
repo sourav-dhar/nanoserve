@@ -3,7 +3,10 @@
 The unit tests feed ``scripts/smoke_check.py`` good bodies and deliberately broken ones: every
 check must reject what it is meant to reject, so a broken usage chunk cannot pass. The shell
 tests run the real script against the real server over a tiny CPU checkpoint (no network, no
-weights). Every wait is bounded: the scripts' own timeouts sit inside ``subprocess.run(timeout=)``.
+weights). Every wait is bounded: a run that outlasts its test-level timeout has its whole process
+group sent SIGTERM (which runs the script's cleanup trap), then SIGKILL, so no server survives a
+timeout. The script's own bounds (``SMOKE_HEALTH_TIMEOUT``, ``SMOKE_KILL_GRACE``) are shrunk by
+the tests that exercise them.
 
 Hygiene: the child's environment is built from the parent's without ``MODEL_ID``, ``HOST``,
 ``PORT`` and any ``NANOSERVE_*`` variable, so a developer's shell cannot leak into a run.
@@ -15,7 +18,9 @@ import copy
 import json
 import os
 import pathlib
+import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -371,7 +376,16 @@ def clean_env(**extra: str) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in {"MODEL_ID", "HOST", "PORT", "SMOKE_TINY", "SMOKE_SERVER_CMD"}
+        if k
+        not in {
+            "MODEL_ID",
+            "HOST",
+            "PORT",
+            "SMOKE_TINY",
+            "SMOKE_SERVER_CMD",
+            "SMOKE_HEALTH_TIMEOUT",
+            "SMOKE_KILL_GRACE",
+        }
         and not k.startswith("NANOSERVE_")
     }
     env["PYTHON"] = sys.executable
@@ -379,22 +393,112 @@ def clean_env(**extra: str) -> dict[str, str]:
     return env
 
 
-def run_smoke(env: dict[str, str], timeout: float) -> subprocess.CompletedProcess:
-    return subprocess.run(
+STARTED: list[subprocess.Popen] = []
+
+
+@pytest.fixture(autouse=True)
+def reap_started_groups():
+    """Whatever a test leaves in a script's process group is killed at teardown."""
+    yield
+    for proc in STARTED:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.poll()
+    STARTED.clear()
+
+
+def start_smoke(env: dict[str, str], cwd: pathlib.Path = ROOT) -> subprocess.Popen:
+    """Start ``smoke.sh`` as the leader of its own session, so its whole process group can be
+    signalled (the group id is ``proc.pid``)."""
+    proc = subprocess.Popen(
         ["bash", str(SMOKE)],
         env=env,
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
+        start_new_session=True,
     )
+    STARTED.append(proc)
+    return proc
+
+
+def group_alive(proc: subprocess.Popen) -> bool:
+    """Whether any process of the script's group is left (zombies of a reaped leader aside)."""
+    proc.poll()
+    try:
+        os.killpg(proc.pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # a group id reused by another user's processes
+        return False
+    return True
+
+
+def stop_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    """SIGTERM the group (the script's trap runs), wait up to ``grace`` s, then SIGKILL it."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + grace
+    while group_alive(proc) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.communicate()
+
+
+def finish_smoke(proc: subprocess.Popen, timeout: float) -> subprocess.CompletedProcess:
+    """Wait for the script; past ``timeout`` stop its whole group and raise ``TimeoutExpired``."""
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop_group(proc)
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def run_smoke(
+    env: dict[str, str], timeout: float, cwd: pathlib.Path = ROOT
+) -> subprocess.CompletedProcess:
+    return finish_smoke(start_smoke(env, cwd), timeout)
+
+
+def wait_listening(proc: subprocess.Popen, port: int, timeout: float = 90.0) -> None:
+    """Block until ``port`` accepts connections, i.e. the script got as far as starting the server."""
+    deadline = time.monotonic() + timeout
+    while not listening(port):
+        assert proc.poll() is None, "the script ended before the server came up"
+        assert time.monotonic() < deadline, "the server never came up"
+        time.sleep(0.1)
+
+
+def hang_server_command(port: int, *, ignore_sigterm: bool = False, wrapped: bool = False) -> str:
+    """A server that accepts connections and never answers a request, optionally ignoring SIGTERM.
+
+    ``wrapped`` starts it as a child of a shell that dies on SIGTERM, which leaves the real server
+    orphaned unless the cleanup kills the tree it saw before the first signal.
+    """
+    code = (
+        f"import socket; s = socket.create_server(('127.0.0.1', {port})); "
+        "[c for c in iter(s.accept, None)]"
+    )
+    run = f"exec {shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    if ignore_sigterm:
+        run = f"trap '' TERM; {run}"
+    return f"({run}) & wait" if wrapped else run
 
 
 @needs_tools
 def test_smoke_tiny_passes():
     port = free_port()
-    result = run_smoke(clean_env(SMOKE_TINY="1", PORT=str(port)), timeout=240)
+    env = clean_env(SMOKE_TINY="1", PORT=str(port), HF_HUB_OFFLINE="1")  # nothing may need the Hub
+    result = run_smoke(env, timeout=240)
     out = result.stdout + result.stderr
     assert result.returncode == 0, out
     assert "SMOKE OK" in result.stdout, out
@@ -424,6 +528,9 @@ def test_smoke_fails_when_the_server_dies():
 
 @needs_tools
 def test_smoke_fails_on_unreachable_model(tmp_path):
+    """A path-like ``MODEL_ID`` that is not a directory fails in the script's own ``case`` before
+    any Python runs, so ``HF_HUB_OFFLINE`` is not what this test exercises: it checks the message
+    and that no server or Hub download is attempted."""
     port = free_port()
     missing = tmp_path / "no-such-model"
     env = clean_env(MODEL_ID=str(missing), PORT=str(port), HF_HUB_OFFLINE="1")
@@ -448,7 +555,10 @@ def test_leftover_server_is_killed(tmp_path):
 
     port = free_port()
     other = write_tiny_engine_checkpoint(tmp_path / "other")
-    command = f"{sys.executable} examples/serve.py --model {other} --host 127.0.0.1 --port {port}"
+    command = (
+        f"{shlex.quote(sys.executable)} examples/serve.py --model {shlex.quote(str(other))} "
+        f"--host 127.0.0.1 --port {port}"
+    )
     env = clean_env(
         SMOKE_TINY="1", PORT=str(port), SMOKE_SERVER_CMD=command, NANOSERVE_DEVICE="cpu"
     )
@@ -461,3 +571,88 @@ def test_leftover_server_is_killed(tmp_path):
     while listening(port) and time.monotonic() < deadline:
         time.sleep(0.2)
     assert not listening(port), "the server outlived the failed script"
+
+
+@needs_tools
+def test_a_timed_out_run_leaves_no_process_behind(tmp_path):
+    """The test-level timeout stops the script's whole process group, server included."""
+    port = free_port()
+    command = f"{shlex.quote(sys.executable)} -m http.server {port} --bind 127.0.0.1 -d {tmp_path}"
+    env = clean_env(SMOKE_TINY="1", PORT=str(port), SMOKE_SERVER_CMD=command)
+    proc = start_smoke(env)
+    wait_listening(proc, port)  # the server is up and answers /health with 404: the script polls
+    with pytest.raises(subprocess.TimeoutExpired):
+        finish_smoke(proc, timeout=2)
+    assert not group_alive(proc), "a process of the script's group outlived the timeout"
+    assert not listening(port), "the server outlived the timeout"
+
+
+@needs_tools
+def test_the_health_wait_is_a_deadline_in_seconds():
+    """A server that accepts connections but never answers ``/health`` fails the script at about
+    ``SMOKE_HEALTH_TIMEOUT`` seconds. (Counting poll ticks instead takes about 2.5 s per tick,
+    because each ``curl`` probe waits up to 2 s, and so five times as long.)"""
+    port = free_port()
+    env = clean_env(
+        SMOKE_TINY="1",
+        PORT=str(port),
+        SMOKE_SERVER_CMD=hang_server_command(port),
+        SMOKE_HEALTH_TIMEOUT="4",
+    )
+    proc = start_smoke(env)
+    wait_listening(proc, port)
+    start = time.monotonic()
+    result = finish_smoke(proc, timeout=40)
+    elapsed = time.monotonic() - start
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "did not answer within 4s" in out, out
+    assert 3 <= elapsed < 10, f"failed after {elapsed:.1f}s, expected about 4s"
+    assert not listening(port)
+
+
+@needs_tools
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "behind-a-shell"])
+def test_cleanup_kills_a_server_that_ignores_sigterm(wrapped):
+    """After ``SMOKE_KILL_GRACE`` seconds the cleanup SIGKILLs a server that ignores SIGTERM,
+    also when it is the child of a shell that the SIGTERM did stop."""
+    port = free_port()
+    command = hang_server_command(port, ignore_sigterm=True, wrapped=wrapped)
+    env = clean_env(
+        SMOKE_TINY="1",
+        PORT=str(port),
+        SMOKE_SERVER_CMD=command,
+        SMOKE_HEALTH_TIMEOUT="2",
+        SMOKE_KILL_GRACE="2",
+    )
+    proc = start_smoke(env)
+    wait_listening(proc, port)
+    start = time.monotonic()
+    result = finish_smoke(proc, timeout=30)  # a cleanup that waits for the server never returns
+    elapsed = time.monotonic() - start
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "did not answer within 2s" in out, out
+    assert elapsed < 15, f"the script took {elapsed:.1f}s to exit"
+    assert not listening(port), "the server that ignores SIGTERM outlived the script"
+    assert not group_alive(proc)
+
+
+@needs_tools
+def test_a_relative_model_directory_works_from_another_directory(tmp_path):
+    """``MODEL_ID=rel-model`` names a directory of the caller's working directory, not of the
+    repository: the script resolves it before it changes into the repository."""
+    from tests.engine_helpers import write_tiny_engine_checkpoint
+
+    here = tmp_path.resolve()
+    write_tiny_engine_checkpoint(here / "rel-model")
+    port = free_port()
+    env = clean_env(
+        MODEL_ID="rel-model", PORT=str(port), NANOSERVE_DEVICE="cpu", HF_HUB_OFFLINE="1"
+    )
+    result = run_smoke(env, timeout=240, cwd=here)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "SMOKE OK" in result.stdout, out
+    assert f"using the local directory {here / 'rel-model'}" in out, out
+    assert not listening(port)
