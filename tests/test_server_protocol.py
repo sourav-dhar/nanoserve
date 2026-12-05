@@ -129,8 +129,9 @@ def test_null_stream_and_ignore_eos_mean_false(cls, base):
     assert request.stream is False and request.ignore_eos is False
     assert request.sampling_params().ignore_eos is False
     # A null stream is a false stream, so stream_options still needs a true one.
-    with pytest.raises(ValidationError, match="stream_options"):
+    with pytest.raises(ValidationError) as info:
         cls.model_validate({**base, "stream": None, "stream_options": {"include_usage": True}})
+    assert "'stream_options' is only allowed" in info.value.errors()[0]["msg"]
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
@@ -287,10 +288,14 @@ def test_bool_is_not_a_number(cls, base):
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
 def test_stream_options_without_stream_is_rejected(cls, base):
-    with pytest.raises(ValidationError, match="stream_options"):
-        cls.model_validate({**base, "stream_options": {"include_usage": True}})
-    with pytest.raises(ValidationError, match="stream_options"):
-        cls.model_validate({**base, "stream": False, "stream_options": {"include_usage": False}})
+    # Assert on the error's own message: str(error) also echoes the input, which names the field.
+    for extra in (
+        {"stream_options": {"include_usage": True}},
+        {"stream": False, "stream_options": {"include_usage": False}},
+    ):
+        with pytest.raises(ValidationError) as info:
+            cls.model_validate({**base, **extra})
+        assert "'stream_options' is only allowed" in info.value.errors()[0]["msg"]
     on = cls.model_validate({**base, "stream": True, "stream_options": {"include_usage": True}})
     assert on.stream_options == StreamOptions(include_usage=True)
     off = cls.model_validate({**base, "stream": True, "stream_options": {}})

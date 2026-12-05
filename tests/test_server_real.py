@@ -11,10 +11,12 @@ batch composition. Every comparison here is between runs of one request alone.
 The oracle is the SAME engine object the server wraps, in two phases of one test: first the
 server runs its requests (the ``AsyncEngine`` thread owns the engine) and the app is closed
 (the thread is joined, the engine is idle and drained), then the test drives the idle engine
-itself, request by request, as ``LLM.generate`` does (``LLMEngine.add_request`` and
-``step`` until idle, through ``oracle_run``). A second engine would cost another 1.2 GB of BF16
-weights on the device and a second load for no gain: a fresh engine and a reused one run the
-same greedy request the same way, because a drained engine keeps no state of the last request.
+itself, request by request, the way the engine runs a request on its own (``add_request`` and
+``step`` until idle, through ``oracle_run``). A second engine would cost another copy of the BF16
+weights on the device (about 1.2 GB: 0.6e9 parameters x 2 bytes, arithmetic from the parameter
+count as in FACTS.md section 4, not a measurement) and a second load for no gain: a fresh engine
+and a reused one run the same greedy request the same way, because a drained engine keeps no
+state of the last request.
 """
 
 from __future__ import annotations
@@ -44,8 +46,6 @@ from tests.server_helpers import (
 pytestmark = [pytest.mark.asyncio, pytest.mark.parity, pytest.mark.mps]
 
 MAX_TOKENS = 16
-POOL = 128
-"""``num_kv_blocks`` of the recorded engine configuration."""
 QUESTION = [{"role": "user", "content": "What is the capital of France? Answer in one sentence."}]
 THINK = "<think>"
 
@@ -80,7 +80,8 @@ async def served(engine: LLMEngine) -> AsyncIterator[AppHandle]:
         httpx.AsyncClient(transport=transport, base_url="http://test", timeout=120) as client,
     ):
         yield AppHandle(app, client, engine)
-    assert_drained(engine, pool=POOL)  # the thread has exited: safe to look at the engine
+    # the thread has exited: safe to look at the engine
+    assert_drained(engine, pool=engine.config.num_kv_blocks)
 
 
 def completion(prompt: str, **extra) -> dict:
@@ -95,7 +96,7 @@ def streamed(response: httpx.Response) -> list[dict]:
     return events[:-1]
 
 
-async def test_server_text_equals_llm_generate(engine, prompts):
+async def test_server_text_equals_engine_run(engine, prompts):
     """Stream and non-stream text equal the engine's own run of the same request, alone.
 
     Mutants that fail it: a stream that drops its last chunk or a non-stream that cuts the text,
@@ -124,7 +125,6 @@ async def test_server_text_equals_llm_generate(engine, prompts):
         assert choice["text"] == run.text, "non-stream differs from the engine's run"
         assert stream_text == run.text, "stream differs from the engine's run"
         assert choice["finish_reason"] == stream_reason == run.finish_reason
-        assert run.prompt_tokens == len(tokenizer.encode(prompt))
         assert usage == {
             "prompt_tokens": len(tokenizer.encode(prompt)),
             "completion_tokens": run.completion_tokens,
@@ -175,15 +175,20 @@ async def test_concurrent_requests_all_finish(engine, prompts, monkeypatch):
         completion(prompts[name], max_tokens=8, stream=True)
         for name in ("short-1", "short-2", "short-3", "short-1")
     ]
+    stream_ids: list[str] = []
     async with served(engine) as h:
         responses = await within(
             120, asyncio.gather(*(h.client.post(COMPLETIONS, json=body) for body in bodies))
         )
         for response in responses:
             chunks = streamed(response)
+            ids = {c["id"] for c in chunks}
+            assert len(ids) == 1, f"one stream, several ids: {ids}"
+            stream_ids.append(ids.pop())
             reasons = [c["choices"][0]["finish_reason"] for c in chunks]
             assert reasons[-1] in ("length", "stop"), reasons
             assert all(reason is None for reason in reasons[:-1])
             assert "".join(c["choices"][0]["text"] for c in chunks)
             assert response.text.endswith(f"data: {DONE}\n\n")
+    assert len(set(stream_ids)) == len(bodies), f"streams share an id: {stream_ids}"
     assert widest[0] >= 2, "the four requests never ran in one step"

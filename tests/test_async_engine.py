@@ -434,8 +434,12 @@ async def test_pending_submit_fails_on_clean_stop(qwen_path):
         call = asyncio.create_task(ae.run_on_engine_thread(lambda engine: "ran"))
         await wait_queued(ae, 2)
         closer = asyncio.create_task(ae.aclose())
-        while not ae._closed:
-            await asyncio.sleep(0.002)
+
+        async def closed() -> None:
+            while not ae._closed:
+                await asyncio.sleep(0.002)
+
+        await within(10, closed())
         gate.release.set()
         with pytest.raises(EngineDeadError, match="the engine is stopped"):
             await within(10, pending)

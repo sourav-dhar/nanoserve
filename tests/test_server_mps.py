@@ -20,6 +20,7 @@ from nanoserve.engine import LLMEngine
 from tests.engine_helpers import greedy, tiny_config, write_gate_checkpoint
 from tests.server_helpers import (
     COMPLETIONS,
+    DONE,
     P11,
     AbortSpy,
     StepGate,
@@ -74,6 +75,7 @@ async def test_mps_stream_equals_non_stream_and_usage_is_exact(ckpt):
         streamed = await h.post(COMPLETIONS, comp(P11, 12, stream=True))
         assert streamed.status_code == 200, streamed.text
         events = parse_sse(streamed.text)
+        assert events[-1] == DONE
         chunks = [e for e in events[:-1] if isinstance(e, dict)]
         text = "".join(c["choices"][0]["text"] for c in chunks)
         assert text == body["choices"][0]["text"] == expected.text
@@ -111,4 +113,5 @@ async def test_mps_disconnect_frees_blocks(ckpt):
         assert outputs and not any(o.finished for o in outputs)
         assert len(outputs) < LONG
         await h.assert_drained()
-        assert h.engine.allocator.num_free_blocks == 40  # the whole pool is free again
+        # the whole pool is free again
+        assert h.engine.allocator.num_free_blocks == h.engine.config.num_kv_blocks

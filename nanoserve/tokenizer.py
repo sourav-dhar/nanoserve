@@ -87,9 +87,11 @@ class Tokenizer:
 
         Raises:
             ValueError: If ``chat_template_kwargs`` is not a dict or None, has a non-string key, or
-                names a reserved key (``RESERVED_TEMPLATE_KWARGS``); all are checked before the template runs. Also if the tokenizer has no chat
-                template (transformers' error). A server should turn each into a client error,
-                not a 500.
+                names a reserved key (``RESERVED_TEMPLATE_KWARGS``); all are checked before the
+                template runs. Also if the tokenizer has no chat template (transformers' error),
+                and if the template call raises ``TypeError`` while client kwargs were passed
+                (the template did not accept them; without client kwargs the ``TypeError`` is a
+                bug and propagates). A server should turn each into a client error, not a 500.
         """
         extra = self.check_template_kwargs(chat_template_kwargs)
         # return_dict=False keeps the plain list of ids; transformers 5 otherwise returns a
