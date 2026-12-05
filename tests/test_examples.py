@@ -343,6 +343,100 @@ def test_stream_client_survives_an_incomplete_usage_chunk(capsys, usage):
     assert "usage: unavailable" in err and "Traceback" not in err
 
 
+def chat_chunk(delta: object) -> dict:
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": None}], "usage": None}
+
+
+@pytest.mark.parametrize(
+    ("chat", "bad"),
+    [
+        (False, {"choices": [{"index": 0, "text": 5, "finish_reason": None}]}),
+        (False, {"choices": [{"index": 0, "text": ["a"], "finish_reason": None}]}),
+        (True, chat_chunk("hi")),
+        (True, chat_chunk(["hi"])),
+        (True, chat_chunk({"content": 5})),
+        (True, chat_chunk({"content": ["hi"]})),
+        (True, chat_chunk({"content": [{"type": "text", "text": "hi"}]})),
+    ],
+    ids=[
+        "text-int",
+        "text-list",
+        "delta-string",
+        "delta-list",
+        "content-int",
+        "content-list",
+        "content-parts",
+    ],
+)
+def test_stream_client_reports_wrong_typed_fields_without_a_traceback(capsys, chat, bad):
+    argv = ["--model", "m", *(["--chat"] if chat else [])]
+    good = chat_chunk({"content": "par"}) if chat else text_chunk("par")
+    with Scripted(events=[sse(good), sse(bad), sse("[DONE]")]) as scripted:
+        code, out, err = run_client(capsys, "--base-url", scripted.url, *argv)
+        with pytest.raises(stream_client.StreamError, match="malformed event"):
+            list(stream_client.stream_completion(scripted.url, "m", PROMPT, chat=chat))
+    assert code == 1
+    assert out.startswith("par")
+    assert "malformed event" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("chat", [False, True], ids=["completion", "chat"])
+def test_stream_client_fails_on_a_stream_with_only_a_usage_chunk(capsys, chat):
+    """``[DONE]`` after nothing but a usage chunk is not a reply: exit 1, a clear message."""
+    usage = {"prompt_tokens": 3, "completion_tokens": 0, "total_tokens": 3}
+    final = {"choices": [], "usage": usage}
+    with Scripted(events=[sse(final), sse("[DONE]")]) as scripted:
+        code, out, err = run_client(
+            capsys, "--base-url", scripted.url, "--model", "m", *(["--chat"] if chat else [])
+        )
+        with pytest.raises(stream_client.StreamError, match="without any choice"):
+            list(stream_client.stream_completion(scripted.url, "m", PROMPT, chat=chat))
+    assert code == 1
+    assert out == ""
+    assert "without any choice" in err and "Traceback" not in err
+    assert "usage:" not in err
+
+
+def test_stream_client_fails_on_a_stream_that_is_only_done(capsys):
+    with Scripted(events=[sse("[DONE]")]) as scripted:
+        code, out, err = run_client(capsys, "--base-url", scripted.url, "--model", "m")
+    assert code == 1
+    assert out == ""
+    assert "without any choice" in err
+
+
+@pytest.mark.parametrize("chat", [False, True], ids=["completion", "chat"])
+def test_stream_client_accepts_an_empty_reply_that_did_send_choice_chunks(capsys, chat):
+    """A model that answered with the empty string still sent a finish chunk: exit 0."""
+    if chat:
+        chunk = chat_chunk({"content": ""})
+    else:
+        chunk = {"choices": [{"index": 0, "text": "", "finish_reason": "stop"}], "usage": None}
+    usage = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+    final = {"choices": [], "usage": usage}
+    with Scripted(events=[sse(chunk), sse(final), sse("[DONE]")]) as scripted:
+        code, out, err = run_client(
+            capsys, "--base-url", scripted.url, "--model", "m", *(["--chat"] if chat else [])
+        )
+    assert code == 0
+    assert out == "\n"
+    assert "total_tokens=4" in err
+
+
+def test_stream_client_accepts_a_role_chunk_and_an_empty_delta(capsys):
+    events = [
+        chat_chunk({"role": "assistant"}),
+        chat_chunk({"content": None}),
+        chat_chunk({}),
+        chat_chunk(None),
+        chat_chunk({"content": "ok"}),
+    ]
+    with Scripted(events=[*map(sse, events), sse("[DONE]")]) as scripted:
+        code, out, _ = run_client(capsys, "--base-url", scripted.url, "--model", "m", "--chat")
+    assert code == 0
+    assert out == "ok\n"
+
+
 def test_stream_client_reports_a_read_timeout(capsys, monkeypatch):
     """The client's read bound is ``TIMEOUT``: a server that sends headers then nothing fails fast."""
     monkeypatch.setattr(stream_client, "TIMEOUT", httpx.Timeout(5.0, read=0.5))

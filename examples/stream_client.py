@@ -118,18 +118,43 @@ def _chunks(
             if response.status_code != 200:
                 response.read()
                 raise StreamError(_error_message(response), response.status_code)
-            yield from _events(response)
+            replied = False
+            for event in _events(response):
+                replied = replied or bool(event.get("choices"))
+                yield event
+            if not replied:
+                raise StreamError(
+                    "the stream ended without any choice chunk (no text, no finish reason)",
+                    response.status_code,
+                )
     finally:
         if owned:
             http.close()
 
 
 def _piece(chunk: dict[str, Any], chat: bool) -> str:
+    """The text of the first choice of ``chunk`` ("" for a usage chunk or a chunk without text).
+
+    A choice that is not an object, a chat ``delta`` that is not an object, and text (or chat
+    ``content``) that is neither a string nor null raise :class:`StreamError`.
+    """
     choices = chunk.get("choices") or []
     if not choices:
         return ""
     choice = choices[0]
-    text = (choice.get("delta") or {}).get("content") if chat else choice.get("text")
+    if not isinstance(choice, dict):
+        raise StreamError(f"malformed event: choices[0] is not an object: {choice!r:.80}")
+    if chat:
+        delta = choice.get("delta")
+        if delta is None:
+            return ""
+        if not isinstance(delta, dict):
+            raise StreamError(f"malformed event: delta is not an object: {delta!r:.80}")
+        text = delta.get("content")
+    else:
+        text = choice.get("text")
+    if text is not None and not isinstance(text, str):
+        raise StreamError(f"malformed event: the text is not a string: {text!r:.80}")
     return text or ""
 
 
