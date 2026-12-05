@@ -86,21 +86,22 @@ def _signal_group(pid: int, sig: signal.Signals) -> None:
 
 @contextlib.contextmanager
 def _stop_signals_held() -> Iterator[None]:
-    """Hold the stop signals for the block and drop the ones that arrived during it.
+    """Ignore the stop signals for the block, then restore their handlers.
 
-    They are blocked, so none can interrupt the block. Their handlers are set to ignore just
-    before the mask is restored, so a signal that arrived is discarded instead of raising
-    ``SystemExit`` out of the finished teardown: the run is already stopping.
+    The handlers are set to ``SIG_IGN``, not blocked with ``pthread_sigmask``: a mask covers only
+    the calling thread, and with native threads running (torch, the tokenizer) the kernel can
+    deliver a second signal to a thread that has not blocked it, which interrupts the wait and
+    skips the SIGKILL. An ignored signal is discarded wherever it lands. Nothing is spawned
+    inside the block, so no child inherits the ignore (an ignored signal survives ``exec``).
+    The run is already stopping, so a signal that arrives meanwhile is dropped.
     """
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    previous_handlers: dict[int, Any] = {}
+    for sig in STOP_SIGNALS:
+        with contextlib.suppress(ValueError):  # not the main thread: no handlers to swap
+            previous_handlers[sig] = signal.signal(sig, signal.SIG_IGN)
     try:
         yield
     finally:
-        previous_handlers: dict[int, Any] = {}
-        for sig in STOP_SIGNALS:
-            with contextlib.suppress(ValueError):  # not the main thread: no handlers to swap
-                previous_handlers[sig] = signal.signal(sig, signal.SIG_IGN)
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
 
@@ -110,9 +111,9 @@ def stop_server(proc: subprocess.Popen) -> None:
 
     The group is signalled, not just the child, so a process the server started (a uvicorn
     worker, a compile helper) cannot outlive it. The SIGKILL goes to the group even when the
-    leader exited on SIGTERM, because a member may have ignored it. The stop signals are blocked
+    leader exited on SIGTERM, because a member may have ignored it. The stop signals are ignored
     for the whole teardown, so a second SIGTERM, SIGHUP or SIGINT cannot cut the wait short and
-    skip the SIGKILL; a signal that arrived meanwhile is dropped when the teardown is done.
+    skip the SIGKILL; a signal that arrives meanwhile is dropped.
     """
     with _stop_signals_held():
         _signal_group(proc.pid, signal.SIGTERM)
