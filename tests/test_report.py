@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from bench.metrics import peak_throughput, throughput_at_slo
 from bench.report import ResultsError, headline_ratio, load_results, render_results
 
 REPO = Path(__file__).resolve().parents[1]
@@ -28,6 +29,14 @@ def _theirs() -> dict:
 def _write(directory: Path, name: str, data: object) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / name).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _rederive_headline(data: dict) -> None:
+    """Set ``headline`` from ``points`` and ``slo``, as the sweep does, after a test edits them."""
+    data["headline"] = {
+        "throughput_at_slo": throughput_at_slo(data["points"], data["slo"]["ttft_ms"]),
+        "peak": peak_throughput(data["points"]),
+    }
 
 
 def _both(directory: Path) -> list[dict]:
@@ -90,6 +99,7 @@ def test_headline_sentence_needs_a_pair_and_vllm_row_is_a_placeholder(tmp_path):
 
 def test_no_point_meets_slo_renders_words(tmp_path):
     ours = _ours()
+    ours["slo"]["ttft_ms"] = 1.0  # no point is that fast
     ours["headline"]["throughput_at_slo"] = None
     _write(tmp_path, "nanoserve_fixture.json", ours)
     _write(tmp_path, "vllm_fixture.json", _theirs())
@@ -101,10 +111,11 @@ def test_no_point_meets_slo_renders_words(tmp_path):
 
 def test_highest_rate_swept_when_no_higher_rate_exists(tmp_path):
     ours = _ours()
-    ours["headline"]["throughput_at_slo"]["next_rate"] = None
+    ours["slo"]["ttft_ms"] = 10000.0  # every point qualifies, so the top rate is the headline
+    _rederive_headline(ours)
     _write(tmp_path, "nanoserve_fixture.json", ours)
     out = render_results(load_results(tmp_path))
-    assert "at 4 req/s; highest rate swept" in out
+    assert "at inf req/s; highest rate swept" in out
 
 
 def test_pipes_are_escaped_in_every_cell(tmp_path):
@@ -324,6 +335,7 @@ def _bracket_row(directory: Path, ours: dict) -> str:
 def test_bracket_says_failed_requests_when_the_next_rate_had_failures(tmp_path):
     ours = _ours()
     ours["points"][3]["num_failed"] = 2
+    _rederive_headline(ours)
     row = _bracket_row(tmp_path, ours)
     assert "at 4 req/s; inf req/s had failed requests" in row
     assert "exceeded" not in row
@@ -340,7 +352,9 @@ def test_rates_and_slo_never_use_exponent_form(tmp_path):
     ours["headline"]["throughput_at_slo"]["request_rate"] = 1e6
     ours["headline"]["throughput_at_slo"]["next_rate"] = 1234567.5
     ours["slo"]["ttft_ms"] = 1e6
-    row = _bracket_row(tmp_path, ours)
+    row = next(
+        line for line in render_results([ours]).splitlines() if line.startswith("| nanoserve |")
+    )
     assert "at 1000000 req/s; 1234567.5 req/s exceeded p95 TTFT ≤ 1000000 ms" in row
     assert "e+" not in row
 
@@ -372,7 +386,9 @@ def test_stamp_keeps_the_engine_parts_when_env_is_null(tmp_path):
     ours["server"]["env"] = None
     _write(tmp_path, "nanoserve_fixture.json", ours)
     out = render_results(load_results(tmp_path))
-    assert "Stamp: dtype torch.bfloat16; num_kv_blocks 256; kv_budget_bytes 1073741824." in out
+    assert (
+        "Stamp: device cuda; dtype torch.bfloat16; num_kv_blocks 256; kv_budget_bytes 1073741824."
+    ) in out
 
 
 def test_stamp_says_not_reported_when_the_server_gave_nothing(tmp_path):
@@ -436,3 +452,145 @@ def test_kv_columns_need_three_health_samples(tmp_path, samples, shown):
     _write(tmp_path, "nanoserve_fixture.json", data)
     cells = _kv_cells(render_results(load_results(tmp_path)), "1")
     assert cells == (["12.5", "50.0"] if shown else ["—", "—"])
+
+
+# --- the second review (PR 56) --------------------------------------------------------------------
+
+
+def _text_of(directory: Path, data: dict) -> str:
+    _write(directory, "nanoserve_fixture.json", data)
+    return render_results(load_results(directory))
+
+
+def test_an_unverified_workload_is_shown_as_such(tmp_path):
+    ours = _ours()
+    ours["workload"].update({"verified": False, "file_name": "tiny.json", "revision": None})
+    row = _bracket_row(tmp_path, ours)
+    assert "sharegpt (unverified file), 16 requests per point" in row
+
+
+@pytest.mark.parametrize("verified", [True, None])
+def test_a_verified_or_older_workload_is_not_flagged(tmp_path, verified):
+    ours = _ours()
+    if verified is not None:
+        ours["workload"]["verified"] = verified
+    assert "unverified" not in _text_of(tmp_path, ours)
+
+
+@pytest.mark.parametrize("ours_hw", ["unknown", None])
+@pytest.mark.parametrize("side", ["ours", "theirs", "both"])
+def test_ratio_refuses_unknown_hardware(ours_hw, side):
+    ours, theirs = _ours(), _theirs()
+    if side in ("ours", "both"):
+        ours["hardware"] = ours_hw
+    if side in ("theirs", "both"):
+        theirs["hardware"] = ours_hw
+    ratio, reason = headline_ratio(ours, theirs)
+    assert ratio is None
+    assert reason == "hardware is unknown"
+
+
+def test_two_unknown_hardware_labels_are_not_a_match():
+    ours, theirs = _ours(), _theirs()
+    ours["hardware"] = theirs["hardware"] = "unknown"
+    assert headline_ratio(ours, theirs) == (None, "hardware is unknown")
+
+
+def test_no_failures_line_when_every_request_succeeded(tmp_path):
+    assert "Failures:" not in _text_of(tmp_path, _ours())
+
+
+def test_failures_are_listed_under_the_sweep_table(tmp_path):
+    ours = _ours()
+    ours["points"][2].update({"num_failed": 3, "failure_reasons": {"no usage": 1, "timeout": 2}})
+    ours["points"][3].update({"num_failed": 1, "failure_reasons": {"HTTP 500": 1}})
+    _rederive_headline(ours)
+    out = _text_of(tmp_path, ours)
+    assert (
+        "\nFailures: 4 req/s: no usage ×1, timeout ×2; inf req/s: HTTP 500 ×1\n\n</details>" in out
+    )
+    assert out.count("Failures:") == 1
+
+
+def test_a_failure_reason_stays_on_one_line_and_is_escaped(tmp_path):
+    ours = _ours()
+    ours["points"][3].update({"num_failed": 1, "failure_reasons": {"bad\n<b>x</b>": 1}})
+    _rederive_headline(ours)
+    line = next(
+        line for line in _text_of(tmp_path, ours).splitlines() if line.startswith("Failures:")
+    )
+    assert line == "Failures: inf req/s: bad &lt;b&gt;x&lt;/b&gt; ×1"
+
+
+def test_the_stamp_shows_the_engine_device_and_labels_the_gpu(tmp_path):
+    out = _text_of(tmp_path, _ours())
+    assert (
+        "Stamp: device cuda; GPU Test GPU (fixture); torch 0.0.0+fixture; "
+        "nanoserve commit 0123456789ab; dtype torch.bfloat16; "
+        "num_kv_blocks 256; kv_budget_bytes 1073741824."
+    ) in out
+
+
+def test_a_cpu_run_names_the_chip_as_a_chip_not_as_the_device(tmp_path):
+    ours = _ours()
+    ours["server"]["engine"]["device"] = "cpu"
+    ours["server"]["env"].update({"gpu_name": None, "chip": "Apple M6"})
+    out = _text_of(tmp_path, ours)
+    assert "Stamp: device cpu; chip Apple M6; torch" in out
+    assert "device Apple" not in out
+
+
+def test_the_placeholder_points_the_vllm_row_at_s11(tmp_path):
+    out = render_results(load_results(tmp_path))
+    nanoserve = next(line for line in out.splitlines() if line.startswith("| nanoserve |"))
+    vllm = next(line for line in out.splitlines() if line.startswith("| vLLM |"))
+    assert nanoserve.endswith("| `make bench` (see Benchmark it) |")
+    assert vllm.endswith("| S11 (A100) |")
+    assert "make bench" not in vllm
+
+
+def test_a_stored_headline_that_differs_from_the_points_is_refused(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"]["output_throughput"] = 999.0
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline\.throughput_at_slo"):
+        load_results(tmp_path)
+
+
+def test_a_stored_peak_that_differs_from_the_points_is_refused(tmp_path):
+    ours = _ours()
+    ours["headline"]["peak"]["request_rate"] = 4.0
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline\.peak"):
+        load_results(tmp_path)
+
+
+def test_a_headline_of_none_with_a_qualifying_point_is_refused(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"] = None
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline\.throughput_at_slo"):
+        load_results(tmp_path)
+
+
+def test_a_slo_edit_that_changes_the_headline_is_refused(tmp_path):
+    ours = _ours()
+    ours["slo"]["ttft_ms"] = 100.0
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline"):
+        load_results(tmp_path)
+
+
+def test_a_headline_off_by_less_than_the_rounding_is_accepted(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"]["output_throughput"] = 320.0001
+    _write(tmp_path, "edited.json", ours)
+    assert load_results(tmp_path)
+
+
+def test_points_that_cannot_be_ranked_are_a_results_error(tmp_path):
+    ours = _ours()
+    ours["points"][0]["ttft_ms_p95"] = "fast"
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json"):
+        load_results(tmp_path)

@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from bench import run_ours, sweep
-from bench.metrics import RequestRecord, compute_point
+from bench.metrics import RequestRecord, compute_point, peak_throughput, throughput_at_slo
 from bench.report import load_results, render_results
 from bench.sweep import (
     check_open_files,
@@ -37,7 +37,14 @@ from bench.sweep import (
     run_sweep,
     write_results,
 )
-from bench.workloads.sharegpt import WorkItem, file_sha256, workload_meta, workload_sha256
+from bench.workloads.sharegpt import (
+    SHAREGPT_REVISION,
+    SHAREGPT_SHA256,
+    WorkItem,
+    file_sha256,
+    workload_meta,
+    workload_sha256,
+)
 from nanoserve.utils.logging import git_state
 from tests.bench_helpers import FakeBench
 from tests.engine_helpers import write_tiny_engine_checkpoint
@@ -134,7 +141,10 @@ def fixed_result(rate: float = math.inf, **overrides: Any) -> dict[str, Any]:
         "warmup": 1,
         "seed": 3,
         "points": [point, empty],
-        "headline": {"throughput_at_slo": None, "peak": None},
+        "headline": {
+            "throughput_at_slo": throughput_at_slo([point, empty], 2000.0),
+            "peak": peak_throughput([point, empty]),
+        },
         "started_at": "2026-12-05T10:00:00Z",
     }
     return {**result, **overrides}
@@ -1038,6 +1048,35 @@ def test_a_custom_dataset_hash_is_recorded_and_the_pinned_revision_is_not(tmp_pa
     workload = strict_loads(next((tmp_path / "out").glob("*.json")).read_text())["workload"]
     assert workload["file_sha256"] == digest
     assert workload["revision"] is None  # the pinned revision does not describe this file
+    assert workload["verified"] is True
+    assert workload["file_name"] == FIXTURE.name
+
+
+def test_an_unverified_dataset_records_no_revision_and_no_hash(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    with UvicornServer(FakeBench().app) as server:
+        code = run_ours.main(["--base-url", server.url, *cli(tmp_path, "--dataset-sha256", "none")])
+    assert code == 0
+    workload = strict_loads(next((tmp_path / "out").glob("*.json")).read_text())["workload"]
+    assert workload["revision"] is None
+    assert workload["file_sha256"] is None
+    assert workload["verified"] is False
+    assert workload["file_name"] == FIXTURE.name
+    assert load_results(tmp_path / "out")  # the report reads the new keys
+
+
+def test_the_pinned_download_is_recorded_as_verified_with_the_pinned_revision(monkeypatch):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    monkeypatch.setattr(run_ours, "download_sharegpt", lambda: FIXTURE)
+    monkeypatch.setattr(run_ours, "sample_sharegpt", lambda path, **kw: make_items(4))
+    args = run_ours.build_parser().parse_args(
+        ["--base-url", "http://x", "--num-requests", "2", "--rates", "inf", "--warmup", "1"]
+    )
+    _, workload = run_ours.prepare(args, "tok")
+    assert workload["verified"] is True
+    assert workload["file_sha256"] == SHAREGPT_SHA256
+    assert workload["revision"] == SHAREGPT_REVISION
+    assert workload["file_name"] == FIXTURE.name
 
 
 @pytest.mark.asyncio

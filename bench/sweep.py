@@ -33,7 +33,7 @@ from typing import Any
 import httpx
 
 from bench.harness import POOL_HEADROOM, read_health, run_point, served_model
-from bench.metrics import compute_point, peak_throughput, throughput_at_slo
+from bench.metrics import compute_point, peak_throughput, round_floats, throughput_at_slo
 from bench.workloads.sharegpt import WorkItem, workload_sha256
 from nanoserve.utils.logging import git_state
 
@@ -41,7 +41,6 @@ SCHEMA_VERSION = 1
 # Open files kept free beyond one socket per request and the poller's headroom (a chosen margin,
 # for the log file, the dataset and whatever else the process holds open).
 OPEN_FILE_MARGIN = 64
-DECIMALS = 3
 # The raw ``kv`` readings of the health summary are used for the deltas and not written.
 _HEALTH_KEYS_DROPPED = ("kv_before", "kv_after")
 
@@ -273,17 +272,6 @@ async def run_sweep(
     }
 
 
-def _rounded(value: Any) -> Any:
-    """Every float rounded to ``DECIMALS`` places, through nested dicts and lists."""
-    if isinstance(value, float):
-        return round(value, DECIMALS)
-    if isinstance(value, dict):
-        return {key: _rounded(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_rounded(item) for item in value]
-    return value
-
-
 def results_path(result: dict[str, Any], out_dir: Path) -> Path:
     name = result_file_name(
         result["engine"], result["hardware"], result["model_label"], result["workload"]["name"]
@@ -298,7 +286,7 @@ def write_results(result: dict[str, Any], out_dir: Path, *, overwrite: bool = Fa
     JSON (NaN, infinity) raises ``ValueError`` before a file is touched. An existing file raises
     ``FileExistsError`` unless ``overwrite`` is true.
     """
-    text = json.dumps(_rounded(result), allow_nan=False, indent=2, sort_keys=True) + "\n"
+    text = json.dumps(round_floats(result), allow_nan=False, indent=2, sort_keys=True) + "\n"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = results_path(result, out_dir)
     with open(path, "w" if overwrite else "x", encoding="utf-8") as handle:

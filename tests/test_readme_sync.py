@@ -325,7 +325,7 @@ def test_no_results_keeps_placeholder(tmp_path):
         ),
         (
             "| vLLM | same GPU, same model | measure with the harness | measure with the harness "
-            "| `make bench` (see Benchmark it) |"
+            "| S11 (A100) |"
         ),
     ]
 

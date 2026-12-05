@@ -12,7 +12,7 @@ Run: seed 0, warmup 4, 16 requests per point, rates 1, 2, 4, inf req/s.
 
 SLO: p95 TTFT ≤ 2000 ms; goodput counts requests with TTFT ≤ 2000 ms and TPOT ≤ 200 ms.
 
-Stamp: device Test GPU (fixture); torch 0.0.0+fixture; nanoserve commit 0123456789ab; dtype torch.bfloat16; num_kv_blocks 256; kv_budget_bytes 1073741824.
+Stamp: device cuda; GPU Test GPU (fixture); torch 0.0.0+fixture; nanoserve commit 0123456789ab; dtype torch.bfloat16; num_kv_blocks 256; kv_budget_bytes 1073741824.
 
 | Rate (req/s) | OK / total | Output (tok/s) | TTFT p50 (ms) | TTFT p95 (ms) | TPOT p50 (ms) | TPOT p95 (ms) | Goodput (req/s) | KV pool used, max (%) | KV slot utilisation, max (%) | Preemptions | Discarded tokens |
 |---|---|---|---|---|---|---|---|---|---|---|---|

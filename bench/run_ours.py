@@ -297,7 +297,9 @@ def prepare(args: argparse.Namespace, tokenizer: str) -> tuple[list[WorkItem], d
         expected_sha256=expected_sha,
     )
     workload = workload_meta(items, seed=args.seed, path_sha256=recorded_sha)
-    if recorded_sha is not None and recorded_sha != SHAREGPT_SHA256:
+    workload["file_name"] = path.name
+    workload["verified"] = recorded_sha is not None  # False: --dataset-sha256 none
+    if recorded_sha != SHAREGPT_SHA256:
         workload["revision"] = None  # the pinned revision does not describe another file
     check_open_files(args.num_requests)
     return items, workload

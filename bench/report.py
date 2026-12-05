@@ -21,6 +21,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from bench.metrics import peak_throughput, round_floats, throughput_at_slo
+
 SCHEMA_VERSION = 1
 DASH = "—"
 NOT_MEASURED = "measure with the harness"
@@ -52,6 +54,7 @@ _POINT_KEYS = (
     "request_rate",
     "num_requests",
     "num_ok",
+    "num_failed",
     "output_throughput",
     "goodput",
     "ttft_ms_p50",
@@ -123,6 +126,28 @@ def _check_schema(name: str, data: dict) -> None:
         for key in _POINT_KEYS:
             if key not in point:
                 raise ResultsError(f"{name} is missing key 'points[{index}].{key}'")
+    _check_headline(name, data)
+
+
+def _check_headline(name: str, data: dict) -> None:
+    """The stored headline must be what ``bench.metrics`` picks from the stored points.
+
+    The headline is a copy of two of the points' values; a hand edit of either would otherwise
+    print a number that no point backs. Floats are compared after the rounding the sweep applies.
+    """
+    try:
+        expected = {
+            "throughput_at_slo": throughput_at_slo(data["points"], data["slo"]["ttft_ms"]),
+            "peak": peak_throughput(data["points"]),
+        }
+    except (TypeError, KeyError, ValueError) as err:
+        raise ResultsError(f"{name}: the points cannot be ranked ({err})") from err
+    for key, value in expected.items():
+        if round_floats(value) != round_floats(data["headline"][key]):
+            raise ResultsError(
+                f"{name}: 'headline.{key}' does not match its points "
+                f"(stored {_shorten(data['headline'][key])}, recomputed {_shorten(value)})"
+            )
 
 
 # --- formatting -----------------------------------------------------------------------------------
@@ -199,12 +224,15 @@ def _shorten(value: Any) -> str:
 def headline_ratio(ours: dict, theirs: dict) -> tuple[float | None, str]:
     """Our throughput at the SLO over theirs, or ``None`` and the reason it cannot be compared.
 
-    The two runs must agree on ``hardware``, ``workload.workload_sha256``, ``slo``,
+    Either run with an unknown ``hardware`` (``"unknown"`` or null) cannot be compared: two
+    unknowns would match as equal. The two runs must agree on ``hardware``, ``workload.workload_sha256``, ``slo``,
     ``request``, the list of rates, ``seed``, ``warmup`` and ``model_label``, and on
     ``server.engine.dtype`` when both report one. The reason names the first field, in that
     order, that differs. The ratio is the output throughput at the SLO of ``ours`` over that
     of ``theirs`` (the ``throughput_at_slo`` headline, not the peak).
     """
+    if any(result.get("hardware") in (None, "unknown") for result in (ours, theirs)):
+        return None, "hardware is unknown"
     checks: list[tuple[str, Any, Any]] = [
         ("hardware", ours.get("hardware"), theirs.get("hardware")),
         (
@@ -243,6 +271,7 @@ def headline_ratio(ours: dict, theirs: dict) -> tuple[float | None, str]:
 # --- rendering ------------------------------------------------------------------------------------
 
 _PLACEHOLDER_SOURCE = "`make bench` (see Benchmark it)"
+_PLACEHOLDER_VLLM_SOURCE = "S11 (A100)"
 
 
 def _placeholder_table() -> str:
@@ -252,7 +281,7 @@ def _placeholder_table() -> str:
         f"| nanoserve | any | {NOT_MEASURED} | {NOT_MEASURED} | {_PLACEHOLDER_SOURCE} |",
         (
             f"| vLLM | same GPU, same model | {NOT_MEASURED} | {NOT_MEASURED} "
-            f"| {_PLACEHOLDER_SOURCE} |"
+            f"| {_PLACEHOLDER_VLLM_SOURCE} |"
         ),
     ]
     return "\n".join(rows) + "\n"
@@ -305,6 +334,9 @@ def _summary_row(result: dict) -> str:
             _cell(_num(at_slo.get("ttft_ms_p95"))),
         ]
     peak_cell = _num(None if peak is None else peak.get("output_throughput"))
+    workload_name = workload["name"]
+    if workload.get("verified") is False:
+        workload_name = f"{workload_name} (unverified file)"
     name = result.get(FILE_KEY)
     source = DASH if name is None else f"[{_cell(name)}]({RESULTS_DIR}/{_cell(name)})"
     return _row(
@@ -312,7 +344,7 @@ def _summary_row(result: dict) -> str:
             _cell(_engine_name(result["engine"])),
             _cell(result["hardware"]),
             _cell(result["model_label"]),
-            _cell(f"{workload['name']}, {_setting(workload['num_requests'])} requests per point"),
+            _cell(f"{workload_name}, {_setting(workload['num_requests'])} requests per point"),
             *headline_cells,
             _cell(peak_cell),
             _cell(_num(_get(result, "server", "engine", "num_kv_blocks"))),
@@ -333,9 +365,22 @@ def _placeholder_vllm_row() -> str:
             NOT_MEASURED,
             NOT_MEASURED,
             DASH,
-            "S11 (A100)",
+            _PLACEHOLDER_VLLM_SOURCE,
         ]
     )
+
+
+def _machine_parts(engine: Any, env: dict) -> list[str]:
+    """``device <engine device>`` and the machine's name, labelled GPU or chip."""
+    parts: list[str] = []
+    device = engine.get("device") if isinstance(engine, dict) else None
+    if device is not None:
+        parts.append(f"device {_num(device)}")
+    if env.get("gpu_name"):
+        parts.append(f"GPU {_num(env['gpu_name'])}")
+    elif env.get("chip"):
+        parts.append(f"chip {_num(env['chip'])}")
+    return parts
 
 
 def _stamp_line(result: dict) -> str:
@@ -348,10 +393,12 @@ def _stamp_line(result: dict) -> str:
         if commit is not None and env.get("git_dirty") is True:
             commit_text += " (dirty)"
         parts += [
-            f"device {_num(env.get('gpu_name') or env.get('chip'))}",
+            *_machine_parts(engine, env),
             f"torch {_num(env.get('torch'))}",
             f"nanoserve commit {commit_text}",
         ]
+    elif isinstance(engine, dict) and engine.get("device") is not None:
+        parts.append(f"device {_num(engine['device'])}")
     if isinstance(engine, dict):
         parts += [
             f"dtype {_num(engine.get('dtype'))}",
@@ -395,10 +442,38 @@ def _point_row(point: dict) -> str:
     )
 
 
+MAX_REASON_CHARS = 120
+
+
+def _reason_text(reason: Any) -> str:
+    """A failure reason on one line, shortened, and safe inside the Markdown of a details block."""
+    text = " ".join(str(reason).split())
+    if len(text) > MAX_REASON_CHARS:
+        text = text[: MAX_REASON_CHARS - 3] + "..."
+    return html.escape(text, quote=False)
+
+
+def _failures_line(result: dict) -> str | None:
+    """``Failures: <rate> req/s: <reason> ×<n>, ...`` for the points that had any, or None."""
+    groups: list[str] = []
+    for point in result["points"]:
+        reasons = point.get("failure_reasons")
+        failed = point.get("num_failed") or 0
+        if isinstance(reasons, dict) and reasons:
+            counts = ", ".join(f"{_reason_text(key)} ×{_num(n)}" for key, n in reasons.items())
+        elif failed:
+            counts = f"{_num(failed)} failed"
+        else:
+            continue
+        groups.append(f"{_setting(point['request_rate'])} req/s: {counts}")
+    return _text("Failures: " + "; ".join(groups)) if groups else None
+
+
 def _details(result: dict) -> str:
     slo = result["slo"]
     ttft, tpot = _setting(slo["ttft_ms"]), _setting(slo["tpot_ms"])
     rates = ", ".join(_setting(rate) for rate in _rates(result))
+    failures = _failures_line(result)
     title = ", ".join(
         _text(part)
         for part in (_engine_name(result["engine"]), result["hardware"], result["model_label"])
@@ -424,6 +499,7 @@ def _details(result: dict) -> str:
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
         *(_point_row(point) for point in result["points"]),
         "",
+        *([failures, ""] if failures else []),
         "</details>",
     ]
     return "\n".join(lines)

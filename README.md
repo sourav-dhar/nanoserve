@@ -131,7 +131,7 @@ from a run of the harness on its stated hardware.
 | Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |
 |---|---|---|---|---|
 | nanoserve | any | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
-| vLLM | same GPU, same model | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
+| vLLM | same GPU, same model | measure with the harness | measure with the harness | S11 (A100) |
 <!-- END:results -->
 
 ## Benchmark it
@@ -165,28 +165,30 @@ not measured.
 
 **Metrics.** Per point, over the requests that succeeded: TTFT (first text chunk minus send
 time), TPOT (end-to-end time after the first token, divided by the tokens after it), the
-inter-chunk gap, end-to-end latency, output throughput in tokens per second, and goodput in
-requests per second. The inter-chunk gap is the ITL of [FACTS.md](FACTS.md) section 5, measured
-between streamed chunks and labelled so, because one chunk can hold more than one token.
-Goodput counts the requests whose TTFT and TPOT are both within their limits. The harness also
-polls `/health` every 0.5 s (a default) for the KV pool used (the share of KV blocks allocated)
-and the KV slot utilisation (the fraction of allocated blocks holding live tokens, as FACTS.md
-defines it), and reports the point's preemptions and discarded tokens (KV entries thrown away by
-a preemption and rebuilt on re-admission). A point with any failed request is listed with its
-failures and is excluded from the headline.
+inter-chunk gap, end-to-end latency, output throughput in tokens per second, and goodput.
+FACTS.md section 5 defines goodput as a throughput; here it is counted in requests per second,
+not tokens per second. The inter-chunk gap is the ITL of [FACTS.md](FACTS.md) section 5,
+measured between streamed chunks and labelled so, because one chunk can hold more than one
+token. Goodput counts the requests whose TTFT and TPOT are both within their limits. The harness
+also polls `/health` every 0.5 s (a default) for the KV pool used (the share of KV blocks
+allocated) and the KV slot utilisation (the fraction of allocated blocks holding live tokens, as
+FACTS.md defines it), and reports the point's preemptions and discarded tokens (KV entries thrown
+away by a preemption and rebuilt on re-admission). A point with any failed request is listed with
+its failures and is excluded from the headline.
 
 **Headline.** The headline is throughput at equal p95 TTFT: the highest output throughput among
 the points with no failed request and a p95 TTFT of at most 2000 ms, with the peak throughput
 beside it. The 2000 ms is a default (`--slo-ttft-ms`), not a measured value. We apply the
-200 ms default of `--slo-tpot-ms` to each request's TPOT instead of to each inter-chunk gap, as
-the design does, because chunking differs between engines and a gap that holds back a stop-string
-prefix merges chunks; TPOT does not depend on how the output is chunked.
+200 ms default of `--slo-tpot-ms` to each request's TPOT instead of to each inter-chunk gap
+(design section 11 names ITL), because chunking differs between engines and a gap that holds back
+a stop-string prefix merges chunks; TPOT does not depend on how the output is chunked.
 
 **Stamp.** The server reports its own environment through `/health`, so the stamp describes the
 machine that ran the model and not the client: the Python, platform and library versions, the
 device or GPU, the git commit and whether the tree was dirty, every engine setting, and the number
-of KV blocks and the memory budget they came from. The harness copies it into the results JSON. A server that does
-not report it (vLLM, for one) leaves those fields `null` and the hardware label reads "unknown".
+of KV blocks and the memory budget they came from. The harness copies it into the results JSON. A
+server that does not report it (vLLM, for one) leaves those fields `null` and the hardware label
+reads "unknown".
 
 To check the pipeline without a model, run the tiny target. It builds a tiny random checkpoint,
 serves it on CPU, and sends six requests from a small fixture file in the ShareGPT shape, with no
