@@ -4,27 +4,28 @@ State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
 
 Starting a session? Read `## Next session` first.
 
-Contents (line numbers as of the S08 close-out commit; the `##` sections and the main S08
-blocks, none of which are headings of their own):
+Contents. The line numbers are valid at the commit that last touched this list (the S08
+close-out PR #53's last commit); they go stale on the next edit. The `##` sections and the main
+S08 blocks (which are not headings of their own):
 
-- line   29: State
-- line   58: State: what merged in S08, open issues, CI, test counts
-- line  471: State: S08 evidence (mutants per task, probes, the flaky CI test, CI timings)
-- line  691: Design row to GitHub issue
-- line  715: Decisions
-- line 1358: Decisions: S08 plan rulings D1 to D13
-- line 1481: Decisions: S08 session (Sourav's instructions, ledger rulings R1 to R11, review outcomes)
-- line 1631: Interfaces now frozen for S09 to S11
-- line 2196: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
-- line 2245: Interfaces: S08 HTTP contract (routes, streaming, errors)
-- line 2346: Interfaces: S08 examples, smoke script, Makefile
-- line 2395: Interfaces: test helpers
-- line 2516: Interfaces: test-run commands
-- line 2569: Known risks and to-dos
-- line 2632: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
-- line 3116: New to-dos from S08, by session
-- line 3191: Earlier to-dos that S08 resolved
-- line 3214: Next session (S09)
+- line   30: State
+- line   59: State: what merged in S08, open issues, CI, test counts
+- line  474: State: S08 evidence (mutants per task, probes, flaky CI test, CI times)
+- line  700: Design row to GitHub issue
+- line  724: Decisions
+- line 1367: Decisions: S08 plan rulings D1 to D13
+- line 1490: Decisions: S08 session (Sourav's instructions, rulings R1 to R11, reviews)
+- line 1647: Interfaces now frozen for S09 to S11
+- line 2213: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
+- line 2262: Interfaces: S08 HTTP contract (routes, streaming, errors)
+- line 2366: Interfaces: S08 examples, smoke script, Makefile
+- line 2415: Interfaces: test helpers
+- line 2539: Interfaces: test-run commands
+- line 2592: Known risks and to-dos
+- line 2655: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
+- line 3143: New to-dos from S08, by session
+- line 3221: Earlier to-dos that S08 resolved
+- line 3245: Next session (S09)
 
 ## State
 
@@ -70,7 +71,8 @@ blocks, none of which are headings of their own):
   "[S09] Benchmark harness" (milestone v0.1-baseline; see "Next session").
 - CI after the merges: on `main` at `b4170ab` the `ci` run (lint, test, readme) and the `secrets`
   run succeeded. The `test` job is flaky at the moment, through one test that is not S08's (see
-  the S08 evidence and risk 17): `tests/test_model_runner.py::test_runner_matches_paged_runner_and_hf`
+  the S08 evidence and risk 17):
+  `tests/test_model_runner.py::test_runner_matches_paged_runner_and_hf`
   failed on the ubuntu runner in three runs of this session and passed on a re-run of the same
   commit each time.
 - Test counts, measured on the Apple M6 (torch 2.15.0, transformers 5.22.2). The "before" column
@@ -104,7 +106,8 @@ blocks, none of which are headings of their own):
     The golden and `test-server` times were 31 to 46 s and 5 to 8 s across the gate runs of both
     PRs (30.88 s to 46 s, and 5.71 s to 8 s). `make test-parity` was not re-run in S08 (S07: 24
     passed in 37.03 s).
-  - The PR 2 fix wave's last fast run (`pr2-fix-wave-report.md`, gates): all passed, 87.8 s wall on a busy
+  - The PR 2 fix wave's last fast run (`pr2-fix-wave-report.md`, gates): all passed, 87.8 s wall on
+  a busy
     machine; the `test_smoke.py` part (86 tests) took 70.95, 72.27 and 73.46 s in three runs. The
     fast gate is now slow on the Mac because `tests/test_smoke.py` runs real `bash` and `curl`
     subprocesses (see risk 24).
@@ -512,12 +515,14 @@ blocks, none of which are headings of their own):
       changes) killed, among them "the message names only the first field"
       (`test_all_offending_fields_are_named`) and "any string accepted for `tool_choice`"
       (`test_unsupported_fields_are_rejected[function_call-completion]`).
-    - Task 2 (`chat_template_kwargs`): 6 killed (kwargs not forwarded, reserved keys pass, `LLM.chat`
+    - Task 2 (`chat_template_kwargs`): 6 killed (kwargs not forwarded, reserved keys pass,
+    `LLM.chat`
       drops them, no upfront validation, non-dict accepted, `add_generation_prompt` not
       reserved; killers `test_template_kwargs_reach_the_template`,
       `test_reserved_template_kwargs_raise`, `test_template_kwargs_must_be_a_dict`,
       `test_llm_chat_rejects_bad_template_kwargs_before_queuing`; M4 survived until the empty-batch
-      case was added). Fix round 1: 4 killed (constant missing `padding`, post-check removed, str-key
+      case was added). Fix round 1: 4 killed (constant missing `padding`, post-check removed,
+      str-key
       check removed, post-check accepting a bool). Fix round 2: 3 killed (`self` dropped from the
       constant, `TypeError` wrapping removed, wrapped without client kwargs).
     - Task 3 (`AsyncEngine`): 14 killed and 1 checked by inspection only (`_closed` set outside the
@@ -528,7 +533,8 @@ blocks, none of which are headings of their own):
       (`test_submit_is_atomic`), iterator `finally` without abort
       (`test_early_exit_of_the_iterator_aborts`), failure not delivered, two variants
       (`test_engine_failure_ends_every_stream`), abort not ending the stream
-      (`test_abort_ends_the_stream`), dispatch to a closed loop (`test_closed_loop_aborts_requests`),
+      (`test_abort_ends_the_stream`), dispatch to a closed loop
+      (`test_closed_loop_aborts_requests`),
       stop not ending streams (`test_stop_ends_streams_and_rejects_submits`), `steps_started` bumped
       after the step. Fix round 1: 10 killed (no `_closed` check in submit or call
       `test_pending_submit_fails_on_clean_stop`, the rest of the batch or the current command not
@@ -545,7 +551,8 @@ blocks, none of which are headings of their own):
       (`test_stop_string_across_chunks`), `InvalidRequestError` or `RequestValidationError`
       unmapped, a bare `ValueError` mapped to 400 (`test_internal_bug_is_500_not_400`),
       `on_event` used (`test_no_on_event_handlers`), model check removed
-      (`test_unknown_model_is_404`), `/health` ignoring `is_alive` (`test_health_503_when_engine_dead`),
+      (`test_unknown_model_is_404`), `/health` ignoring `is_alive`
+      (`test_health_503_when_engine_dead`),
       error finish ignored, `[DONE]` dropped, `completion_tokens` as `max` or off by one.
     - Task 5 (disconnect): 4 killed: the `finally` abort of `GroupStreamingResponse` removed
       (`test_abort_before_first_chunk[send-raises-2.4]` and four cases of
@@ -568,7 +575,8 @@ blocks, none of which are headings of their own):
       the dropped `continuous_usage_stats` check, a null prefixed key rejected again,
       a dropped chat-only entry, `skip_special_tokens` accepting false, the empty-prompt pre-check,
       and an HTTP-only case), by `test_the_probe_tables_cover_the_whole_rejected_table`,
-      `test_defaults_pass_the_rejected_table`, `test_empty_prompt_message_names_prompt_not_token_ids`
+      `test_defaults_pass_the_rejected_table`,
+      `test_empty_prompt_message_names_prompt_not_token_ids`
       and others.
     - Task 9 (stream client): 5 killed (ignoring `[DONE]`, printing the raw line, swallowing a
       non-200, `serve.py` forgetting `PORT`, not sending `stream_options`). Task 12a added 7 (the
@@ -652,7 +660,8 @@ blocks, none of which are headings of their own):
     (`gh run view <id> --json jobs`, started to completed): 41 s on `main` at `c05b735`, 49 s at
     `59008a1`, 58 s at `601257e` (PR 1's head), 1 min 42 s at `844445f`, 2 min 57 s at `dc1aca9`
     (PR 2's head; its pytest step alone was 157.89 s: 2082 passed, 6 skipped), and 3 min 22 s on
-    `main` at `b4170ab` (pytest step 185.64 s, run 47524799914). The pytest step on `main` at `59008a1` was 31.38 s (1657 passed, 6
+    `main` at `b4170ab` (pytest step 185.64 s, run 47524799914). The pytest step on `main` at
+    `59008a1` was 31.38 s (1657 passed, 6
     skipped). Not run in S08: CUDA, Hub-id `make smoke` by hand, BF16 or FP16 on the real models
     outside the golden recordings, `make test-parity`.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
@@ -1493,7 +1502,7 @@ Decisions made during the S08 session:
     different, see the next bullet and R11.
   - He said "yes, merge it" a second time while this close-out PR (#53) was still being written
     (the ledger's last entry before the PR 3 review). That is his own advance approval, given
-    before the diff existed; the controller read it as conditional (R11 below), so it is not a
+    before the diff was finished; the controller read it as conditional (R11 below), so it is not a
     plain approval of whatever the PR ended up containing.
   - His instruction after the PR 2 fix wave: skip the scoped re-review of the PR 2 fix wave, and
     keep the full HANDOFF rewrite (not a condensed note). So the PR 2 fix wave
@@ -1515,7 +1524,8 @@ Decisions made during the S08 session:
     `list[int]` and keys must be `str`; the plan's minors folded in. Cost if wrong: a legitimate
     template variable named like an HF parameter (for example `tools`) is rejected. That is the
     intended trade.
-  - Task 3 concerns, ruled when the task came back (the ledger records no cost for them): (1) `submit` raising `InvalidRequestError`
+  - Task 3 concerns, ruled when the task came back (the ledger records no cost for them): (1)
+  `submit` raising `InvalidRequestError`
     and not `RequestTooLargeError` is fine per D8; (2) a clean `aclose` that ended streams
     silently was to be treated by Task 4 as a truncated response, which R5 below replaced; (3) a
     `RequestSpec` with a prompt and `chat_template_kwargs` was left to the reviewer (it now
@@ -1528,7 +1538,8 @@ Decisions made during the S08 session:
     wrong). Cost if wrong (my reading): clients see an error event at a graceful shutdown where
     they would have seen a short stream.
   - R6 The small Task 3 minors (4, 5, 6, 7, 10, 11) went into the same fix round. Cost if wrong
-    (my reading): none beyond a larger diff. Minors 8, 9, and 12 were noted; 12 (the closed-loop test's
+    (my reading): none beyond a larger diff. Minors 8, 9, and 12 were noted; 12 (the closed-loop
+    test's
     `run_until_complete` in `to_thread` has no timeout of its own) stayed open.
   - R8 Task 7a (the cleanup pass over the Task 1 to 6 minors) and Task 7b are reviewed once,
     together, to save a round trip. The ledger records no separate Task 7 review verdict: the next
@@ -1551,9 +1562,11 @@ Decisions made during the S08 session:
     treated as an advance approval to merge PR #53 only after the Opus review of its diff is
     clean and CI is green; if the review finds anything substantive, the controller stops and
     tells him. This is a ruling on his behalf, not his instruction. Cost if wrong: a docs PR
-    merged earlier than he intended. The PR #53 review (Opus high) returned "Request changes" (2
-    Important, 9 minors and nits), so the condition was not met by the first diff; the fixed diff
-    needs the controller's own check against it.
+    merged earlier than he intended. The condition (a clean Opus review of the diff) FAILED at the
+    first review of PR #53 ("Request changes": 2 Important findings and 9 minors and nits; the
+    Important ones were fixed in `3ac98c5`), so the advance approval lapsed and the controller
+    asks Sourav again before PR #53 merges. This file records that the controller will ask; it
+    records no answer.
   - D12 resolved: the demo GIF goes ahead after Sourav's approval of VHS, and PR #52 says "Closes
     #12".
   - Not ruling lines, but decisions that cost something if wrong: the Task 4 minor 7 skip (the
@@ -1578,7 +1591,8 @@ Decisions made during the S08 session:
     `checkpoint`, `read_golden`, `engine_config` to the new `tests/golden_helpers.py`: no test
     module imports another test module (`grep -rn "from tests.test_" tests/` is empty).
     `tests/test_server_disconnect.py` kept its own `P11`, `P5`, `COMPLETIONS`, and `comp` (its
-    `comp` has different defaults). A parity test id changed on the way (`test_server_text_equals_llm_generate`
+    `comp` has different defaults). A parity test id changed on the way
+    (`test_server_text_equals_llm_generate`
     became `test_server_text_equals_engine_run`; the count did not).
   - The smoke script has 8 steps (environment stamp, model, offline generation, start the server
     and wait for `/health`, models and completion and chat, streaming completion, streaming chat,
@@ -1616,7 +1630,9 @@ Decisions made during the S08 session:
     cleanup; Task 11 and Task 12a: no task review (see above).
   - PR #53 (this close-out) review, Opus high: "Request changes", 2 Important (the missing R11
     and an approval sentence it contradicted; a wrong claim that `/v1/models` is 503 when the
-    engine is dead) and 9 minors and nits, all fixed in one wave.
+    engine is dead) and 9 minors and nits, fixed in one wave (`3ac98c5`) and re-reviewed; the
+    re-review found one
+    wording error in R11, fixed in the next commit.
   - PR #52 whole-branch review: "Approve with minors", posted on PR #52. Acceptance: criterion 1
     (smoke on MPS) the reviewer did not run (told not to) and relied on the author's and the
     controller's runs; criterion 2 (CI) met; criterion 3 (GIF) met. Finding 1 Important (process,
@@ -2097,7 +2113,8 @@ next to the sampler names above). `nanoserve` itself exports `LLM`, `LLMEngine`,
   sampling_params: SamplingParams | list[SamplingParams] | None = None) -> list[str]` returns one
   text per prompt in prompt order; a bare `str` for `prompts` raises `TypeError`, a list of the
   wrong length raises `ValueError` before anything is queued. `chat(messages_list:
-  list[list[dict[str, str]]], sampling_params=None) -> list[str]` (S08 adds `chat_template_kwargs=None`) renders each chat with
+  list[list[dict[str, str]]], sampling_params=None) -> list[str]` (S08 adds
+  `chat_template_kwargs=None`) renders each chat with
   `Tokenizer.apply_chat_template` straight to ids (no second BOS). Both are atomic on the way in
   (a prompt that fails to queue aborts the ones already queued and re-raises), run the engine
   until it is idle (so also requests added through `llm.engine`, whose outputs are dropped), and
@@ -2295,8 +2312,9 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   index carries `finish_reason`, all earlier ones `null`. One `id` and `created` per stream. Chat
   chunks (`object` `chat.completion.chunk`, `choices[].delta`): the first chunk sent for an index
   has `delta.role == "assistant"` (merged with its content; it can be content-less if the request
-  ends at once), later ones carry `content` only, and the finish chunk's delta is `{}` unless the request's last
-  output carries text (on a `length` finish the last token's text rides on the finish chunk). With
+  ends at once), later ones carry `content` only, and the finish chunk's delta is `{}` unless the
+  request's last
+  output carries text (a `length` finish, or held text flushed on a `stop`). With
   `stream_options.include_usage` every chunk carries `"usage": null` and one extra chunk with
   `"choices": []` and the counts follows the last choice chunk, before `[DONE]`; without it no
   `usage` key is written. The first chunk's arrival is a real time to first token.
@@ -2311,11 +2329,13 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   `server_error` with code `request_failed` ("this request failed inside the engine (non-finite
   logits)", the other prompts of a list are aborted with it) or `internal_error`; 503
   `server_error` with code `engine_unavailable` when the engine is dead or stopped, on the routes
-  that submit and, as `{"status": "unavailable"}`, on `GET /health` (`test_health_503_when_engine_dead`).
+  that submit and, as `{"status": "unavailable"}`, on `GET /health`
+  (`test_health_503_when_engine_dead`).
   **`GET /v1/models` is 503 only before the lifespan has run** (`app.state.async_engine` is None;
   `test_no_engine_is_503`): `list_models` goes through `_running_engine`, which does not check
   `is_alive`, so after the engine died or stopped it still answers 200 (read from the code; no test
-  asserts it). Read liveness from `/health` and the model id from `/v1/models`. A failure after a stream started is sent as `data: {"error": {...}}` then `data:
+  asserts it). Read liveness from `/health` and the model id from `/v1/models`. A failure after a
+  stream started is sent as `data: {"error": {...}}` then `data:
   [DONE]`, and a group that ends with an index unfinished is an error event too, never a
   truncated success. A client that disconnects aborts its request and the engine frees its blocks
   within one step.
@@ -2487,7 +2507,8 @@ Test helpers (later sessions may reuse them):
     seconds=10.0, what=...)`, and `wait_until_idle(async_engine, seconds=20.0)`. `within` cannot
     fire when the loop itself is blocked, so every `threading.Event.wait` in a spy carries a
     timeout, and `faulthandler_timeout = 120` prints every thread's traceback on a hang.
-  - Engines and apps: `tiny_async_engine(path, **config_overrides) -> AsyncEngine` (started; the test
+  - Engines and apps: `tiny_async_engine(path, **config_overrides) -> AsyncEngine` (started; the
+  test
     closes it), `tiny_app(path, *, prepare=None, **config_overrides) -> (FastAPI, LLMEngine)`,
     `app_client(path, *, raise_app_exceptions=True, prepare=None, **config_overrides)` (an async
     context manager yielding an `AppHandle` with `app`, `client` (an `httpx.AsyncClient` over
@@ -2495,7 +2516,8 @@ Test helpers (later sessions may reuse them):
     `assert_drained()`, and `call(path, body, **options)`).
   - Spies: `StepGate(engine, at, fail=None)` (blocks the engine thread inside its `at`-th step until
     `release` is set; `reached`, `calls`, `outputs`), `AbortSpy(async_engine)` (records every
-    `abort_request` as `(request_id, result, thread, steps_started)`), `record_groups(async_engine)`,
+    `abort_request` as `(request_id, result, thread, steps_started)`),
+    `record_groups(async_engine)`,
     and `inject_nan_row(engine, call, row=0)` (NaN in one logits row of the `call`-th sampling).
   - Clients: `AsgiCall(app, path, body, *, spec_version, disconnect_after_body_messages=None,
     fail_send_at=None, fail_receive_with=None, ...)`, a raw ASGI client with scripted disconnects
@@ -2504,7 +2526,8 @@ Test helpers (later sessions may reuse them):
     daemon thread, `server.url`).
   - Shared bodies and oracles: `DONE`, `P11`, `COMPLETIONS`, `CHAT_PATH`, `Run`,
     `oracle_run(engine, prompt, params) -> Run` (what the engine itself produces, to compare a
-    server answer with), `comp(prompt=P11, max_tokens=8, **extra) -> dict` (a greedy completions body
+    server answer with), `comp(prompt=P11, max_tokens=8, **extra) -> dict` (a greedy completions
+    body
     with `ignore_eos`), and `parse_sse(body)` (asserts the wire format and returns the events).
 - `tests/golden_helpers.py` (S08): `REPO_ROOT`, `QWEN`, `GEMMA`, `DTYPE_OF`, `RECORD`,
   `checkpoint(model)`, `read_golden(model, device)`, and `engine_config(model, device, golden)`,
@@ -2641,7 +2664,8 @@ Scripts and test helpers from S02 and S03:
     different CPU or BLAS kernel path on some runner machines (a reading, not a measurement). It
     can turn any PR's required `test` check red; the fix is a re-run until then. To do, in the next
     session that touches `tests/test_model_runner.py` (or earlier if it bites again): measure the
-    runner-versus-`PagedRunner` difference on the CI platform (S04 plan rule R11, not the ledger's R11: record the measurement, set the
+    runner-versus-`PagedRunner` difference on the CI platform (S04 plan rule R11, not the ledger's
+    R11: record the measurement, set the
     tolerance to the smallest one-digit number at least 10 times larger, keep `torch.equal` on the
     Mac where it measures 0), and say in the comment that the CPU value is platform-specific. No
     issue was opened (Sourav was to decide).
@@ -2697,10 +2721,12 @@ Scripts and test helpers from S02 and S03:
     field; one no-op line at `tests/test_server.py:638`; the plan's default `make smoke` path
     (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand, while the
     `MODEL_ID=<directory>` form was; the closed-loop test (`run_until_complete` in `to_thread`) has
-    no timeout of its own (Task 3 minor 12); when a client sends any `chat_template_kwargs`, any
-    `TypeError` from the template call, including a template bug unrelated to the kwargs, becomes
-    a 400 whose message says the call "did not accept chat_template_kwargs" (the original error
-    is in the message and as `__cause__`; `nanoserve/tokenizer.py`, deferred from Task 2).
+    no timeout of its own (Task 3 minor 12); when a client sends non-empty `chat_template_kwargs`,
+    any `TypeError` from the template call, including a template bug unrelated to the kwargs,
+    becomes a 400 whose message says the call "did not accept chat_template_kwargs" (an empty `{}`
+    adds nothing, so there the `TypeError` stays a 500). The original `TypeError` is the
+    `__cause__` of the `ValueError`, which is the `__cause__` of the 400's `InvalidRequestError`
+    (`nanoserve/tokenizer.py`, deferred from Task 2).
     Note that "the smoke passes on MPS" was shown by hand
     runs; nothing in CI runs it on a GPU (the CI smoke is the tiny model on CPU).
 
@@ -2838,7 +2864,7 @@ New to-dos from S04, by session:
 6. CI platform: the tiny-model CPU `torch.equal` cases passed on the Linux CI runner as well as
    on the Mac: the layer functions, the BF16 RMSNorm, and the 1-token prefill (S04), plus the
    cases listed under S05 to-do 7. If a later torch or BLAS change breaks one, re-measure it
-   (R11) and record the new number in the comment; do not loosen a tolerance without a
+   (S04 plan rule R11) and record the new number in the comment; do not loosen a tolerance without a
    measurement.
 7. Tolerances come from one run per device on one machine (S04's fix wave saw two identical MPS
    runs on this Mac; MPS values can vary in the last digit, and the 10 times margin is there for
@@ -2885,7 +2911,7 @@ New to-dos from S05, by session:
    `ALL_FULL_VS_HF_TOL` in `tests/test_gemma3.py`, and `PREFILL_TOL[("cpu", 1 | 5 | 17)]`,
    `EQUAL_HEAD_TOL`, and `BUILD_MODEL_TOL` in `tests/test_qwen3.py`. The real-model parity cases
    do not run in CI. On another machine or a new torch or transformers version, a CPU failure
-   means re-measure and record a labelled bound (R11), never loosen by guess.
+   means re-measure and record a labelled bound (S04 plan rule R11), never loosen by guess.
 8. The parity gate loads two models (2 to 4 GB in FP32 each, one at a time), so it needs the RAM
    and about 39 to 41 s on the Apple M6 (36 s at S05).
 9. Parked minors from S05 (see the S05 decisions for the list): abstract base hooks, the Qwen3
@@ -2968,7 +2994,8 @@ New to-dos from S06, by session:
    one reduction if the profile shows it.
 8. S10 (CUDA): the sampler tests run on CPU and MPS only. Add a `cuda` parameter to the `device`
    fixture of `tests/test_sampler.py` (the tolerance tables `TEMP_TOL`, `TOPK_TOL`, `TOPP_TOL`,
-   and `THIRDS_TOL` are keyed `cpu` and `mps`, so a `cuda` key is needed, measured per R11), and
+   and `THIRDS_TOL` are keyed `cpu` and `mps`, so a `cuda` key is needed, measured per S04 plan rule
+   R11), and
    check that the FP16 logits path and a CUDA generator behave as on MPS.
 9. S18 (prefix caching, speculative decoding, copy-on-write):
    - Admission rule (b) uses `P + M - 1` tokens because the last sampled token's KV is never
@@ -3116,10 +3143,12 @@ lengths, stopping, aborts, and the sampler wiring: `LLMEngine` and `EngineGenera
 New to-dos from S08, by session:
 
 1. Next session that touches `tests/test_model_runner.py` (S10 adds `block_tables` and `seq_lens`
-   to the runner, so probably S10; earlier if the flake bites again): replace the exact `torch.equal`
+   to the runner, so probably S10; earlier if the flake bites again): replace the exact
+   `torch.equal`
    of `test_runner_matches_paged_runner_and_hf` on CPU by a bound measured on the CI platform (risk
    17). Measure first, on the ubuntu runner (for example by printing the difference in a CI run;
-   7.15e-7 and 9.54e-7 are what the three failed runs saw), set the tolerance to the smallest one-digit
+   7.15e-7 and 9.54e-7 are what the three failed runs saw), set the tolerance to the smallest
+   one-digit
    number at least 10 times larger (S04 plan rule R11), and record the measurement in the
    comment. Do not loosen
    by guess, and keep `torch.equal` where the Mac measures 0 if the test can tell the platforms
@@ -3127,7 +3156,8 @@ New to-dos from S08, by session:
 2. S09 (bench): the client and the server.
    - The bench client reads the model name from `GET /v1/models` (risk 19), never from a flag
      default, and checks liveness with `GET /health`, not `/v1/models` (which stays 200 after the
-     engine died). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so on;
+     engine died). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so
+     on;
      see D8). It should set `temperature`, `max_tokens`, and (for fixed-length outputs)
      `ignore_eos` explicitly, because the server defaults are temperature 1.0 and `max_tokens`
      128.
@@ -3200,7 +3230,8 @@ Earlier to-dos that S08 resolved:
   request's generator and processor state through `abort_request`); the `ValueError`s of
   `add_request` and `RequestTooLargeError` and the chat-template errors map to 400;
   `chat_template_kwargs` and `enable_thinking` exist (`LLM.chat` and the server; the server's
-  default still passes none, so Qwen3 thinks unless the client turns it off, which the README says); `EngineError.texts` exists; the `EngineError` split is answered (none
+  default still passes none, so Qwen3 thinks unless the client turns it off, which the README says);
+  `EngineError.texts` exists; the `EngineError` split is answered (none
   is needed: `step()` never raises for an error finish, D5); the token-id prompt item is closed by
   non-exposure (token-id prompts are rejected, D8). Left on purpose, still open: the held-window
   cap for U+FFFD (D11), the lazy `import nanoserve` (about 1.35 s; D11), the `LLM.generate` steps
@@ -3260,7 +3291,8 @@ Starting facts from S08 (all verified in the merged code or the evidence above):
   in the DEBUG `log_step`. The KV pool on CPU and MPS comes from the constant
   `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a chosen number (risk 16); a benchmark row must record
   `num_kv_blocks`.
-- The fast gate is slow now (about 74 to 92 s on the Mac; the pytest step on CI took 157.89 s at PR 2's head `dc1aca9` and
+- The fast gate is slow now (about 74 to 92 s on the Mac; the pytest step on CI took 157.89 s at PR
+2's head `dc1aca9` and
   185.64 s on `main` at `b4170ab`, both 2082 passed, 6 skipped, 322 deselected) because
   `tests/test_smoke.py` runs real shell scripts; run a single file while developing and the whole
   gate before a PR. The `test` check can fail on `test_runner_matches_paged_runner_and_hf`
@@ -3300,7 +3332,8 @@ Standing rules for the session:
 - Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
   then commits (a stale README fails the `readme` check).
 - Ask Sourav before every merge; an earlier approval never carries over to a later PR (for PR #53
-  he gave an advance, conditional approval, R11; the rule itself stays). Ask before installing
+  he gave an advance, conditional approval, R11, which lapsed when the first review found 2
+  Important findings, so the controller asks again; the rule itself stays). Ask before installing
   anything or running anything that costs money or runs long.
 - `tests/conftest.py` stays self-contained (`tests/test_conftest_markers.py` copies it into a
   `pytester` run); shared test helpers go in their own module, as `tests/engine_helpers.py`,
