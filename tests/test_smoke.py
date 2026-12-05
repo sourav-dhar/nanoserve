@@ -106,21 +106,27 @@ def test_good_fixtures_pass():
     smoke_check.check_oversize(400, oversize_body())
 
 
-def test_chat_stream_fixture_passes():
-    events = [
-        {
-            "id": "c1",
-            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}],
-            "usage": None,
-        },
-        {
-            "id": "c1",
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            "usage": None,
-        },
-        {"id": "c1", "choices": [], "usage": dict(USAGE)},
+def chat_stream_events() -> list[dict]:
+    def chunk(delta: dict, finish: str | None) -> dict:
+        choice = {"index": 0, "delta": delta, "finish_reason": finish}
+        return {"id": "c1", "object": "chat.completion.chunk", "choices": [choice], "usage": None}
+
+    return [
+        chunk({"role": "assistant", "content": "Hi"}, None),
+        chunk({"content": " there"}, None),
+        chunk({}, "stop"),
+        {"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": dict(USAGE)},
     ]
-    smoke_check.check_stream(sse(events))
+
+
+def test_chat_stream_fixture_passes():
+    smoke_check.check_stream(sse(chat_stream_events()), chat=True)
+
+
+def test_a_role_chunk_with_empty_content_passes():
+    events = chat_stream_events()
+    events[0]["choices"][0]["delta"] = {"role": "assistant", "content": ""}
+    smoke_check.check_stream(sse(events), chat=True)
 
 
 # --- check_models ----------------------------------------------------------------------------
@@ -183,6 +189,9 @@ def test_check_completion_rejects(name):
 # --- check_chat ------------------------------------------------------------------------------
 
 BROKEN_CHATS = {
+    "empty-content": _set(["choices", 0, "message", "content"], ""),
+    "blank-content": _set(["choices", 0, "message", "content"], " \n"),
+    "null-content": _set(["choices", 0, "message", "content"], None),
     "wrong-role": _set(["choices", 0, "message", "role"], "user"),
     "no-message": lambda b: b["choices"][0].pop("message"),
     "no-finish": _set(["choices", 0, "finish_reason"], None),
@@ -240,6 +249,14 @@ def broken_streams() -> dict[str, str]:
     leaky[0]["usage"] = dict(USAGE)
     out["usage-on-a-content-chunk"] = sse(leaky)
     out["error-event"] = sse([{"error": {"message": "boom"}}])
+    empty = copy.deepcopy(base)
+    for event in empty[:-1]:
+        event["choices"][0]["text"] = ""
+    out["no-text-at-all"] = sse(empty)
+    blank = copy.deepcopy(base)
+    for event in blank[:-1]:
+        event["choices"][0]["text"] = " \n"
+    out["blank-text"] = sse(blank)
     return out
 
 
@@ -247,6 +264,64 @@ def broken_streams() -> dict[str, str]:
 def test_check_stream_rejects(name):
     with pytest.raises(SmokeCheckError):
         smoke_check.check_stream(broken_streams()[name])
+
+
+def broken_chat_streams() -> dict[str, str]:
+    base = chat_stream_events()
+    out: dict[str, str] = {}
+    no_role = copy.deepcopy(base)
+    del no_role[0]["choices"][0]["delta"]["role"]
+    out["missing-role-chunk"] = sse(no_role)
+    wrong_role = copy.deepcopy(base)
+    wrong_role[0]["choices"][0]["delta"]["role"] = "user"
+    out["wrong-role"] = sse(wrong_role)
+    late_role = copy.deepcopy(base)
+    del late_role[0]["choices"][0]["delta"]["role"]
+    late_role[1]["choices"][0]["delta"]["role"] = "assistant"
+    out["role-not-first"] = sse(late_role)
+    for index, name in [(0, "first"), (1, "middle"), (3, "usage")]:
+        wrong = copy.deepcopy(base)
+        wrong[index]["object"] = "text_completion"
+        out[f"wrong-object-on-the-{name}-chunk"] = sse(wrong)
+    no_object = copy.deepcopy(base)
+    del no_object[1]["object"]
+    out["no-object"] = sse(no_object)
+    for event in (silent := copy.deepcopy(base))[:-1]:
+        event["choices"][0]["delta"].pop("content", None)
+    out["no-text-at-all"] = sse(silent)
+    completion_shaped = copy.deepcopy(base)
+    for event in completion_shaped[:-1]:
+        choice = event["choices"][0]
+        choice["text"] = choice.pop("delta").get("content", "")
+    out["completion-shaped-chunks"] = sse(completion_shaped)
+    out["no-done"] = sse(base, done=False)
+    bad_total = copy.deepcopy(base)
+    bad_total[-1]["usage"]["total_tokens"] = 99
+    out["usage-does-not-add-up"] = sse(bad_total)
+    no_finish = copy.deepcopy(base)
+    no_finish[2]["choices"][0]["finish_reason"] = None
+    out["no-finish-chunk"] = sse(no_finish)
+    other_id = copy.deepcopy(base)
+    other_id[1]["id"] = "c2"
+    out["id-changes"] = sse(other_id)
+    return out
+
+
+@pytest.mark.parametrize("name", list(broken_chat_streams()))
+def test_check_stream_chat_rejects(name):
+    with pytest.raises(SmokeCheckError):
+        smoke_check.check_stream(broken_chat_streams()[name], chat=True)
+
+
+def test_a_completion_stream_is_not_a_chat_stream():
+    with pytest.raises(SmokeCheckError, match="delta"):
+        smoke_check.check_stream(sse(stream_events()), chat=True)
+
+
+def test_a_chat_stream_is_not_a_completion_stream():
+    """The completion check reads ``text``: a chat stream has none, so it is rejected."""
+    with pytest.raises(SmokeCheckError, match="text"):
+        smoke_check.check_stream(sse(chat_stream_events()))
 
 
 def test_check_stream_catches_a_broken_usage_chunk_by_name():
@@ -314,6 +389,19 @@ def test_cli_models_oversize_and_stream(tmp_path):
     stream = tmp_path / "s.txt"
     stream.write_text(sse(stream_events()))
     assert run_cli("stream", str(stream)).returncode == 0
+    assert run_cli("stream", str(stream), "--chat").returncode == 1
+    chat_stream = tmp_path / "cs.txt"
+    chat_stream.write_text(sse(chat_stream_events()))
+    assert run_cli("stream", str(chat_stream), "--chat").returncode == 0
+    assert run_cli("stream", str(chat_stream)).returncode == 1
+
+
+def test_cli_chat_flag_belongs_to_stream_only(tmp_path):
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps(chat_body()))
+    result = run_cli("chat", str(path), "--chat")
+    assert result.returncode == 2
+    assert "--chat" in result.stderr
 
 
 def test_cli_reports_an_unreadable_file(tmp_path):
@@ -502,8 +590,8 @@ def test_smoke_tiny_passes():
     out = result.stdout + result.stderr
     assert result.returncode == 0, out
     assert "SMOKE OK" in result.stdout, out
-    for step in range(1, 8):
-        assert f"== {step}/7 " in result.stdout, out
+    for step in range(1, 9):
+        assert f"== {step}/8 " in result.stdout, out
     assert not listening(port), "the server outlived the script"
 
 
@@ -522,7 +610,9 @@ def test_smoke_fails_when_the_server_dies():
     assert result.returncode != 0, out
     assert elapsed < 60, f"took {elapsed:.0f}s: the health poll did not stop at once"
     assert "server exited" in out, out
-    assert "the-server-says-goodbye" in out, out  # the log tail
+    # the log tail (the command line is echoed too, so look for the tail's own header)
+    assert "last lines of the server log" in result.stderr, out
+    assert "the-server-says-goodbye" in result.stderr.split("last lines of the server log")[1]
     assert "SMOKE OK" not in out
 
 
@@ -585,6 +675,80 @@ def test_a_timed_out_run_leaves_no_process_behind(tmp_path):
         finish_smoke(proc, timeout=2)
     assert not group_alive(proc), "a process of the script's group outlived the timeout"
     assert not listening(port), "the server outlived the timeout"
+
+
+@needs_tools
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_signal_to_the_script_alone_stops_the_server_too(tmp_path, sig):
+    """Only the script's pid is signalled (not its group, unlike the timeout test above), while it
+    waits for ``/health``: the script's own trap must stop the server it started."""
+    port = free_port()
+    command = f"{shlex.quote(sys.executable)} -m http.server {port} --bind 127.0.0.1 -d {tmp_path}"
+    env = clean_env(SMOKE_TINY="1", PORT=str(port), SMOKE_SERVER_CMD=command)
+    proc = start_smoke(env)
+    wait_listening(proc, port)  # up, and /health answers 404: the script is in its health wait
+    os.kill(proc.pid, sig)
+    try:
+        proc.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the script did not exit after {sig.name}")
+    deadline = time.monotonic() + 5
+    while (listening(port) or group_alive(proc)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not listening(port), f"the server outlived the script after {sig.name}"
+    assert not group_alive(proc), f"a process of the script's group outlived {sig.name}"
+
+
+@needs_tools
+def test_a_failed_check_shows_the_server_log(tmp_path):
+    """When a check fails while the server is up, the end of its log is printed before the
+    cleanup removes it: here the server answers 500 on ``/v1/completions`` and says why on stderr."""
+    stub = tmp_path / "stub_server.py"
+    stub.write_text(
+        "import http.server, json, os, sys\n"
+        "class Handler(http.server.BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *args):\n"
+        "        pass\n"
+        "    def reply(self, status, body):\n"
+        "        data = json.dumps(body).encode()\n"
+        "        self.send_response(status)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(data)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(data)\n"
+        "    def do_GET(self):\n"
+        "        if self.path == '/health':\n"
+        "            self.reply(200, {'status': 'ok'})\n"
+        "        else:\n"
+        "            self.reply(200, {'object': 'list', 'data': [{'id': os.environ['MODEL_ID']}]})\n"
+        "    def do_POST(self):\n"
+        "        print('stub-server-log-line: completions exploded', file=sys.stderr, flush=True)\n"
+        "        self.reply(500, {'error': {'message': 'boom'}})\n"
+        "http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()\n"
+    )
+    port = free_port()
+    command = f"{shlex.quote(sys.executable)} {shlex.quote(str(stub))} {port}"
+    env = clean_env(SMOKE_TINY="1", PORT=str(port), SMOKE_SERVER_CMD=command)
+    result = run_smoke(env, timeout=120)
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "SMOKE FAILED" in result.stderr and "HTTP 500" in result.stderr, out
+    assert "stub-server-log-line: completions exploded" in result.stderr, out
+    assert "SMOKE OK" not in out
+    assert not listening(port), "the server outlived the script"
+
+
+@needs_tools
+def test_the_download_hint_names_the_model_id(tmp_path):
+    """A missing local model directory named after a Hub id gets that id in the hint."""
+    port = free_port()
+    missing = tmp_path / "models" / "Some-Org__Some-Model-7B"
+    env = clean_env(MODEL_ID=str(missing), PORT=str(port), HF_HUB_OFFLINE="1")
+    result = run_smoke(env, timeout=120)
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "--model Some-Org/Some-Model-7B" in out, out
+    assert "Qwen" not in out, out
 
 
 @needs_tools

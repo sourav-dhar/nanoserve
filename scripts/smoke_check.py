@@ -3,7 +3,7 @@
     python scripts/smoke_check.py models FILE --served MODEL_ID
     python scripts/smoke_check.py completion FILE
     python scripts/smoke_check.py chat FILE
-    python scripts/smoke_check.py stream FILE
+    python scripts/smoke_check.py stream FILE [--chat]
     python scripts/smoke_check.py oversize STATUS FILE
 
 ``FILE`` holds a response body (JSON, or the raw event stream for ``stream``), ``STATUS`` is the
@@ -14,7 +14,10 @@ that it needs no shell JSON parsing.
 
 The checks are strict on purpose: the stream check wants ``data:`` lines only, a last
 ``[DONE]``, one usage chunk (``choices == []``) after every choice chunk whose counts add up,
-a finish reason, and one id on every chunk.
+a finish reason, one id on every chunk, and some text. With ``--chat`` it reads a chat stream: the
+first chunk carries ``delta.role == "assistant"``, every chunk's ``object`` is
+``chat.completion.chunk``, and the text is the ``delta.content`` pieces. A reply that is empty or
+only white space fails ``chat``, ``completion`` and both stream checks.
 """
 
 from __future__ import annotations
@@ -100,8 +103,9 @@ def check_chat(body: Any) -> None:
     message = choice.get("message")
     if not isinstance(message, dict) or message.get("role") != "assistant":
         raise _fail("chat", f"choices[0].message must be an assistant message, got {message!r}")
-    if not isinstance(message.get("content"), str):
-        raise _fail("chat", f"the assistant message has no content string: {message!r}")
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise _fail("chat", f"the assistant message has no content: {message!r}")
     if not choice.get("finish_reason"):
         raise _fail("chat", "choices[0].finish_reason is not set")
     _check_usage("chat", body.get("usage"))
@@ -133,8 +137,32 @@ def _events(sse_text: str) -> list[Any]:
     return events
 
 
-def check_stream(sse_text: str) -> None:
-    """A stream requested with ``include_usage``: choice chunks, one usage chunk, then ``[DONE]``."""
+def _chunk_text(chunk: dict[str, Any], chat: bool) -> str:
+    """The text one choice chunk carries (``text``, or a chat ``delta.content``), else ``""``."""
+    texts: list[str] = []
+    for choice in chunk["choices"]:
+        if not isinstance(choice, dict):
+            raise _fail("stream", f"a choice is not an object: {choice!r}")
+        if chat:
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                raise _fail("stream", f"a chat chunk's choice has no delta object: {choice!r}")
+            value = delta.get("content")
+        else:
+            value = choice.get("text")
+        if value is not None and not isinstance(value, str):
+            raise _fail("stream", f"a chunk's text is not a string: {value!r}")
+        texts.append(value or "")
+    return "".join(texts)
+
+
+def check_stream(sse_text: str, *, chat: bool = False) -> None:
+    """A stream requested with ``include_usage``: choice chunks, one usage chunk, then ``[DONE]``.
+
+    ``chat=True`` reads a chat stream (``delta`` chunks, the role first, ``chat.completion.chunk``
+    objects); otherwise the chunks are completion chunks with ``text``. Either way the chunks
+    must carry some text.
+    """
     events = _events(sse_text)
     if not events:
         raise _fail("stream", "the stream holds nothing but [DONE]")
@@ -167,9 +195,27 @@ def check_stream(sse_text: str) -> None:
         )
     if not finished:
         raise _fail("stream", "no chunk carries a finish_reason")
+    if not "".join(_chunk_text(chunk, chat) for chunk in chunks).strip():
+        raise _fail("stream", "the chunks carry no text at all")
+    if chat:
+        _check_chat_chunks(events, chunks)
     ids = {event.get("id") for event in events}
     if len(ids) != 1 or None in ids:
         raise _fail("stream", f"every chunk must carry the same id, got {sorted(map(str, ids))}")
+
+
+def _check_chat_chunks(events: list[Any], chunks: list[dict[str, Any]]) -> None:
+    """The chat-only shape: ``chat.completion.chunk`` everywhere, the assistant role first."""
+    for event in events:
+        if event.get("object") != "chat.completion.chunk":
+            raise _fail(
+                "stream",
+                f"every chunk's object must be 'chat.completion.chunk', got {event.get('object')!r}",
+            )
+    first = chunks[0]["choices"][0]
+    role = first.get("delta", {}).get("role") if isinstance(first, dict) else None
+    if role != "assistant":
+        raise _fail("stream", f"the first chunk must carry delta.role == 'assistant', got {role!r}")
 
 
 def check_oversize(status: int, body: Any) -> None:
@@ -203,7 +249,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("check", choices=["models", "completion", "chat", "stream", "oversize"])
     parser.add_argument("args", nargs="+", help="oversize: STATUS FILE; others: FILE")
     parser.add_argument("--served", help="models: the model id the server must list")
+    parser.add_argument("--chat", action="store_true", help="stream: the stream is a chat stream")
     ns = parser.parse_args(argv)
+    if ns.chat and ns.check != "stream":
+        parser.error("--chat only applies to the stream check")
     try:
         if ns.check == "oversize":
             if len(ns.args) != 2 or not ns.args[0].isdigit():
@@ -218,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
                     parser.error("models needs --served")
                 check_models(_read_json("models", path), ns.served)
             elif ns.check == "stream":
-                check_stream(_read(path))
+                check_stream(_read(path), chat=ns.chat)
             elif ns.check == "completion":
                 check_completion(_read_json("completion", path))
             else:
