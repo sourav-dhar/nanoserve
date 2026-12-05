@@ -52,8 +52,10 @@ def _events(response: httpx.Response) -> Iterator[dict[str, Any]]:
     """The JSON events of an SSE response, up to and not including ``[DONE]``.
 
     Blank lines, comment lines and the SSE fields other than ``data`` are skipped; any other
-    line, a payload that is not JSON, an ``error`` event, and a body that ends before ``[DONE]``
-    raise :class:`StreamError`. Nothing after ``[DONE]`` is read.
+    line, a payload that is not a JSON object (or whose ``choices`` are not a list of objects),
+    an ``error`` event, and a body that ends before ``[DONE]`` raise :class:`StreamError`.
+    Nothing after ``[DONE]`` is read. Each ``data:`` line is one event: this server never splits
+    an event over several ``data:`` lines, so this reader does not join them.
     """
     for line in response.iter_lines():
         if not line or line.startswith(":") or line.startswith(SSE_FIELDS):
@@ -69,10 +71,17 @@ def _events(response: httpx.Response) -> Iterator[dict[str, Any]]:
             event = json.loads(payload)
         except ValueError:
             raise StreamError(f"malformed event: {payload[:80]!r}", response.status_code) from None
-        if isinstance(event, dict) and event.get("error") is not None:
+        if not isinstance(event, dict):
+            raise StreamError(f"malformed event: {payload[:80]!r}", response.status_code)
+        if event.get("error") is not None:
             error = event["error"]
             message = error.get("message") if isinstance(error, dict) else error
             raise StreamError(str(message), response.status_code)
+        choices = event.get("choices")
+        if choices is not None and (
+            not isinstance(choices, list) or not all(isinstance(c, dict) for c in choices)
+        ):
+            raise StreamError(f"malformed event: {payload[:80]!r}", response.status_code)
         yield event
     raise StreamError("the stream ended before [DONE]", response.status_code)
 
@@ -204,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             client=None,
         ):
             if chunk.get("usage"):
-                usage = chunk["usage"]
+                usage = chunk["usage"] if isinstance(chunk["usage"], dict) else {}
             piece = _piece(chunk, args.chat)
             if piece:
                 sys.stdout.write(piece)
@@ -215,20 +224,19 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
         print(f"error: {error}", file=sys.stderr)
         return 1
-    except httpx.HTTPError as error:
+    except (httpx.HTTPError, httpx.InvalidURL) as error:
         if printed:
             sys.stdout.write("\n")
         print(f"error: cannot talk to {args.base_url}: {error!r}", file=sys.stderr)
         return 1
     sys.stdout.write("\n")
+    counts = ("prompt_tokens", "completion_tokens", "total_tokens")
     if usage is None:
         print("usage: not reported by the server", file=sys.stderr)
+    elif any(usage.get(name) is None for name in counts):
+        print("usage: unavailable (the usage chunk lacks token counts)", file=sys.stderr)
     else:
-        print(
-            f"usage: prompt_tokens={usage['prompt_tokens']} "
-            f"completion_tokens={usage['completion_tokens']} total_tokens={usage['total_tokens']}",
-            file=sys.stderr,
-        )
+        print("usage: " + " ".join(f"{name}={usage[name]}" for name in counts), file=sys.stderr)
     return 0
 
 

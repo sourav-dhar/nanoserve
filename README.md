@@ -158,6 +158,9 @@ curl -s localhost:8000/health        # {"status":"ok","model":"./models/Qwen__Qw
 curl -s localhost:8000/v1/models     # one entry, whose id is the MODEL_ID string
 ```
 
+To listen on all interfaces instead of only this machine, set `HOST=0.0.0.0` (or pass
+`--host 0.0.0.0` to `examples/serve.py`).
+
 The served model's name is the `MODEL_ID` string, so a request that sets `model` must send exactly
 that string, or leave `model` out. Any other `model` is HTTP 404 with code `model_not_found`.
 

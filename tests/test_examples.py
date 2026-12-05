@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import re
 import socket
 import threading
+import time
 
 import httpx
 import pytest
@@ -44,6 +46,8 @@ def env(monkeypatch):
     monkeypatch.setenv("HOST", "127.0.0.9")
     monkeypatch.setenv("PORT", "8123")
     monkeypatch.setenv("NANOSERVE_ATTENTION_BACKEND", "reference")
+    # A hung tiny server fails the test in 30 s, not after the client's 120 s read bound.
+    monkeypatch.setattr(stream_client, "TIMEOUT", httpx.Timeout(10.0, read=30.0))
 
 
 @pytest.fixture
@@ -90,8 +94,11 @@ class Scripted:
     and a hung one is bounded). ``received`` collects the POST bodies.
     """
 
-    def __init__(self, *, models=("scripted-model",), status=200, events=(), hold=0.0):
+    def __init__(
+        self, *, models=("scripted-model",), models_status=200, status=200, events=(), hold=0.0
+    ):
         self.models = list(models)
+        self.models_status = models_status
         self.status = status
         self.events = list(events)
         self.hold = hold
@@ -105,7 +112,7 @@ class Scripted:
 
             def do_GET(self):
                 body = json.dumps({"object": "list", "data": [{"id": m} for m in script.models]})
-                self.send_response(200)
+                self.send_response(script.models_status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body.encode())
@@ -291,10 +298,81 @@ def test_stream_client_stops_at_done(capsys):
     """Bytes after ``[DONE]`` are never read: the scripted server holds the line open with a
     late chunk behind it, and the client must not wait for it nor print it."""
     events = [sse(text_chunk("early")), sse("[DONE]"), sse(text_chunk("LATE"))]
-    with Scripted(events=events, hold=5.0) as scripted:
+    hold = 5.0
+    with Scripted(events=events, hold=hold) as scripted:
+        start = time.monotonic()
         code, out, _ = run_client(capsys, "--base-url", scripted.url, "--model", "m")
+        elapsed = time.monotonic() - start
     assert code == 0
     assert out == "early\n"
+    assert elapsed < hold / 2, f"the client waited {elapsed:.1f}s: it did not stop at [DONE]"
+
+
+def test_stream_client_reports_a_malformed_url(capsys):
+    code, out, err = run_client(capsys, "--base-url", "http://[::1", "--model", "m")
+    assert code == 1
+    assert out == ""
+    assert err.startswith("error:") and "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["[1, 2]", '"text"', "3", '{"choices": [1]}', '{"choices": "x"}', '{"choices": [{}, null]}'],
+    ids=["list", "string", "number", "choice-int", "choices-string", "choice-null"],
+)
+def test_stream_client_reports_a_payload_that_is_not_an_event_object(capsys, bad):
+    with Scripted(events=[sse(text_chunk("par")), sse(bad), sse("[DONE]")]) as scripted:
+        code, _, err = run_client(capsys, "--base-url", scripted.url, "--model", "m")
+        with pytest.raises(stream_client.StreamError, match="malformed event"):
+            list(stream_client.stream_completion(scripted.url, "m", PROMPT))
+    assert code == 1
+    assert "malformed event" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [{"prompt_tokens": 3}, {"prompt_tokens": 3, "completion_tokens": 2}, [1, 2]],
+    ids=["one-key", "no-total", "not-an-object"],
+)
+def test_stream_client_survives_an_incomplete_usage_chunk(capsys, usage):
+    final = {"choices": [], "usage": usage}
+    with Scripted(events=[sse(text_chunk("hi")), sse(final), sse("[DONE]")]) as scripted:
+        code, out, err = run_client(capsys, "--base-url", scripted.url, "--model", "m")
+    assert code == 0
+    assert out == "hi\n"
+    assert "usage: unavailable" in err and "Traceback" not in err
+
+
+def test_stream_client_reports_a_read_timeout(capsys, monkeypatch):
+    """The client's read bound is ``TIMEOUT``: a server that sends headers then nothing fails fast."""
+    monkeypatch.setattr(stream_client, "TIMEOUT", httpx.Timeout(5.0, read=0.5))
+    with Scripted(hold=10.0) as scripted:
+        start = time.monotonic()
+        code, out, err = run_client(capsys, "--base-url", scripted.url, "--model", "m")
+        elapsed = time.monotonic() - start
+    assert code == 1
+    assert out == ""
+    assert "cannot talk to" in err
+    assert elapsed < 5, f"the read bound was not applied: {elapsed:.1f}s"
+
+
+@pytest.mark.parametrize("failure", ["unreachable", "http-503", "empty-list"])
+def test_stream_client_fails_when_the_default_model_cannot_be_resolved(capsys, failure):
+    if failure == "unreachable":
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        code, out, err = run_client(capsys, "--base-url", url)
+        scripted = None
+    else:
+        kwargs = {"models_status": 503} if failure == "http-503" else {"models": ()}
+        with Scripted(**kwargs) as scripted:
+            code, out, err = run_client(capsys, "--base-url", scripted.url)
+    assert code == 1
+    assert out == ""
+    assert err.startswith("error:") and "Traceback" not in err
+    if scripted is not None:
+        assert scripted.received == [], "no completion request may follow a failed model lookup"
 
 
 def test_stream_client_ignores_blank_lines_and_comments(capsys):
@@ -317,24 +395,30 @@ def test_stream_client_request_bodies():
             content=sse(text_chunk("x")) + sse("[DONE]"),
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
     base = "http://example.test"
-    list(
-        stream_client.stream_completion(
-            base, "m", "p", max_tokens=7, temperature=0.25, client=client
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        list(
+            stream_client.stream_completion(
+                base, "m", "p", max_tokens=7, temperature=0.25, client=client
+            )
         )
-    )
-    list(
-        stream_client.stream_completion(
-            base,
-            "m",
-            "p",
-            chat=True,
-            chat_template_kwargs={"enable_thinking": False},
-            include_usage=False,
-            client=client,
+        list(
+            stream_client.stream_completion(
+                base,
+                "m",
+                "p",
+                chat=True,
+                chat_template_kwargs={"enable_thinking": False},
+                include_usage=False,
+                client=client,
+            )
         )
-    )
+        with pytest.raises(ValueError, match="chat_template_kwargs"):
+            list(
+                stream_client.stream_completion(
+                    base, "m", "p", chat_template_kwargs={"enable_thinking": False}, client=client
+                )
+            )
     (path, plain), (chat_path, chat) = seen
     assert path == "/v1/completions"
     assert plain == {
@@ -350,12 +434,6 @@ def test_stream_client_request_bodies():
     assert chat["chat_template_kwargs"] == {"enable_thinking": False}
     assert chat["stream"] is True
     assert "stream_options" not in chat
-    with pytest.raises(ValueError, match="chat_template_kwargs"):
-        list(
-            stream_client.stream_completion(
-                base, "m", "p", chat_template_kwargs={"enable_thinking": False}, client=client
-            )
-        )
 
 
 # --- offline_generate ----------------------------------------------------------------------------
@@ -391,8 +469,6 @@ def test_offline_generate_runs_on_tiny(ckpt, capsys):
 @pytest.fixture
 def served(monkeypatch):
     """Replace ``nanoserve.server.api.main``; the list holds the environment it was called in."""
-    import os
-
     calls: list[dict[str, str | None]] = []
 
     def fake_main() -> None:
