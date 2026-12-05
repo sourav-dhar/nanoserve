@@ -21,6 +21,11 @@ so a harness that counted chunks as tokens would be caught:
 * ``error``: one text chunk, an ``error`` event, ``[DONE]`` (what the real server does when a
   stream fails after the 200 status went out);
 * ``garbage``: one text chunk, a line that is not JSON, then the rest of ``normal``;
+* ``sse_variants``: ``normal`` written the way other SSE servers write it: a ``: keep-alive``
+  comment line, ``data:`` with no space before the JSON (on the JSON events), and ``\\r\\n``
+  line endings throughout;
+* ``trickle``: one text chunk, then a ``: keep-alive`` comment every ``TRICKLE_GAP`` seconds
+  forever (bytes keep arriving, so only a bound on the whole request ends it);
 * ``http500``: HTTP 500 before any stream;
 * ``hang``: one text chunk, then silence.
 """
@@ -42,6 +47,7 @@ PROMPT_TOKENS = 5
 MODEL_ID = "fake-model"
 SLOW_DELAY = 0.3
 EMPTY_FIRST_DELAY = 0.2
+TRICKLE_GAP = 0.1
 ERROR_MESSAGE = "engine exploded"
 
 
@@ -64,6 +70,18 @@ def _usage(completion_tokens: int) -> str:
 
 
 async def _stream(kind: str, max_tokens: int) -> AsyncIterator[str]:
+    if kind == "sse_variants":
+        yield ": keep-alive\r\n\r\n"
+        async for event in _stream("normal", max_tokens):
+            if event.startswith("data: {"):
+                event = "data:" + event[len("data: ") :]  # no space after the colon
+            yield event.replace("\n", "\r\n")
+        return
+    if kind == "trickle":
+        yield _chunk("a")
+        while True:
+            await asyncio.sleep(TRICKLE_GAP)
+            yield ": keep-alive\n\n"
     if kind == "slow":
         await asyncio.sleep(SLOW_DELAY)
     if kind == "empty_first":

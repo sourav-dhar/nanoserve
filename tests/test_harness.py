@@ -9,6 +9,7 @@ chunks, so a count taken from chunks would differ from the usage count.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import math
 import socket
@@ -16,6 +17,9 @@ import time
 
 import httpx
 import pytest
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
 
 from bench import harness
 from bench.harness import arrival_offsets, one_request, read_health, run_point, served_model
@@ -31,7 +35,7 @@ from tests.bench_helpers import (
     FakeBench,
 )
 from tests.engine_helpers import write_gate_checkpoint
-from tests.server_helpers import UvicornServer, tiny_app, within
+from tests.server_helpers import StepGate, UvicornServer, tiny_app, within
 
 pytestmark = pytest.mark.asyncio
 
@@ -223,6 +227,24 @@ async def test_timeout_is_a_failure():
     assert record.end_time - started < 10
 
 
+async def test_total_timeout_bounds_a_stream_that_keeps_trickling():
+    """Bytes arrive every 0.1 s, so httpx's per-read timeout (0.5 s) never fires: only the
+    ``asyncio.timeout`` around the whole request ends this one."""
+    record = await send_one(FakeBench({"p": "trickle"}), request_timeout=0.5)
+    assert record.error == "timeout"
+    assert not record.done
+    assert record.end_time is not None
+    assert record.end_time - record.send_time < 2
+
+
+async def test_sse_variants_are_read():
+    """A comment line, ``data:`` without a space and CRLF line endings are valid SSE."""
+    record = await send_one(FakeBench({"p": "sse_variants"}))
+    assert record.ok, record.failure_reason()
+    assert len(record.text_times) == TEXT_CHUNKS
+    assert record.completion_tokens == MAX_TOKENS
+
+
 async def test_connection_refused_is_a_failure():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -270,6 +292,16 @@ async def test_served_model_failure_raises():
                 await within(TIMEOUT, served_model(client, server.url + "/nowhere"))
 
 
+async def test_an_unexpected_exception_is_a_failed_request_not_a_crash(monkeypatch):
+    async def boom(*args, **kwargs):
+        raise ZeroDivisionError
+
+    monkeypatch.setattr(harness, "_read_stream", boom)
+    record = await send_one(FakeBench())
+    assert record.error == "client: ZeroDivisionError"
+    assert_failed(record, "client: ZeroDivisionError")
+
+
 async def test_read_health_returns_the_body_or_none():
     body = {"status": "ok", "kv": {"kv_pool_used": 0.5}}
     fake = FakeBench(health=[body, 503])
@@ -281,6 +313,24 @@ async def test_read_health_returns_the_body_or_none():
             assert await within(TIMEOUT, read_health(client, server.url)) == body
             assert await within(TIMEOUT, read_health(client, server.url)) is None  # 503
             assert await within(TIMEOUT, read_health(client, dead)) is None  # refused
+
+
+async def test_read_health_of_a_200_without_json_is_an_empty_dict():
+    """vLLM's healthy ``/health`` is an empty 200: up, reporting nothing."""
+    app = Starlette(routes=[Route("/health", lambda request: Response(b""))])
+    with UvicornServer(app) as server:
+        async with httpx.AsyncClient() as client:
+            assert await within(TIMEOUT, read_health(client, server.url)) == {}
+
+
+async def test_served_model_without_a_model_raises():
+    async def models(request):
+        return JSONResponse({"object": "list", "data": []})
+
+    with UvicornServer(Starlette(routes=[Route("/v1/models", models)])) as server:
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(RuntimeError, match="no model"):
+                await within(TIMEOUT, served_model(client, server.url))
 
 
 NO_HEALTH = {
@@ -349,30 +399,46 @@ def ckpt(tmp_path_factory):
 
 async def test_real_server_usage_counts_match_max_tokens(ckpt):
     max_tokens = 20
-    app, _ = tiny_app(ckpt)
+    gates: list[StepGate] = []
+    app, _ = tiny_app(ckpt, prepare=lambda engine: gates.append(StepGate(engine, at=3)))
+    (gate,) = gates
     items = [item("small", max_tokens)] * 5
+    health_interval = 0.01
+
+    async def hold_then_release() -> None:
+        """Hold the engine inside its 3rd step, so the pool is in use while the poller reads."""
+        await within(15, asyncio.to_thread(gate.reached.wait, 10))
+        await asyncio.sleep(5 * health_interval)
+        gate.release.set()
+
     with UvicornServer(app) as server:
-        async with httpx.AsyncClient() as client:
-            model = await within(TIMEOUT, served_model(client, server.url))
-        records, summary = await within(
-            60,
-            run_point(
-                server.url,
-                model,
-                items,
-                rate=math.inf,
-                seed=1,
-                temperature=0.0,
-                request_timeout=30.0,
-                health_interval=0.005,
-            ),
-        )
+        try:
+            async with httpx.AsyncClient() as client:
+                model = await within(TIMEOUT, served_model(client, server.url))
+            (records, summary), _ = await within(
+                60,
+                asyncio.gather(
+                    run_point(
+                        server.url,
+                        model,
+                        items,
+                        rate=math.inf,
+                        seed=1,
+                        temperature=0.0,
+                        request_timeout=30.0,
+                        health_interval=health_interval,
+                    ),
+                    hold_then_release(),
+                ),
+            )
+        finally:
+            gate.release.set()  # never leave the engine thread held
     assert len(records) == 5
     assert all(r.ok for r in records), [r.failure_reason() for r in records]
     assert all(r.completion_tokens == max_tokens for r in records)
     assert all(r.end_time is not None and r.done for r in records)
     assert summary["health_samples"] > 0
-    assert summary["kv_pool_used_max"] > 0  # the pool was in use while requests ran
+    assert summary["kv_pool_used_max"] > 0  # held in step 3: blocks of steps 1 and 2 are in use
     assert summary["num_running_max"] >= 1
     assert summary["kv_before"]["num_running"] == 0
     assert summary["kv_after"]["num_running"] == 0  # drained at the end

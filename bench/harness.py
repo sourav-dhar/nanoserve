@@ -70,8 +70,10 @@ async def served_model(client: httpx.AsyncClient, base_url: str) -> str:
     """The first model id of ``GET /v1/models``; raises ``RuntimeError`` when there is none."""
     url = base_url.rstrip("/") + "/v1/models"
     try:
-        response = await client.get(url, timeout=SIDE_TIMEOUT)
-    except httpx.HTTPError as error:
+        # httpx's timeout is per read; the asyncio one bounds the whole call.
+        async with asyncio.timeout(SIDE_TIMEOUT):
+            response = await client.get(url, timeout=SIDE_TIMEOUT)
+    except (TimeoutError, httpx.HTTPError) as error:
         raise RuntimeError(f"cannot read {url}: {type(error).__name__}") from error
     if response.status_code != 200:
         raise RuntimeError(f"{url} answered HTTP {response.status_code}")
@@ -82,15 +84,23 @@ async def served_model(client: httpx.AsyncClient, base_url: str) -> str:
 
 
 async def read_health(client: httpx.AsyncClient, base_url: str) -> dict[str, Any] | None:
-    """The JSON body of ``GET /health``, or None on any failure or a status other than 200."""
+    """The JSON body of ``GET /health``, or None on any failure or a status other than 200.
+
+    A 200 whose body is empty or not a JSON object (vLLM's healthy ``/health`` is an empty 200)
+    gives ``{}``: the server is up and reports nothing.
+    """
     try:
-        response = await client.get(base_url.rstrip("/") + "/health", timeout=SIDE_TIMEOUT)
-        if response.status_code != 200:
-            return None
-        body = response.json()
-    except (httpx.HTTPError, ValueError):
+        async with asyncio.timeout(SIDE_TIMEOUT):
+            response = await client.get(base_url.rstrip("/") + "/health", timeout=SIDE_TIMEOUT)
+    except (TimeoutError, httpx.HTTPError):
         return None
-    return body if isinstance(body, dict) else None
+    if response.status_code != 200:
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 def _error_text(error: Any) -> str:
@@ -99,8 +109,8 @@ def _error_text(error: Any) -> str:
     return str(message or "error event")[:MAX_ERROR_CHARS]
 
 
-def _apply_event(record: RequestRecord, event: Any) -> None:
-    """Fold one JSON event of the stream into ``record``; a malformed event is an error."""
+def _apply_event(record: RequestRecord, event: Any, arrived: float) -> None:
+    """Fold one JSON event, read at time ``arrived``, into ``record``; a malformed one is an error."""
     if not isinstance(event, dict):
         record.error = record.error or "malformed event"
         return
@@ -112,7 +122,6 @@ def _apply_event(record: RequestRecord, event: Any) -> None:
         record.error = record.error or "malformed event"
         return
     if any(isinstance(c.get("text"), str) and c["text"] for c in choices):
-        arrived = now()
         if record.first_text_time is None:
             record.first_text_time = arrived
         record.text_times.append(arrived)
@@ -124,18 +133,20 @@ def _apply_event(record: RequestRecord, event: Any) -> None:
 
 async def _read_stream(response: httpx.Response, record: RequestRecord) -> None:
     async for line in response.aiter_lines():
+        arrived = now()  # as soon as the line is in hand, before any parsing
         if not line.startswith("data:"):
             continue  # blank separators, comments, other SSE fields
         payload = line[len("data:") :].strip()
         if payload == "[DONE]":
             record.done = True
+            record.end_time = arrived
             return
         try:
             event = json.loads(payload)
         except ValueError:
             record.error = record.error or "malformed event"
             continue
-        _apply_event(record, event)
+        _apply_event(record, event, arrived)
 
 
 async def one_request(
@@ -148,7 +159,11 @@ async def one_request(
     temperature: float,
     request_timeout: float,
 ) -> RequestRecord:
-    """Send one streamed completion and record what the client saw. It never raises.
+    """Send one streamed completion and record what the client saw.
+
+    It raises only ``CancelledError`` (a cancelled ``run_point`` returns no records); any other
+    exception becomes the record's ``error``. A ``data:`` event split over several lines is
+    treated as malformed (neither this server nor vLLM sends one).
 
     ``request_timeout`` bounds the whole request (httpx's own timeout is per read, so a server
     that trickles bytes would never trip it). The record's ``end_time`` is set on every path.
@@ -187,8 +202,11 @@ async def one_request(
         record.error = "timeout"
     except httpx.RequestError as error:  # includes every transport error
         record.error = f"connection: {type(error).__name__}"
+    except Exception as error:  # noqa: BLE001 - one bad request must not abort the whole point
+        record.error = f"client: {type(error).__name__}"
     finally:
-        record.end_time = now()
+        if record.end_time is None:  # [DONE] set it already when it arrived
+            record.end_time = now()
     return record
 
 
