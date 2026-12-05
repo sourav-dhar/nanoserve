@@ -73,6 +73,7 @@ exclude = ["docs/superpowers/**"]
 addopts = "-q --strict-markers -m 'not parity'"
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+faulthandler_timeout = 120
 markers = [
     "mps: needs an Apple MPS device",
     "cuda: needs a CUDA device",
