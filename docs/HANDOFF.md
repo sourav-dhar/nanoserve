@@ -2,6 +2,30 @@
 
 State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
 
+Starting a session? Read `## Next session` first.
+
+Contents (line numbers as of the S08 close-out commit; the `##` sections and the main S08
+blocks, none of which are headings of their own):
+
+- line   29: State
+- line   58: State: what merged in S08, open issues, CI, test counts
+- line  471: State: S08 evidence (mutants per task, probes, the flaky CI test, CI timings)
+- line  691: Design row to GitHub issue
+- line  715: Decisions
+- line 1358: Decisions: S08 plan rulings D1 to D13
+- line 1481: Decisions: S08 session (Sourav's instructions, ledger rulings R1 to R11, review outcomes)
+- line 1631: Interfaces now frozen for S09 to S11
+- line 2196: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
+- line 2245: Interfaces: S08 HTTP contract (routes, streaming, errors)
+- line 2346: Interfaces: S08 examples, smoke script, Makefile
+- line 2395: Interfaces: test helpers
+- line 2516: Interfaces: test-run commands
+- line 2569: Known risks and to-dos
+- line 2632: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
+- line 3116: New to-dos from S08, by session
+- line 3191: Earlier to-dos that S08 resolved
+- line 3214: Next session (S09)
+
 ## State
 
 - S01 merged as PR #34 (squash commit `1f1541c`, closed issue #1) and its close-out PR #35
@@ -80,7 +104,7 @@ State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
     The golden and `test-server` times were 31 to 46 s and 5 to 8 s across the gate runs of both
     PRs (30.88 s to 46 s, and 5.71 s to 8 s). `make test-parity` was not re-run in S08 (S07: 24
     passed in 37.03 s).
-  - The PR 2 fix wave's last fast run (Task 12 report): all passed, 87.8 s wall on a busy
+  - The PR 2 fix wave's last fast run (`pr2-fix-wave-report.md`, gates): all passed, 87.8 s wall on a busy
     machine; the `test_smoke.py` part (86 tests) took 70.95, 72.27 and 73.46 s in three runs. The
     fast gate is now slow on the Mac because `tests/test_smoke.py` runs real `bash` and `curl`
     subprocesses (see risk 24).
@@ -595,9 +619,12 @@ State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
       `prompt_tokens=11 completion_tokens=16 total_tokens=27`.
     - The demo GIF (Task 11 and the fix wave): 1200 by 600, Menlo 18, Catppuccin Mocha, 25 fps,
       port 8765, Qwen3-0.6B on MPS; after the fix wave 117931 bytes (115 KB), 315 frames, 12.6 s.
-      The controller read the frames: the typed command, the reply growing over several frames,
+      The PR 2 fix-wave implementer extracted the frames of the final GIF with ffmpeg and read
+      them (`pr2-fix-wave-report.md`): the typed command, the reply growing over several frames,
       the final reply and `usage: prompt_tokens=23 completion_tokens=28 total_tokens=51`; no
-      username, home path, hostname, secret, or timing figure. The reply wraps mid-word at the
+      username, home path, hostname, secret, or timing figure. Earlier looks: the controller
+      read the last frame of the first recording (Task 11), and the PR 2 reviewer read frames of
+      the pre-fix-wave GIF. The reply wraps mid-word at the
       right edge ("needed f" / "or retrieving") and is sampled at temperature 0.7, so a re-record
       changes the text. The tape now refuses to record over a stale server on port 8765
       (`PORT_BUSY`, proven by hand with a listener there) and cleans up on failure.
@@ -625,7 +652,7 @@ State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
     (`gh run view <id> --json jobs`, started to completed): 41 s on `main` at `c05b735`, 49 s at
     `59008a1`, 58 s at `601257e` (PR 1's head), 1 min 42 s at `844445f`, 2 min 57 s at `dc1aca9`
     (PR 2's head; its pytest step alone was 157.89 s: 2082 passed, 6 skipped), and 3 min 22 s on
-    `main` at `b4170ab`. The pytest step on `main` at `59008a1` was 31.38 s (1657 passed, 6
+    `main` at `b4170ab` (pytest step 185.64 s, run 47524799914). The pytest step on `main` at `59008a1` was 31.38 s (1657 passed, 6
     skipped). Not run in S08: CUDA, Hub-id `make smoke` by hand, BF16 or FP16 on the real models
     outside the golden recordings, `make test-parity`.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
@@ -1461,15 +1488,21 @@ Decisions made during the S08 session:
     brought vhs 0.12.1, ffmpeg 9.1, and ttyd 1.7.7_15.
   - He approved the merge of PR #51 ("yes") and of PR #52 ("yes, merge it"). The first merge
     attempt of PR #52 failed because the PR was still a draft (nothing changed on `main`); the PR
-    was marked ready and the merge was retried. An earlier approval does not carry over: this
-    close-out PR needs its own.
+    was marked ready and the merge was retried. The standing rule stays for later sessions (an
+    earlier approval does not carry over to a later PR). For this close-out PR the position is
+    different, see the next bullet and R11.
+  - He said "yes, merge it" a second time while this close-out PR (#53) was still being written
+    (the ledger's last entry before the PR 3 review). That is his own advance approval, given
+    before the diff existed; the controller read it as conditional (R11 below), so it is not a
+    plain approval of whatever the PR ended up containing.
   - His instruction after the PR 2 fix wave: skip the scoped re-review of the PR 2 fix wave, and
     keep the full HANDOFF rewrite (not a condensed note). So the PR 2 fix wave
     (`757bd8e`, `8b20ddc`, `dc1aca9`) was never re-reviewed by Opus; it was checked by its own
     gates and mutants only.
 - Every `Ruling:` line in the session ledger (made by the controller, the main session, on
   Sourav's behalf unless a line above says otherwise), with what it costs if it is wrong. The
-  ledger has no R7:
+  ledger numbers its rulings R1 to R11 (R1 to R6 and R8 to R11 exist; there is no R7, the
+  numbering skips from R6 to R8):
   - R1 Task 1 also edits `nanoserve/engine/__init__.py` to export `InvalidRequestError`: the
     task's file list omitted it though its text says it is re-exported. Cost if wrong: trivial.
   - R2 Task 3 edits `pyproject.toml` (the ini option `faulthandler_timeout = 120` only; `uv lock
@@ -1482,7 +1515,7 @@ Decisions made during the S08 session:
     `list[int]` and keys must be `str`; the plan's minors folded in. Cost if wrong: a legitimate
     template variable named like an HF parameter (for example `tools`) is rejected. That is the
     intended trade.
-  - Task 3 concerns, ruled when the task came back: (1) `submit` raising `InvalidRequestError`
+  - Task 3 concerns, ruled when the task came back (the ledger records no cost for them): (1) `submit` raising `InvalidRequestError`
     and not `RequestTooLargeError` is fine per D8; (2) a clean `aclose` that ended streams
     silently was to be treated by Task 4 as a truncated response, which R5 below replaced; (3) a
     `RequestSpec` with a prompt and `chat_template_kwargs` was left to the reviewer (it now
@@ -1494,25 +1527,33 @@ Decisions made during the S08 session:
     with an empty group that ended silently; the first report's claim that it was failed was
     wrong). Cost if wrong (my reading): clients see an error event at a graceful shutdown where
     they would have seen a short stream.
-  - R6 The small Task 3 minors (4, 5, 6, 7, 10, 11) went into the same fix round. Cost if wrong:
-    none beyond a larger diff. Minors 8, 9, and 12 were noted; 12 (the closed-loop test's
+  - R6 The small Task 3 minors (4, 5, 6, 7, 10, 11) went into the same fix round. Cost if wrong
+    (my reading): none beyond a larger diff. Minors 8, 9, and 12 were noted; 12 (the closed-loop test's
     `run_until_complete` in `to_thread` has no timeout of its own) stayed open.
   - R8 Task 7a (the cleanup pass over the Task 1 to 6 minors) and Task 7b are reviewed once,
     together, to save a round trip. The ledger records no separate Task 7 review verdict: the next
-    entries are the PR 1 gates and the whole-branch review. Cost if wrong: a defect in 7a would
-    surface at the whole-branch review instead.
+    entries are the PR 1 gates and the whole-branch review. Cost if wrong (my reading): a defect in
+    7a would surface at the whole-branch review instead.
   - R9 PR 1 review finding 2 (no cap on list-prompt length or prompt size; a large list can stall
     other streams) is NOT fixed: bounded queues, 503 backpressure, and body limits are S18; the
     README states the limit and this file keeps it as risk 18. Finding 7 (`anyio` and `jinja2` are
     imported directly but reach the project only through starlette and torch; `uv.lock`
-    unchanged) is not fixed either. Cost if wrong: a large request delays other streams; a future
-    starlette or torch without those packages would break two imports.
+    unchanged) is not fixed either. Cost if wrong (my reading): a large request delays other
+    streams; a future starlette or torch without those packages would break two imports.
   - R10 PR 2 review finding 1 (the red `test` check on `test_runner_matches_paged_runner_and_hf`)
     is not an S08 regression: a flaky S07 exact-equality test on heterogeneous CI CPUs. The failed
     jobs were re-run, a separate issue with a measured tolerance for the CI platform was proposed,
-    and Sourav was to be asked. No issue was opened. Cost if wrong: a real S08 regression would be
+    and Sourav was to be asked. No issue was opened. Cost if wrong (my reading): a real S08
+    regression would be
     waved through as flaky; the evidence against that is in the S08 evidence (the same failure,
     to the digit, on a commit that changed no code, and two passing re-runs).
+  - R11 Sourav's second "yes, merge it" (above), said while PR #53 was still being written, is
+    treated as an advance approval to merge PR #53 only after the Opus review of its diff is
+    clean and CI is green; if the review finds anything substantive, the controller stops and
+    tells him. This is a ruling on his behalf, not his instruction. Cost if wrong: a docs PR
+    merged earlier than he intended. The PR #53 review (Opus high) returned "Request changes" (2
+    Important, 9 minors and nits), so the condition was not met by the first diff; the fixed diff
+    needs the controller's own check against it.
   - D12 resolved: the demo GIF goes ahead after Sourav's approval of VHS, and PR #52 says "Closes
     #12".
   - Not ruling lines, but decisions that cost something if wrong: the Task 4 minor 7 skip (the
@@ -1573,6 +1614,9 @@ Decisions made during the S08 session:
   - PR #52, per task: Task 9 (examples) approved, 0 Critical and 0 Important, 8 minors to the
     cleanup; Task 10 (smoke script) approved, 0 Critical and 0 Important, 7 minors to the
     cleanup; Task 11 and Task 12a: no task review (see above).
+  - PR #53 (this close-out) review, Opus high: "Request changes", 2 Important (the missing R11
+    and an approval sentence it contradicted; a wrong claim that `/v1/models` is 503 when the
+    engine is dead) and 9 minors and nits, all fixed in one wave.
   - PR #52 whole-branch review: "Approve with minors", posted on PR #52. Acceptance: criterion 1
     (smoke on MPS) the reviewer did not run (told not to) and relied on the author's and the
     controller's runs; criterion 2 (CI) met; criterion 3 (GIF) met. Finding 1 Important (process,
@@ -2251,7 +2295,8 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   index carries `finish_reason`, all earlier ones `null`. One `id` and `created` per stream. Chat
   chunks (`object` `chat.completion.chunk`, `choices[].delta`): the first chunk sent for an index
   has `delta.role == "assistant"` (merged with its content; it can be content-less if the request
-  ends at once), later ones carry `content` only, and the finish chunk has `{}`. With
+  ends at once), later ones carry `content` only, and the finish chunk's delta is `{}` unless the request's last
+  output carries text (on a `length` finish the last token's text rides on the finish chunk). With
   `stream_options.include_usage` every chunk carries `"usage": null` and one extra chunk with
   `"choices": []` and the counts follows the last choice chunk, before `[DONE]`; without it no
   `usage` key is written. The first chunk's arrival is a real time to first token.
@@ -2265,8 +2310,12 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   keeps its `Allow` header; 499 for a non-stream client that left (nobody reads it); 500
   `server_error` with code `request_failed` ("this request failed inside the engine (non-finite
   logits)", the other prompts of a list are aborted with it) or `internal_error`; 503
-  `server_error` with code `engine_unavailable` when the engine is dead or stopped (also `GET
-  /v1/models`). A failure after a stream started is sent as `data: {"error": {...}}` then `data:
+  `server_error` with code `engine_unavailable` when the engine is dead or stopped, on the routes
+  that submit and, as `{"status": "unavailable"}`, on `GET /health` (`test_health_503_when_engine_dead`).
+  **`GET /v1/models` is 503 only before the lifespan has run** (`app.state.async_engine` is None;
+  `test_no_engine_is_503`): `list_models` goes through `_running_engine`, which does not check
+  `is_alive`, so after the engine died or stopped it still answers 200 (read from the code; no test
+  asserts it). Read liveness from `/health` and the model id from `/v1/models`. A failure after a stream started is sent as `data: {"error": {...}}` then `data:
   [DONE]`, and a group that ends with an index unfinished is an error event too, never a
   truncated success. A client that disconnects aborts its request and the engine frees its blocks
   within one step.
@@ -2285,8 +2334,7 @@ Changed frozen interfaces (S08):
   True, chat_template_kwargs: dict[str, object] | None = None) -> list[int]`: the kwargs are
   forwarded to the template (see D7 for the reserved keys, the type checks, and the `TypeError`
   rule); the result is always a `list[int]`. `RESERVED_TEMPLATE_KWARGS` is a module constant and
-  `Tokenizer.check_template_kwargs(chat_template_kwargs) -> dict` a static method. The S07 text
-  above that says `apply_chat_template` takes no kwargs is superseded.
+  `Tokenizer.check_template_kwargs(chat_template_kwargs) -> dict` a static method.
 - `LLM.chat(messages_list, sampling_params=None, chat_template_kwargs: dict[str, object] | None =
   None) -> list[str]`: the same kwargs for every chat, validated up front (even for an empty
   batch). `LLM` itself still has no `enable_thinking` default.
@@ -2593,7 +2641,7 @@ Scripts and test helpers from S02 and S03:
     different CPU or BLAS kernel path on some runner machines (a reading, not a measurement). It
     can turn any PR's required `test` check red; the fix is a re-run until then. To do, in the next
     session that touches `tests/test_model_runner.py` (or earlier if it bites again): measure the
-    runner-versus-`PagedRunner` difference on the CI platform (R11: record the measurement, set the
+    runner-versus-`PagedRunner` difference on the CI platform (S04 plan rule R11, not the ledger's R11: record the measurement, set the
     tolerance to the smallest one-digit number at least 10 times larger, keep `torch.equal` on the
     Mac where it measures 0), and say in the comment that the CPU value is platform-specific. No
     issue was opened (Sourav was to decide).
@@ -2606,7 +2654,8 @@ Scripts and test helpers from S02 and S03:
 19. The served model name is the literal `MODEL_ID` string (a path such as
     `./models/Qwen__Qwen3-0.6B` in local runs), so a client that sends the Hub id
     (`Qwen/Qwen3-0.6B`) gets a 404 `model_not_found` unless it leaves `model` out or reads it from
-    `/v1/models`. The bench client must read `/v1/models`.
+    `/v1/models`. The bench client must read `/v1/models` to learn the id (only the id: that route
+    stays 200 after the engine died, so liveness is `/health`).
 20. A `BaseException` out of `engine.abort_request` inside the engine thread (`_apply_abort`,
     `_dispatch`) could strand a group: no command future is involved, so `_shutdown` has nothing
     to fail it through. Pathological (`abort_request` raises only on a bug), found by the Task 3
@@ -2648,7 +2697,11 @@ Scripts and test helpers from S02 and S03:
     field; one no-op line at `tests/test_server.py:638`; the plan's default `make smoke` path
     (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand, while the
     `MODEL_ID=<directory>` form was; the closed-loop test (`run_until_complete` in `to_thread`) has
-    no timeout of its own (Task 3 minor 12). Note that "the smoke passes on MPS" was shown by hand
+    no timeout of its own (Task 3 minor 12); when a client sends any `chat_template_kwargs`, any
+    `TypeError` from the template call, including a template bug unrelated to the kwargs, becomes
+    a 400 whose message says the call "did not accept chat_template_kwargs" (the original error
+    is in the message and as `__cause__`; `nanoserve/tokenizer.py`, deferred from Task 2).
+    Note that "the smoke passes on MPS" was shown by hand
     runs; nothing in CI runs it on a GPU (the CI smoke is the tiny model on CPU).
 
 New to-dos from S02, by session:
@@ -3067,12 +3120,14 @@ New to-dos from S08, by session:
    of `test_runner_matches_paged_runner_and_hf` on CPU by a bound measured on the CI platform (risk
    17). Measure first, on the ubuntu runner (for example by printing the difference in a CI run;
    7.15e-7 and 9.54e-7 are what the three failed runs saw), set the tolerance to the smallest one-digit
-   number at least 10 times larger (R11), and record the measurement in the comment. Do not loosen
+   number at least 10 times larger (S04 plan rule R11), and record the measurement in the
+   comment. Do not loosen
    by guess, and keep `torch.equal` where the Mac measures 0 if the test can tell the platforms
    apart. Open an issue first if Sourav wants one (none exists).
 2. S09 (bench): the client and the server.
    - The bench client reads the model name from `GET /v1/models` (risk 19), never from a flag
-     default, and must not send fields the server rejects (`n`, `logprobs`, penalties, and so on;
+     default, and checks liveness with `GET /health`, not `/v1/models` (which stays 200 after the
+     engine died). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so on;
      see D8). It should set `temperature`, `max_tokens`, and (for fixed-length outputs)
      `ignore_eos` explicitly, because the server defaults are temperature 1.0 and `max_tokens`
      128.
@@ -3124,6 +3179,9 @@ New to-dos from S08, by session:
      torch, and transformers; R9). Declare them if the lock ever changes for another reason.
    - `examples/serve.py` and `api.main` read `PORT` with `int(...)`, so a non-numeric `PORT`
      raises while building the parser or starting; left alone on purpose (Task 12a).
+   - `GET /v1/models` answers 200 after the engine died or stopped, while `/health` and the submit
+     routes answer 503: make it 503 too (check `async_engine.is_alive` in `list_models`) and add a
+     test next to `test_health_503_when_engine_dead`. Not done in S08 (found in the PR #53 review).
    - `tests/test_server_disconnect.py` keeps its own `P11`, `P5`, `COMPLETIONS`, and `comp`.
    - The optional offline Hub-id smoke test was skipped (Task 12a); the Hub-id default of `make
      smoke` was not run by hand (risk 26).
@@ -3202,7 +3260,8 @@ Starting facts from S08 (all verified in the merged code or the evidence above):
   in the DEBUG `log_step`. The KV pool on CPU and MPS comes from the constant
   `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a chosen number (risk 16); a benchmark row must record
   `num_kv_blocks`.
-- The fast gate is slow now (about 74 to 92 s on the Mac, 2 min 37 s of pytest on CI) because
+- The fast gate is slow now (about 74 to 92 s on the Mac; the pytest step on CI took 157.89 s at PR 2's head `dc1aca9` and
+  185.64 s on `main` at `b4170ab`, both 2082 passed, 6 skipped, 322 deselected) because
   `tests/test_smoke.py` runs real shell scripts; run a single file while developing and the whole
   gate before a PR. The `test` check can fail on `test_runner_matches_paged_runner_and_hf`
   (risk 17): re-run the failed job, and do not read it as your regression until you checked that
@@ -3240,7 +3299,8 @@ Standing rules for the session:
   after the checkpoints are downloaded.
 - Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
   then commits (a stale README fails the `readme` check).
-- Ask Sourav before every merge; an earlier approval never carries over. Ask before installing
+- Ask Sourav before every merge; an earlier approval never carries over to a later PR (for PR #53
+  he gave an advance, conditional approval, R11; the rule itself stays). Ask before installing
   anything or running anything that costs money or runs long.
 - `tests/conftest.py` stays self-contained (`tests/test_conftest_markers.py` copies it into a
   `pytester` run); shared test helpers go in their own module, as `tests/engine_helpers.py`,
