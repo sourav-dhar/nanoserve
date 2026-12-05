@@ -3,6 +3,8 @@
 ``within`` bounds every await of a test, ``tiny_async_engine`` builds the tiny CPU engine on its
 own thread, ``wait_for_event`` waits for a ``threading.Event`` without blocking the loop, and
 ``inject_nan_row`` plants a NaN logits row (the idea of ``Spy`` in ``test_engine_pressure.py``).
+``oracle_run`` (with its ``Run``), ``comp`` and the paths and prompt they share are the helpers
+of the server test modules, so that no test module imports another.
 ``app_client`` runs the real app (lifespan included) over a tiny CPU engine behind an httpx
 ``ASGITransport``, and ``parse_sse`` reads a finished event stream. Note that ``ASGITransport``
 returns a response only when the app finished, so a stream arrives whole.
@@ -32,10 +34,11 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from nanoserve.config import SamplingParams
 from nanoserve.engine.async_engine import AsyncEngine, RequestGroup
 from nanoserve.engine.llm_engine import LLMEngine
 from nanoserve.engine.sequence import RequestOutput
-from tests.engine_helpers import assert_drained, tiny_config
+from tests.engine_helpers import assert_drained, run_request, tiny_config
 
 
 async def within[T](seconds: float, awaitable: Awaitable[T]) -> T:
@@ -452,6 +455,50 @@ class UvicornServer:
 
 
 DONE = "[DONE]"
+P11 = "hello world"
+COMPLETIONS, CHAT_PATH = "/v1/completions", "/v1/chat/completions"
+
+
+@dataclasses.dataclass
+class Run:
+    """What the engine itself produced for one request."""
+
+    prompt_tokens: int
+    text: str
+    finish_reason: str | None
+    completion_tokens: int
+    deltas: list[str]
+    finished: list[bool]
+
+    @property
+    def chunk_texts(self) -> list[str]:
+        """The deltas the server must send: the non-empty ones and the last one."""
+        return [d for d, done in zip(self.deltas, self.finished) if d or done]
+
+
+def oracle_run(engine: LLMEngine, prompt: str | list[int], params: SamplingParams) -> Run:
+    ids = engine.tokenizer.encode(prompt) if isinstance(prompt, str) else prompt
+    outputs = run_request(engine, ids, params)
+    assert outputs[-1].finished
+    return Run(
+        prompt_tokens=len(ids),
+        text="".join(o.delta_text for o in outputs),
+        finish_reason=outputs[-1].finish_reason,
+        completion_tokens=outputs[-1].num_output_tokens,
+        deltas=[o.delta_text for o in outputs],
+        finished=[o.finished for o in outputs],
+    )
+
+
+def comp(prompt: str | list[str] = P11, max_tokens: int = 8, **extra) -> dict:
+    """A greedy completions body that runs exactly ``max_tokens`` tokens (``ignore_eos``)."""
+    return {
+        "prompt": prompt,
+        "max_tokens": max_tokens,
+        "temperature": 0.0,
+        "ignore_eos": True,
+        **extra,
+    }
 
 
 def parse_sse(body: str) -> list[dict[str, Any] | str]:

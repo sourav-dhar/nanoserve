@@ -13,7 +13,6 @@ whole here; disconnects and real sockets are in ``test_server_disconnect.py``.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import importlib.util
 import json
 import sys
@@ -33,14 +32,18 @@ from tests.engine_helpers import (
     VOCAB_SIZE,
     greedy,
     greedy_run,
-    run_request,
     tiny_config,
     write_gate_checkpoint,
 )
 from tests.server_helpers import (
+    CHAT_PATH,
+    COMPLETIONS,
     DONE,
+    P11,
     app_client,
+    comp,
     inject_nan_row,
+    oracle_run,
     parse_sse,
     wait_for_event,
     within,
@@ -49,9 +52,8 @@ from tests.tiny_tokenizer import use_kwarg_chat_template
 
 pytestmark = pytest.mark.asyncio
 
-P11, P17, P5 = "hello world", "the quick brown f", "small"
+P17, P5 = "the quick brown f", "small"
 CHAT = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "say hi"}]
-COMPLETIONS, CHAT_PATH = "/v1/completions", "/v1/chat/completions"
 
 
 @pytest.fixture(scope="module")
@@ -69,48 +71,6 @@ def arch_ckpt(request, tmp_path_factory):
 def oracle(ckpt):
     """A second engine over the same checkpoint and config, driven directly."""
     return LLMEngine(tiny_config(ckpt))
-
-
-@dataclasses.dataclass
-class Run:
-    """What the engine itself produced for one request."""
-
-    prompt_tokens: int
-    text: str
-    finish_reason: str | None
-    completion_tokens: int
-    deltas: list[str]
-    finished: list[bool]
-
-    @property
-    def chunk_texts(self) -> list[str]:
-        """The deltas the server must send: the non-empty ones and the last one."""
-        return [d for d, done in zip(self.deltas, self.finished) if d or done]
-
-
-def oracle_run(engine: LLMEngine, prompt: str | list[int], params: SamplingParams) -> Run:
-    ids = engine.tokenizer.encode(prompt) if isinstance(prompt, str) else prompt
-    outputs = run_request(engine, ids, params)
-    assert outputs[-1].finished
-    return Run(
-        prompt_tokens=len(ids),
-        text="".join(o.delta_text for o in outputs),
-        finish_reason=outputs[-1].finish_reason,
-        completion_tokens=outputs[-1].num_output_tokens,
-        deltas=[o.delta_text for o in outputs],
-        finished=[o.finished for o in outputs],
-    )
-
-
-def comp(prompt: str | list[str] = P11, max_tokens: int = 8, **extra) -> dict:
-    """A greedy completions body that runs exactly ``max_tokens`` tokens (``ignore_eos``)."""
-    return {
-        "prompt": prompt,
-        "max_tokens": max_tokens,
-        "temperature": 0.0,
-        "ignore_eos": True,
-        **extra,
-    }
 
 
 def chat(max_tokens: int = 8, **extra) -> dict:

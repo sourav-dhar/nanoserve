@@ -30,9 +30,16 @@ from nanoserve.engine import LLMEngine
 from nanoserve.server.api import create_app
 from nanoserve.tokenizer import Tokenizer
 from tests.engine_helpers import assert_drained, greedy
-from tests.server_helpers import DONE, AppHandle, parse_sse, within
-from tests.test_golden import QWEN, checkpoint, engine_config, read_golden
-from tests.test_server import CHAT_PATH, COMPLETIONS, oracle_run
+from tests.golden_helpers import QWEN, checkpoint, engine_config, read_golden
+from tests.server_helpers import (
+    CHAT_PATH,
+    COMPLETIONS,
+    DONE,
+    AppHandle,
+    oracle_run,
+    parse_sse,
+    within,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.parity, pytest.mark.mps]
 
