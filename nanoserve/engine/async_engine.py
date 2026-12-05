@@ -7,11 +7,12 @@ tokenizers can raise ``Already borrowed`` when two threads encode at once). The 
 to the thread through a command queue and hears back through ``loop.call_soon_threadsafe``.
 
 The thread loops: drain every queued command, run ``step()`` once if anything is unfinished,
-deliver that step's outputs (one callback per request group per step), repeat; when idle it
-blocks on the queue. Commands are ``submit`` (add a group of requests, all or none),
-``abort`` (cancel a group), ``run_on_engine_thread`` (tests) and stop. An abort is only ever
-applied by the engine thread between steps, so ``LLMEngine.abort_request`` never runs inside a
-step.
+publish a stats snapshot (after the commands, and after the step before its outputs are
+delivered; see ``AsyncEngine.stats``), deliver that step's outputs (one callback per request
+group per step), repeat; when idle it blocks on the queue. Commands are ``submit`` (add a group
+of requests, all or none), ``abort`` (cancel a group), ``run_on_engine_thread`` (tests) and
+stop. An abort is only ever applied by the engine thread between steps, so
+``LLMEngine.abort_request`` never runs inside a step.
 
 One lock makes "the engine is closed" and "a command is enqueued" a single decision: after the
 thread sets ``closed`` (under the lock) and drains the queue for the last time, no command can
@@ -30,18 +31,20 @@ silent truncated success. An error finish (non-finite logits) is an ordinary out
 from __future__ import annotations
 
 import asyncio
+import copy
 import itertools
 import queue
 import threading
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from enum import Enum
 from typing import Any
 
 from jinja2.exceptions import TemplateError
 
 from nanoserve.config import SamplingParams
 from nanoserve.engine.errors import InvalidRequestError
-from nanoserve.engine.llm_engine import LLMEngine
+from nanoserve.engine.llm_engine import EngineStats, LLMEngine
 from nanoserve.engine.sequence import RequestOutput
 
 
@@ -200,6 +203,19 @@ def _post_to(loop: asyncio.AbstractEventLoop, callback: Callable[..., None], *ar
     return True
 
 
+def _json_safe(value: Any) -> Any:
+    """``value`` with every non-JSON leaf (a ``torch.dtype``, an enum, a path) as its ``str``."""
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, Enum):
+        return str(value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)  # torch.dtype, Path, anything else
+
+
 class AsyncEngine:
     """Run an ``LLMEngine`` on its own thread and talk to it from an event loop.
 
@@ -215,11 +231,24 @@ class AsyncEngine:
     ``InvalidRequestError`` with the original message and as ``__cause__``. Any other exception
     from the add path is raised as is. Either way the group is rolled back and the engine stays
     alive.
+
+    ``stats`` is the latest ``EngineStats`` snapshot. The engine thread builds it after it
+    handled a batch of commands and after every ``step()`` returns, before that step's outputs
+    are delivered, so a client that saw its stream end never reads older stats; the event loop
+    only reads the reference and never calls the engine. Before ``start`` it is the snapshot
+    taken in ``__init__``. A failure while building a snapshot is fatal on purpose, like a
+    raising ``step()``: the engine thread fails every group and exits. ``engine_info`` describes
+    the engine's settings (every field of ``EngineConfig`` and ``kv_budget_bytes``, JSON-safe),
+    also taken in ``__init__``.
     """
 
     def __init__(self, engine: LLMEngine) -> None:
         self.engine = engine
         self.model_name: str = engine.config.model
+        self._stats: EngineStats = engine.stats()  # replaced by the engine thread only
+        self._engine_info: dict[str, object] = _json_safe(
+            {**asdict(engine.config), "kv_budget_bytes": engine.kv_budget_bytes}
+        )
         self._queue: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._lock = threading.Lock()
         self._closed = False  # guarded by _lock
@@ -247,6 +276,16 @@ class AsyncEngine:
         """Whether the engine thread runs and accepts work."""
         thread = self._thread
         return thread is not None and thread.is_alive() and not self._closed
+
+    @property
+    def stats(self) -> EngineStats:
+        """The latest snapshot of the KV pool and queues (published by the engine thread)."""
+        return self._stats
+
+    @property
+    def engine_info(self) -> dict[str, object]:
+        """A copy of the engine's settings: ``EngineConfig`` fields plus ``kv_budget_bytes``."""
+        return copy.deepcopy(self._engine_info)
 
     @property
     def steps_started(self) -> int:
@@ -354,6 +393,7 @@ class AsyncEngine:
                     self._batch = self._drain(block=False)
                 else:
                     self._batch = self._drain(block=True)
+                had_commands = bool(self._batch)
                 while self._batch:
                     command = self._batch.pop(0)
                     if isinstance(command, _Stop):
@@ -364,10 +404,14 @@ class AsyncEngine:
                     self._current = None
                 if stopping:
                     break
+                if had_commands:
+                    self._stats = self.engine.stats()
                 if self.engine.has_unfinished():
                     with self._lock:
                         self._steps_started += 1
-                    self._dispatch(self.engine.step())
+                    outputs = self.engine.step()
+                    self._stats = self.engine.stats()  # before _dispatch: see the class docstring
+                    self._dispatch(outputs)
         except BaseException as error:  # the engine is unusable after any failure
             failure = error
             self.engine.logger.error("the engine thread failed", exc_info=error)

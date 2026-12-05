@@ -5,9 +5,11 @@ states the rule: a result without its environment stamp is not reported. ``env_s
 the stamp cheap to attach, and it always returns the same keys so that two logs can be
 compared field by field.
 
-Importing this module imports no accelerator library. ``env_stamp`` imports torch when it is
-called, and it never imports ``vllm``; the vLLM version is read from the installed package
-metadata instead.
+Importing this module runs ``nanoserve/__init__.py``, which imports the engine and so torch.
+What touches an accelerator is ``env_stamp``: it reads ``torch.cuda`` when it is called, and
+it never imports ``vllm``; the vLLM version is read from the installed package metadata
+instead. ``git_state`` makes no torch call and opens no CUDA context, so a client process can
+stamp its own checkout without touching the GPU it is measuring.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 ENV_STAMP_KEYS: tuple[str, ...] = (
@@ -37,10 +40,13 @@ ENV_STAMP_KEYS: tuple[str, ...] = (
     "gpu_capability",
     "nvidia_driver",
     "chip",
+    "git_commit",
+    "git_dirty",
 )
 
 _LOGGER_NAME = "nanoserve"
 _LEVEL_ENV = "NANOSERVE_LOG_LEVEL"
+_COMMIT_ENV = "NANOSERVE_GIT_COMMIT"
 _COMMAND_TIMEOUT_S = 5
 
 
@@ -115,6 +121,49 @@ def _run(cmd: list[str]) -> str | None:
     return proc.stdout.strip() or None
 
 
+def git_state(directory: Path | None = None) -> tuple[str | None, bool | None]:
+    """Return ``(commit, dirty)`` for the checkout holding ``directory``.
+
+    It makes no torch call and opens no CUDA context (importing this module still imports
+    torch, through ``nanoserve/__init__.py``).
+
+    ``directory`` defaults to the ``nanoserve`` package directory. The commit
+    is ``NANOSERVE_GIT_COMMIT`` when that variable is set and not empty (a container or a
+    host without ``.git``); then ``dirty`` is ``None``, because the variable says nothing
+    about the working tree. Otherwise the commit is ``git rev-parse HEAD`` and ``dirty`` is
+    ``True`` when ``git status --porcelain --untracked-files=no`` lists a change to a tracked
+    file, ``False`` when it exits 0 with no output, so untracked files (result files) do not
+    count. Both parts are ``None`` when git is missing, fails, or times out, and when the
+    commit cannot be read (a repository with no commit yet), in which case ``git status`` is
+    not run. The dirty check does not go through ``_run``, which would turn the empty output of
+    a clean tree into ``None``.
+    """
+    from_env = os.environ.get(_COMMIT_ENV)
+    if from_env:
+        return from_env, None
+    if directory is None:
+        directory = Path(__file__).resolve().parents[1]
+    commit = _run(["git", "-C", str(directory), "rev-parse", "HEAD"])
+    if commit is None:
+        return None, None
+    return commit, _git_dirty(directory)
+
+
+def _git_dirty(directory: Path) -> bool | None:
+    if shutil.which("git") is None:
+        return None
+    cmd = ["git", "-C", str(directory), "status", "--porcelain", "--untracked-files=no"]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=_COMMAND_TIMEOUT_S, check=False
+        )
+    except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return bool(proc.stdout.strip())
+
+
 def _package_version(name: str) -> str | None:
     try:
         return importlib.metadata.version(name)
@@ -129,7 +178,8 @@ def env_stamp() -> dict[str, Any]:
     ``None`` rather than a guess. The CUDA fields (``cuda``, ``gpu_name``, ``gpu_memory_gb``,
     ``gpu_capability``) are filled only when torch reports a CUDA device; ``nvidia_driver`` is
     the exception, read from ``nvidia-smi`` whether or not torch sees a device. ``chip`` is
-    filled only on macOS, and no environment variable's value is recorded.
+    filled only on macOS. ``git_commit`` and ``git_dirty`` come from ``git_state``. The only
+    environment variable whose value is recorded is ``NANOSERVE_GIT_COMMIT``.
 
     When torch reports a CUDA device, reading its properties initializes CUDA in the calling
     process. Call this before forking workers only if that is acceptable, because a CUDA
@@ -161,4 +211,5 @@ def env_stamp() -> dict[str, Any]:
     stamp["nvidia_driver"] = driver.splitlines()[0].strip() if driver else None
     if platform.system() == "Darwin":
         stamp["chip"] = _run(["sysctl", "-n", "machdep.cpu.brand_string"])
+    stamp["git_commit"], stamp["git_dirty"] = git_state()
     return stamp

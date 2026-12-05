@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny demo readme readme-check secrets check
+.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny bench bench-tiny demo readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -41,6 +41,28 @@ smoke:
 
 smoke-tiny:
 	SMOKE_TINY=1 uv run bash scripts/smoke.sh
+
+# The benchmark sweep against a server this target starts itself (bench/run_ours.py --serve), on
+# the default device (MPS on the Mac). One results JSON goes to bench/results/, named from the
+# server's own hardware stamp, labelled MODEL_LABEL (set it when MODEL_ID is another model). The
+# server's log goes to artifacts/bench/server.log. Set BENCH_ARGS for the sample and rates;
+# --num-requests and --rates are required, for example
+#   make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf"
+# The first run downloads the ShareGPT file (673 MB) into the Hugging Face cache.
+MODEL_ID ?= ./models/Qwen__Qwen3-0.6B
+MODEL_LABEL ?= Qwen/Qwen3-0.6B
+bench:
+	uv run python -m bench.run_ours --serve $(MODEL_ID) --model-label $(MODEL_LABEL) $(BENCH_ARGS)
+
+# The same pipeline on a tiny random checkpoint and the test fixture, on CPU: no network, no
+# weights, under a minute. Output goes to artifacts/bench/ (ignored by git), not bench/results/.
+BENCH_TINY_DIR ?= artifacts/bench-tiny-model
+bench-tiny:
+	uv run python scripts/make_tiny_checkpoint.py $(BENCH_TINY_DIR)
+	NANOSERVE_DEVICE=cpu uv run python -m bench.run_ours --serve $(BENCH_TINY_DIR) \
+		--dataset-path tests/fixtures/sharegpt_fixture.json --dataset-sha256 none \
+		--num-requests 6 --rates inf --warmup 1 --startup-timeout 120 \
+		--out-dir artifacts/bench --overwrite --model-label tiny
 
 # Records docs/media/stream.gif from docs/media/tapes/stream.tape: starts the server on port 8765
 # with the real Qwen3-0.6B on MPS, streams one chat reply through examples/stream_client.py, and

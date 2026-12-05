@@ -259,6 +259,68 @@ def test_preemption_victim_is_the_newest_running():
     assert [seq for record in engine.trace.records for seq in record.preempted] == [c]
 
 
+def test_preemption_counts_discarded_tokens():
+    # The loop path: a asks for a block, the pool is empty, and the newest running sequence (c)
+    # is evicted for it. The count is what c had computed just before schedule() reset it.
+    _scheduler, engine, (_, _, c) = _contention_trio()
+    engine.step()  # prefill: 2 blocks each
+    engine.step()  # decode: 10 tokens each
+    expected = c.num_computed_tokens
+    assert expected > 0
+
+    output = engine.step()
+
+    assert output.num_preempted == 1
+    assert c.num_computed_tokens == 0  # reset_for_recompute has run, so the count was read before
+    assert output.num_discarded_tokens == expected
+
+
+def test_preemption_discards_every_victims_tokens():
+    # Two victims in one step (b and c, 10 tokens each, a holds 5): the counts add up.
+    scheduler = make_scheduler(num_blocks=6, max_model_len=200)
+    a, b, c = make_seq(26, 2, "a"), make_seq(10, 3, "b"), make_seq(10, 3, "c")
+    place_running(scheduler, a, 5)
+    place_running(scheduler, b, 10)
+    place_running(scheduler, c, 10)
+
+    output = FakeEngine(scheduler).step()
+
+    assert output.num_preempted == 2
+    assert output.num_discarded_tokens == 20
+
+
+def test_self_preemption_counts_discarded_tokens():
+    # The other call site: b is the newest running sequence, needs a third block, and the pool
+    # is empty with nobody newer to evict, so b is evicted itself. a still has room in its block.
+    scheduler = make_scheduler(num_blocks=3, max_model_len=200)
+    a, b = make_seq(2, 12, "a"), make_seq(10, 12, "b")
+    for seq, num_tokens in ((a, 2), (b, 10)):
+        place_running(scheduler, seq, num_tokens)
+        seq.append_output_token(7)  # the token the next decode step feeds in
+    assert scheduler.allocator.num_free_blocks == 0
+
+    output = scheduler.schedule()
+
+    assert output.num_preempted == 1
+    assert b.status is SequenceStatus.PREEMPTED
+    assert [item.seq for item in output.scheduled] == [a]
+    assert output.num_discarded_tokens == 10
+
+
+def test_no_preemption_no_discard():
+    scheduler = make_scheduler(num_blocks=8, max_model_len=100)
+    a, b = make_seq(7, 4, "a"), make_seq(9, 4, "b")
+    for seq in (a, b):
+        scheduler.add_sequence(seq)
+    engine = FakeEngine(scheduler)
+    engine.run()
+    assert engine.trace.steps >= 3
+    assert [output.num_preempted for output in engine.trace.outputs] == [0] * engine.trace.steps
+    assert [output.num_discarded_tokens for output in engine.trace.outputs] == [0] * (
+        engine.trace.steps
+    )
+
+
 def test_second_oldest_needing_a_block_evicts_the_newest_not_the_oldest():
     # The victim is the newest running sequence, whoever asks. Pool 6 blocks of 5, every
     # sequence one token short of its next decode: a has room in its block, b needs a third
@@ -356,8 +418,9 @@ def test_preempted_sequence_is_not_readmitted_in_the_same_step():
 def test_preemption_with_chunking_off_recomputes_whole():
     # The contention trio again, with chunked prefill off and a budget of 30: admission
     # needs a budget of P + M - 1 = 20 tokens for a request (preemption is on, so a
-    # recompute re-prefills everything), and the three prompts of 9 fit one step together. When c is evicted its
-    # recompute is admitted whole, sized prompt plus the tokens it kept, and samples at once.
+    # recompute re-prefills everything), and the three prompts of 9 fit one step together. When c
+    # is evicted its recompute is admitted whole, sized prompt plus the tokens it kept, and
+    # samples at once.
     scheduler = make_scheduler(
         num_blocks=6, max_model_len=200, max_num_batched_tokens=30, enable_chunked_prefill=False
     )

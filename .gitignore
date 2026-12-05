@@ -25,6 +25,7 @@ models/
 # Benchmark outputs: bench/results/*.json is COMMITTED (the README results table and
 # docs/RESULTS.md are generated from it). Raw and large outputs go under artifacts/ (ignored below).
 docs/RESULTS.local.md
+bench/results/*.log
 
 # Rendered figures land in docs/figures/ via gen_figures.py; keep the source
 # markdown, regenerate the PNGs. Uncomment the next line to keep PNGs out of git.

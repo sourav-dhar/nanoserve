@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import json
 import random
 import threading
+import time
 
 import pytest
 from jinja2.exceptions import TemplateError
 
-from nanoserve.config import SamplingParams
+from nanoserve.config import EngineConfig, SamplingParams
 from nanoserve.engine import (
     AsyncEngine,
     EngineDeadError,
@@ -669,3 +672,95 @@ async def test_random_interleavings_leak_nothing(qwen_path, case):
         if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError)):
             raise
         raise AssertionError(f"random interleaving case {case} failed: {error!r}") from error
+
+
+# --- stats and engine_info (S09 D1, D2) ---------------------------------------------------------
+
+
+async def test_stats_snapshot_published_by_engine_thread(qwen_path):
+    async with serving(qwen_path) as ae:
+        idle = ae.stats
+        assert idle.kv_blocks_free == idle.kv_blocks_total and idle.num_running == 0
+        # at=2 holds the engine at the start of step 2, so step 1 has run and published.
+        gate = StepGate(ae.engine, at=2)
+        group = await within(10, ae.submit([spec(P11, 8)]))
+        try:
+            await wait_for_event(gate.reached)
+            held = ae.stats
+            assert held.kv_blocks_free < held.kv_blocks_total
+            assert held.num_running == 1 and held.num_steps == 1
+            assert held is ae.stats  # one reference, not rebuilt on every read
+            # Make the engine thread slow to publish the snapshot of the finishing step (the engine
+            # is drained then). Delivering that step's outputs first would let the stream end while
+            # the old snapshot is still the latest.
+            real_stats = ae.engine.stats
+
+            def slow_when_drained():
+                if not ae.engine.has_unfinished():
+                    time.sleep(0.3)
+                return real_stats()
+
+            ae.engine.stats = slow_when_drained
+        finally:
+            gate.release.set()
+        got = await within(10, collect(group))
+        assert got[0][-1].finished
+        # No waiting and no polling: the final snapshot was published before the finishing
+        # step's outputs were delivered, so a client that saw the end never reads older stats.
+        done = ae.stats
+        assert done.kv_blocks_free == done.kv_blocks_total
+        assert done.num_running == 0 and done.num_steps == gate.calls
+
+
+async def test_stats_published_after_a_command_batch(qwen_path):
+    """A submit is visible in ``stats`` while the engine is held at the start of step 1."""
+    async with serving(qwen_path) as ae:
+        gate = StepGate(ae.engine, at=1)
+        group = await within(10, ae.submit([spec(P11, 4)]))
+        try:
+            await wait_for_event(gate.reached)
+            queued = ae.stats
+            assert queued.num_waiting == 1 and queued.num_running == 0 and queued.num_steps == 0
+        finally:
+            gate.release.set()
+        await within(10, collect(group))
+
+
+async def test_stats_reads_no_engine_state_from_loop(qwen_path):
+    async with serving(qwen_path) as ae:
+        callers: list[int] = []
+        real = ae.engine.stats
+
+        def spy():
+            callers.append(threading.get_ident())
+            return real()
+
+        ae.engine.stats = spy
+        loop_thread = threading.get_ident()
+        for _ in range(100):
+            assert ae.stats is not None
+        assert loop_thread not in callers
+        # The engine thread does call it (an engine command makes it publish). The result of a
+        # command reaches the loop before that batch's publish, so a second command is the
+        # barrier: the thread handles it only after the first iteration, publish included.
+        await within(10, ae.run_on_engine_thread(lambda engine: None))
+        await within(10, ae.run_on_engine_thread(lambda engine: None))
+        assert callers and loop_thread not in callers
+
+
+async def test_engine_info_keys(qwen_path):
+    async with serving(qwen_path) as ae:
+        info = ae.engine_info
+        expected = {f.name for f in dataclasses.fields(EngineConfig)} | {"kv_budget_bytes"}
+        assert set(info) == expected
+        assert info["kv_budget_bytes"] == ae.engine.kv_budget_bytes
+        assert info["dtype"] == str(ae.engine.config.dtype)
+        assert info["block_size"] == ae.engine.config.block_size
+        assert info["model"] == ae.engine.config.model
+        assert json.loads(json.dumps(info, allow_nan=False)) == info
+
+
+async def test_engine_info_is_a_copy(qwen_path):
+    async with serving(qwen_path) as ae:
+        ae.engine_info["block_size"] = -1
+        assert ae.engine_info["block_size"] == ae.engine.config.block_size

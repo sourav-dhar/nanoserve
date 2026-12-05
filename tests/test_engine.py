@@ -21,6 +21,7 @@ architectures. The tied tiny Gemma stays covered by the other tests (idle, drop,
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 
@@ -28,7 +29,8 @@ import pytest
 import torch
 
 from nanoserve.engine import llm_engine
-from nanoserve.engine.llm_engine import EngineError, LLMEngine
+from nanoserve.engine.llm_engine import EngineError, EngineStats, LLMEngine
+from nanoserve.scheduler import SequenceStatus
 from nanoserve.scheduler.scheduler import SchedulerOutput
 from tests.engine_helpers import (
     CHECKPOINT_SEED,
@@ -52,7 +54,7 @@ SPECIAL_IDS = {0, 1, 9, 11, 12, 13}  # decode to "" (the default special set of 
 
 @pytest.fixture(scope="module", params=["qwen3", "gemma3"])
 def arch_ckpt(request, tmp_path_factory):
-    """``(arch, path)`` of a tiny checkpoint written with ``CHECKPOINT_SEED`` and default EOS ids."""
+    """``(arch, path)`` of a tiny checkpoint written with ``CHECKPOINT_SEED``, default EOS ids."""
     arch = request.param
     path = write_tiny_engine_checkpoint(
         tmp_path_factory.mktemp(arch), arch=arch, seed=CHECKPOINT_SEED
@@ -187,6 +189,8 @@ def test_step_logs_python_ints_at_debug(arch_ckpt, caplog, monkeypatch):
         payload = json.loads(line.removeprefix("step "))
         assert not {"level", "event", "logger"} & payload.keys()
         assert "num_prefill" not in payload and "num_decode" not in payload
+        assert "num_discarded_tokens" in payload
+        assert type(payload["num_discarded_tokens"]) is int
         assert all(type(value) in (int, float) for value in payload.values())
 
     # At INFO nothing is logged, and the isEnabledFor guard means log_step is not even called
@@ -203,6 +207,118 @@ def test_step_logs_python_ints_at_debug(arch_ckpt, caplog, monkeypatch):
         engine.add_request(prompt_token_ids=GATE_PROMPT, sampling_params=greedy(3), request_id="r3")
         run_all(engine)
     assert len(calls) >= 3  # the spy is wired to the call the guard protects
+
+
+# --- stats -------------------------------------------------------------------------------------
+
+
+def test_stats_idle(arch_ckpt):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))
+    assert engine.step() == []
+    assert engine.step() == []  # idle steps run no model, so they are not counted
+    stats = engine.stats()
+    assert isinstance(stats, EngineStats)
+    assert stats.kv_blocks_total == 40
+    assert stats.kv_blocks_free == 40
+    assert stats.kv_pool_used == 0.0
+    assert stats.kv_slot_utilization is None
+    assert (stats.num_running, stats.num_waiting, stats.num_steps) == (0, 0, 0)
+    assert (stats.num_preemptions_total, stats.num_discarded_tokens_total) == (0, 0)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        stats.num_steps = 1  # type: ignore[misc]
+    assert stats.to_dict() == dataclasses.asdict(stats)
+    assert set(stats.to_dict()) == {f.name for f in dataclasses.fields(EngineStats)}
+
+
+def test_stats_track_blocks_and_steps(arch_ckpt):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path))
+    block_size = engine.config.block_size
+    for name, length in (("a", 5), ("b", 4)):
+        engine.add_request(
+            prompt_token_ids=random_token_ids(length, seed=3),
+            sampling_params=greedy(6, ignore_eos=True),
+            request_id=name,
+        )
+    assert engine.stats().num_waiting == 2
+    steps_run = 0
+    while engine.has_unfinished():
+        engine.step()
+        steps_run += 1
+        stats = engine.stats()
+        assert stats.num_steps == steps_run
+        assert stats.kv_blocks_total == engine.allocator.num_blocks
+        assert stats.kv_blocks_free == engine.allocator.num_free_blocks
+        assert stats.kv_pool_used == (stats.kv_blocks_total - stats.kv_blocks_free) / 40
+        assert (stats.num_running, stats.num_waiting) == (
+            engine.scheduler.num_running,
+            engine.scheduler.num_waiting,
+        )
+        live = [seq for seq in engine._seqs.values() if seq.block_table is not None]
+        if not live:
+            assert stats.kv_slot_utilization is None
+            continue
+        # Without prefix sharing every block belongs to one table, so allocated blocks (total
+        # minus free) is the sum of the table lengths.
+        allocated = sum(len(seq.block_table.blocks) for seq in live)
+        assert allocated == stats.kv_blocks_total - stats.kv_blocks_free
+        computed = sum(seq.num_computed_tokens for seq in live)
+        assert stats.kv_slot_utilization == computed / (allocated * block_size)
+        assert 0.0 < stats.kv_slot_utilization <= 1.0
+    assert steps_run > 3
+    assert engine.step() == []  # an idle step after the work is done changes nothing
+    final = engine.stats()
+    assert final.num_steps == steps_run
+    assert final.kv_blocks_free == final.kv_blocks_total
+    assert final.kv_slot_utilization is None
+
+
+def test_stats_totals_accumulate_preemptions(arch_ckpt):
+    _, path = arch_ckpt
+    engine = LLMEngine(tiny_config(path, num_kv_blocks=7, max_num_batched_tokens=16))
+    outputs: list[SchedulerOutput] = []
+    expected_discards: list[int] = []
+    real_schedule = engine.scheduler.schedule
+
+    def recording_schedule():
+        before = {seq: seq.num_computed_tokens for seq in engine.scheduler.running}
+        output = real_schedule()
+        outputs.append(output)
+        # An independent count: what each sequence that was running and is now preempted had.
+        expected_discards.append(
+            sum(n for seq, n in before.items() if seq.status is SequenceStatus.PREEMPTED)
+        )
+        return output
+
+    engine.scheduler.schedule = recording_schedule
+    for i in range(3):
+        engine.add_request(
+            prompt_token_ids=random_token_ids(5, seed=i),
+            sampling_params=greedy(8, ignore_eos=True),
+            request_id=f"r{i}",
+        )
+    seen_preemptions = 0
+    while engine.has_unfinished():
+        engine.step()
+        stats = engine.stats()
+        seen_preemptions = sum(o.num_preempted for o in outputs)
+        assert stats.num_preemptions_total == seen_preemptions
+        assert stats.num_discarded_tokens_total == sum(o.num_discarded_tokens for o in outputs)
+    assert seen_preemptions > 0  # the scenario must preempt, or the totals prove nothing
+    assert [o.num_discarded_tokens for o in outputs] == expected_discards
+    final = engine.stats()
+    assert final.num_discarded_tokens_total == sum(expected_discards) > 0
+    assert final.num_steps == sum(1 for o in outputs if not o.is_empty)
+    assert_drained(engine, pool=7)
+
+
+def test_kv_budget_bytes(arch_ckpt, monkeypatch):
+    _, path = arch_ckpt
+    assert LLMEngine(tiny_config(path)).kv_budget_bytes is None  # explicit pool: nothing sized
+    monkeypatch.setattr(llm_engine, "NON_CUDA_KV_BUDGET_BYTES", 1024**2)
+    engine = LLMEngine(tiny_config(path, num_kv_blocks=None))
+    assert engine.kv_budget_bytes == 1024**2
 
 
 # --- the two gates -----------------------------------------------------------------------------

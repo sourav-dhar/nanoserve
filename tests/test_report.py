@@ -1,0 +1,596 @@
+"""The results report: loading, rendering, and the cross-engine headline ratio (S09, Task 8)."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from bench.metrics import peak_throughput, throughput_at_slo
+from bench.report import ResultsError, headline_ratio, load_results, render_results
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURES = REPO / "tests" / "fixtures" / "bench"
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _ours() -> dict:
+    return _fixture("nanoserve_fixture.json")
+
+
+def _theirs() -> dict:
+    return _fixture("vllm_fixture.json")
+
+
+def _write(directory: Path, name: str, data: object) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _rederive_headline(data: dict) -> None:
+    """Set ``headline`` from ``points`` and ``slo``, as the sweep does, after a test edits them."""
+    data["headline"] = {
+        "throughput_at_slo": throughput_at_slo(data["points"], data["slo"]["ttft_ms"]),
+        "peak": peak_throughput(data["points"]),
+    }
+
+
+def _both(directory: Path) -> list[dict]:
+    _write(directory, "nanoserve_fixture.json", _ours())
+    _write(directory, "vllm_fixture.json", _theirs())
+    return load_results(directory)
+
+
+# --- rendering ------------------------------------------------------------------------------------
+
+
+def test_render_matches_expected_markdown():
+    expected = (FIXTURES / "expected_results.md").read_text(encoding="utf-8")
+    assert render_results(load_results(FIXTURES)) == expected
+
+
+def test_render_is_byte_identical_twice():
+    first = render_results(load_results(FIXTURES))
+    second = render_results(load_results(FIXTURES))
+    assert first == second
+    assert first.endswith("\n") and not first.endswith("\n\n")
+
+
+def test_none_renders_as_a_dash_never_the_word_none():
+    out = render_results(load_results(FIXTURES))
+    assert "None" not in out and "null" not in out
+    assert "| — | — | — | — |" in out  # the vLLM points have no KV fields
+
+
+def test_files_load_sorted_by_name_whatever_the_directory_order(tmp_path, monkeypatch):
+    for name in ("b.json", "c.json", "a.json"):
+        data = _ours()
+        data["model_label"] = f"model-{name}"
+        _write(tmp_path, name, data)
+    real_glob = Path.glob
+    # A directory listing in reverse name order: the loader must still sort by name.
+    monkeypatch.setattr(
+        Path, "glob", lambda self, pattern: iter(sorted(real_glob(self, pattern), reverse=True))
+    )
+    labels = [result["model_label"] for result in load_results(tmp_path)]
+    assert labels == ["model-a.json", "model-b.json", "model-c.json"]
+
+
+def test_empty_results_keep_the_placeholder_table(tmp_path):
+    out = render_results(load_results(tmp_path))
+    assert "| Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |" in out
+    assert "measure with the harness" in out
+    assert "`make bench` (see Benchmark it)" in out
+    assert load_results(tmp_path / "missing") == []
+
+
+def test_headline_sentence_needs_a_pair_and_vllm_row_is_a_placeholder(tmp_path):
+    _write(tmp_path, "nanoserve_fixture.json", _ours())
+    out = render_results(load_results(tmp_path))
+    assert "reached" not in out
+    row = next(line for line in out.splitlines() if line.startswith("| vLLM |"))
+    assert row.count("measure with the harness") == 3
+    assert row.endswith("| S11 (A100) |")
+
+
+def test_no_point_meets_slo_renders_words(tmp_path):
+    ours = _ours()
+    ours["slo"]["ttft_ms"] = 1.0  # no point is that fast
+    ours["headline"]["throughput_at_slo"] = None
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    _write(tmp_path, "vllm_fixture.json", _theirs())
+    out = render_results(load_results(tmp_path))
+    row = next(line for line in out.splitlines() if line.startswith("| nanoserve |"))
+    assert "no point met the SLO" in row
+    assert "reached" not in out  # no ratio without a headline
+
+
+def test_highest_rate_swept_when_no_higher_rate_exists(tmp_path):
+    ours = _ours()
+    ours["slo"]["ttft_ms"] = 10000.0  # every point qualifies, so the top rate is the headline
+    _rederive_headline(ours)
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(tmp_path))
+    assert "at inf req/s; highest rate swept" in out
+
+
+def test_pipes_are_escaped_in_every_cell(tmp_path):
+    ours = _ours()
+    ours["hardware"] = "GPU|X"
+    ours["model_label"] = "org|model"
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    row = next(
+        line
+        for line in render_results(load_results(tmp_path)).splitlines()
+        if line.startswith("| nanoserve |")
+    )
+    assert "GPU\\|X" in row and "org\\|model" in row
+    assert "GPU|X" not in row
+
+
+@pytest.mark.parametrize("field", ["hardware", "model_label", "engine"])
+def test_a_newline_in_a_cell_is_rejected(tmp_path, field):
+    ours = _ours()
+    ours[field] = "a\nb"
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    with pytest.raises(ResultsError, match="single line"):
+        render_results(load_results(tmp_path))
+
+
+# --- loading --------------------------------------------------------------------------------------
+
+
+def test_load_results_keeps_the_readme_sync_messages(tmp_path):
+    (tmp_path / "a.json").write_text("{nope", encoding="utf-8")
+    with pytest.raises(ResultsError, match="a.json is not readable JSON"):
+        load_results(tmp_path)
+    (tmp_path / "a.json").write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ResultsError, match="a.json must contain a JSON object"):
+        load_results(tmp_path)
+
+
+def test_bad_schema_names_the_file(tmp_path):
+    broken = _ours()
+    del broken["hardware"]
+    _write(tmp_path, "broken.json", broken)
+    with pytest.raises(ResultsError, match=r"broken\.json.*'hardware'"):
+        load_results(tmp_path)
+
+
+def test_bad_schema_names_a_missing_nested_key(tmp_path):
+    broken = _ours()
+    del broken["workload"]["name"]
+    _write(tmp_path, "broken.json", broken)
+    with pytest.raises(ResultsError, match=r"broken\.json.*'workload\.name'"):
+        load_results(tmp_path)
+
+
+def test_bad_schema_names_a_missing_point_key(tmp_path):
+    broken = _ours()
+    del broken["points"][2]["ttft_ms_p95"]
+    _write(tmp_path, "broken.json", broken)
+    with pytest.raises(ResultsError, match=r"broken\.json.*points\[2\]\.ttft_ms_p95"):
+        load_results(tmp_path)
+
+
+def test_other_schema_version_is_refused(tmp_path):
+    other = _ours()
+    other["schema_version"] = 2
+    _write(tmp_path, "future.json", other)
+    with pytest.raises(ResultsError, match=r"future\.json.*schema_version"):
+        load_results(tmp_path)
+
+
+def test_report_imports_no_torch():
+    result = subprocess.run(
+        [sys.executable, "-c", "import bench.report, sys; assert 'torch' not in sys.modules"],
+        check=False,
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+# --- the headline ratio ---------------------------------------------------------------------------
+
+
+def test_ratio_computed_when_comparable():
+    ratio, reason = headline_ratio(_ours(), _theirs())
+    assert ratio == pytest.approx(320.0 / 400.0)
+    assert reason == ""
+
+
+def test_ratio_uses_throughput_at_slo_not_peak():
+    # peak/peak would be 400 / 480; the headline is 320 / 400.
+    ratio, _ = headline_ratio(_ours(), _theirs())
+    assert ratio is not None and ratio != pytest.approx(400.0 / 480.0)
+
+
+def _change_hardware(d):
+    d["hardware"] = "Other GPU"
+
+
+def _change_workload(d):
+    d["workload"]["workload_sha256"] = "0" * 64
+
+
+def _change_slo(d):
+    d["slo"]["ttft_ms"] = 500.0
+
+
+def _change_request(d):
+    d["request"]["temperature"] = 0.7
+
+
+def _change_rates(d):
+    d["points"][0]["request_rate"] = 1.5
+
+
+def _change_seed(d):
+    d["seed"] = 1
+
+
+def _change_warmup(d):
+    d["warmup"] = 8
+
+
+def _change_label(d):
+    d["model_label"] = "other/model"
+
+
+def _change_dtype(d):
+    d["server"] = {"engine": {"dtype": "float16"}, "env": None}
+
+
+@pytest.mark.parametrize(
+    ("change", "name"),
+    [
+        (_change_hardware, "hardware"),
+        (_change_workload, "workload.workload_sha256"),
+        (_change_slo, "slo"),
+        (_change_request, "request"),
+        (_change_rates, "request rates"),
+        (_change_seed, "seed"),
+        (_change_warmup, "warmup"),
+        (_change_label, "model_label"),
+        (_change_dtype, "server.engine.dtype"),
+    ],
+)
+def test_ratio_refuses_mismatched_runs(change, name):
+    theirs = _theirs()
+    ours = _ours()
+    change(theirs)
+    ratio, reason = headline_ratio(ours, theirs)
+    assert ratio is None
+    assert name in reason
+
+
+def test_ratio_names_the_first_differing_field_in_the_stated_order():
+    theirs = _theirs()
+    _change_seed(theirs)
+    _change_workload(theirs)
+    _change_hardware(theirs)
+    ratio, reason = headline_ratio(_ours(), theirs)
+    assert ratio is None and "hardware" in reason
+    theirs["hardware"] = _ours()["hardware"]
+    _, reason = headline_ratio(_ours(), theirs)
+    assert "workload.workload_sha256" in reason
+
+
+def test_ratio_ignores_dtype_when_one_side_does_not_report_it():
+    ratio, _ = headline_ratio(_ours(), _theirs())  # the vLLM fixture has no engine block
+    assert ratio is not None
+
+
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+def test_ratio_is_none_with_a_reason_when_a_side_met_no_slo(side):
+    ours, theirs = _ours(), _theirs()
+    (ours if side == "ours" else theirs)["headline"]["throughput_at_slo"] = None
+    ratio, reason = headline_ratio(ours, theirs)
+    assert ratio is None
+    assert side in reason
+
+
+def test_ratio_is_none_when_the_other_side_has_zero_throughput():
+    theirs = _theirs()
+    theirs["headline"]["throughput_at_slo"]["output_throughput"] = 0.0
+    ratio, reason = headline_ratio(_ours(), theirs)
+    assert ratio is None and reason
+
+
+def test_the_rendered_sentence_uses_the_ratio_of_the_two_headlines(tmp_path):
+    results = _both(tmp_path)
+    out = render_results(results)
+    assert out.startswith(
+        "nanoserve reached 80.0% of vLLM's output throughput at equal p95 TTFT (both ≤ 2000 ms) "
+        "on Test GPU (fixture) / fixture/tiny-model.\n"
+    )
+
+
+def test_an_incomparable_pair_gets_no_sentence(tmp_path):
+    theirs = _theirs()
+    theirs["workload"]["workload_sha256"] = "f" * 64
+    _write(tmp_path, "nanoserve_fixture.json", _ours())
+    _write(tmp_path, "vllm_fixture.json", theirs)
+    out = render_results(load_results(tmp_path))
+    assert "reached" not in out
+    assert "| vLLM |" in out  # the row is still listed
+
+
+# --- review fixes ---------------------------------------------------------------------------------
+
+
+def _bracket_row(directory: Path, ours: dict) -> str:
+    _write(directory, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(directory))
+    return next(line for line in out.splitlines() if line.startswith("| nanoserve |"))
+
+
+def test_bracket_says_failed_requests_when_the_next_rate_had_failures(tmp_path):
+    ours = _ours()
+    ours["points"][3]["num_failed"] = 2
+    _rederive_headline(ours)
+    row = _bracket_row(tmp_path, ours)
+    assert "at 4 req/s; inf req/s had failed requests" in row
+    assert "exceeded" not in row
+
+
+def test_bracket_says_exceeded_ttft_when_the_next_rate_had_no_failures(tmp_path):
+    row = _bracket_row(tmp_path, _ours())
+    assert "at 4 req/s; inf req/s exceeded p95 TTFT ≤ 2000 ms" in row
+    assert "failed" not in row
+
+
+def test_rates_and_slo_never_use_exponent_form(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"]["request_rate"] = 1e6
+    ours["headline"]["throughput_at_slo"]["next_rate"] = 1234567.5
+    ours["slo"]["ttft_ms"] = 1e6
+    row = next(
+        line for line in render_results([ours]).splitlines() if line.startswith("| nanoserve |")
+    )
+    assert "at 1000000 req/s; 1234567.5 req/s exceeded p95 TTFT ≤ 1000000 ms" in row
+    assert "e+" not in row
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("slo",), []),
+        (("workload",), "sharegpt"),
+        (("server",), 3),
+        (("headline",), None),
+        (("headline", "throughput_at_slo"), 320.0),
+        (("headline", "peak"), "400"),
+    ],
+)
+def test_a_wrong_type_is_a_results_error_not_a_traceback(tmp_path, path, value):
+    broken = _ours()
+    target = broken
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    _write(tmp_path, "broken.json", broken)
+    with pytest.raises(ResultsError, match=r"broken\.json"):
+        render_results(load_results(tmp_path))
+
+
+def test_stamp_keeps_the_engine_parts_when_env_is_null(tmp_path):
+    ours = _ours()
+    ours["server"]["env"] = None
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(tmp_path))
+    assert (
+        "Stamp: device cuda; dtype torch.bfloat16; num_kv_blocks 256; kv_budget_bytes 1073741824."
+    ) in out
+
+
+def test_stamp_says_not_reported_when_the_server_gave_nothing(tmp_path):
+    ours = _ours()
+    ours["server"] = {"engine": None, "env": None}
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    assert "Stamp: not reported by the server." in render_results(load_results(tmp_path))
+
+
+def test_summary_text_is_html_escaped(tmp_path):
+    ours = _ours()
+    ours["model_label"] = "org/<b>model</b> & co"
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(tmp_path))
+    summary = next(line for line in out.splitlines() if line.startswith("<summary>"))
+    assert "&lt;b&gt;model&lt;/b&gt; &amp; co" in summary
+    assert "<b>" not in summary
+
+
+_ORDER = [
+    ("hardware", _change_hardware),
+    ("workload.workload_sha256", _change_workload),
+    ("slo", _change_slo),
+    ("request", _change_request),
+    ("request rates", _change_rates),
+    ("seed", _change_seed),
+    ("warmup", _change_warmup),
+    ("model_label", _change_label),
+    ("server.engine.dtype", _change_dtype),
+]
+
+
+@pytest.mark.parametrize("index", range(len(_ORDER) - 1))
+def test_the_comparison_order_is_pinned(index):
+    (first, change_first), (_, change_second) = _ORDER[index], _ORDER[index + 1]
+    theirs = _theirs()
+    change_second(theirs)
+    change_first(theirs)
+    ratio, reason = headline_ratio(_ours(), theirs)
+    assert ratio is None
+    assert reason.startswith(first)
+
+
+def _kv_cells(markdown: str, rate: str) -> list[str]:
+    """The ``KV pool used`` and ``KV slot utilisation`` cells of the sweep row at ``rate``."""
+    row = next(line for line in markdown.splitlines() if line.startswith(f"| {rate} | "))
+    cells = [cell.strip() for cell in row.strip("|").split("|")]
+    return cells[8:10]
+
+
+@pytest.mark.parametrize(
+    ("samples", "shown"),
+    [(0, False), (1, False), (2, False), (3, True), (40, True)],
+)
+def test_kv_columns_need_three_health_samples(tmp_path, samples, shown):
+    """The first poll lands before any admission, so a short point would read as idle."""
+    data = _ours()
+    point = data["points"][0]
+    point["health_samples"] = samples
+    point["kv_pool_used_max"], point["kv_slot_utilization_max"] = 0.125, 0.5
+    _write(tmp_path, "nanoserve_fixture.json", data)
+    cells = _kv_cells(render_results(load_results(tmp_path)), "1")
+    assert cells == (["12.5", "50.0"] if shown else ["—", "—"])
+
+
+# --- the second review (PR 56) --------------------------------------------------------------------
+
+
+def _text_of(directory: Path, data: dict) -> str:
+    _write(directory, "nanoserve_fixture.json", data)
+    return render_results(load_results(directory))
+
+
+def test_an_unverified_workload_is_shown_as_such(tmp_path):
+    ours = _ours()
+    ours["workload"].update({"verified": False, "file_name": "tiny.json", "revision": None})
+    row = _bracket_row(tmp_path, ours)
+    assert "sharegpt (unverified file), 16 requests per point" in row
+
+
+@pytest.mark.parametrize("verified", [True, None])
+def test_a_verified_or_older_workload_is_not_flagged(tmp_path, verified):
+    ours = _ours()
+    if verified is not None:
+        ours["workload"]["verified"] = verified
+    assert "unverified" not in _text_of(tmp_path, ours)
+
+
+@pytest.mark.parametrize("ours_hw", ["unknown", None])
+@pytest.mark.parametrize("side", ["ours", "theirs", "both"])
+def test_ratio_refuses_unknown_hardware(ours_hw, side):
+    ours, theirs = _ours(), _theirs()
+    if side in ("ours", "both"):
+        ours["hardware"] = ours_hw
+    if side in ("theirs", "both"):
+        theirs["hardware"] = ours_hw
+    ratio, reason = headline_ratio(ours, theirs)
+    assert ratio is None
+    assert reason == "hardware is unknown"
+
+
+def test_two_unknown_hardware_labels_are_not_a_match():
+    ours, theirs = _ours(), _theirs()
+    ours["hardware"] = theirs["hardware"] = "unknown"
+    assert headline_ratio(ours, theirs) == (None, "hardware is unknown")
+
+
+def test_no_failures_line_when_every_request_succeeded(tmp_path):
+    assert "Failures:" not in _text_of(tmp_path, _ours())
+
+
+def test_failures_are_listed_under_the_sweep_table(tmp_path):
+    ours = _ours()
+    ours["points"][2].update({"num_failed": 3, "failure_reasons": {"no usage": 1, "timeout": 2}})
+    ours["points"][3].update({"num_failed": 1, "failure_reasons": {"HTTP 500": 1}})
+    _rederive_headline(ours)
+    out = _text_of(tmp_path, ours)
+    assert (
+        "\nFailures: 4 req/s: no usage ×1, timeout ×2; inf req/s: HTTP 500 ×1\n\n</details>" in out
+    )
+    assert out.count("Failures:") == 1
+
+
+def test_a_failure_reason_stays_on_one_line_and_is_escaped(tmp_path):
+    ours = _ours()
+    ours["points"][3].update({"num_failed": 1, "failure_reasons": {"bad\n<b>x</b>": 1}})
+    _rederive_headline(ours)
+    line = next(
+        line for line in _text_of(tmp_path, ours).splitlines() if line.startswith("Failures:")
+    )
+    assert line == "Failures: inf req/s: bad &lt;b&gt;x&lt;/b&gt; ×1"
+
+
+def test_the_stamp_shows_the_engine_device_and_labels_the_gpu(tmp_path):
+    out = _text_of(tmp_path, _ours())
+    assert (
+        "Stamp: device cuda; GPU Test GPU (fixture); torch 0.0.0+fixture; "
+        "nanoserve commit 0123456789ab; dtype torch.bfloat16; "
+        "num_kv_blocks 256; kv_budget_bytes 1073741824."
+    ) in out
+
+
+def test_a_cpu_run_names_the_chip_as_a_chip_not_as_the_device(tmp_path):
+    ours = _ours()
+    ours["server"]["engine"]["device"] = "cpu"
+    ours["server"]["env"].update({"gpu_name": None, "chip": "Apple M6"})
+    out = _text_of(tmp_path, ours)
+    assert "Stamp: device cpu; chip Apple M6; torch" in out
+    assert "device Apple" not in out
+
+
+def test_the_placeholder_points_the_vllm_row_at_s11(tmp_path):
+    out = render_results(load_results(tmp_path))
+    nanoserve = next(line for line in out.splitlines() if line.startswith("| nanoserve |"))
+    vllm = next(line for line in out.splitlines() if line.startswith("| vLLM |"))
+    assert nanoserve.endswith("| `make bench` (see Benchmark it) |")
+    assert vllm.endswith("| S11 (A100) |")
+    assert "make bench" not in vllm
+
+
+def test_a_stored_headline_that_differs_from_the_points_is_refused(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"]["output_throughput"] = 999.0
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline\.throughput_at_slo"):
+        load_results(tmp_path)
+
+
+def test_a_stored_peak_that_differs_from_the_points_is_refused(tmp_path):
+    ours = _ours()
+    ours["headline"]["peak"]["request_rate"] = 4.0
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline\.peak"):
+        load_results(tmp_path)
+
+
+def test_a_headline_of_none_with_a_qualifying_point_is_refused(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"] = None
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline\.throughput_at_slo"):
+        load_results(tmp_path)
+
+
+def test_a_slo_edit_that_changes_the_headline_is_refused(tmp_path):
+    ours = _ours()
+    ours["slo"]["ttft_ms"] = 100.0
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json.*headline"):
+        load_results(tmp_path)
+
+
+def test_a_headline_off_by_less_than_the_rounding_is_accepted(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"]["output_throughput"] = 320.0001
+    _write(tmp_path, "edited.json", ours)
+    assert load_results(tmp_path)
+
+
+def test_points_that_cannot_be_ranked_are_a_results_error(tmp_path):
+    ours = _ours()
+    ours["points"][0]["ttft_ms_p95"] = "fast"
+    _write(tmp_path, "edited.json", ours)
+    with pytest.raises(ResultsError, match=r"edited\.json"):
+        load_results(tmp_path)

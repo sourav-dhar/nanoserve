@@ -29,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections.abc import Sequence as Seq
+from dataclasses import dataclass
 
 import torch
 
@@ -44,6 +45,34 @@ from nanoserve.utils.logging import get_logger, log_json, log_step
 
 NON_CUDA_KV_BUDGET_BYTES = 2 * 1024**3
 """KV budget on MPS and CPU, where free memory cannot be read reliably (read at call time)."""
+
+
+@dataclass(frozen=True)
+class EngineStats:
+    """A snapshot of the engine's KV pool and queues, taken between steps.
+
+    ``kv_pool_used`` is the share of the pool that is allocated, ``(total - free) / total``.
+    ``kv_slot_utilization`` is the fraction of allocated KV slots that hold live tokens: the
+    sum of ``num_computed_tokens`` over the sequences that hold a block table, divided by
+    allocated blocks times ``block_size``; ``None`` when no block is allocated.
+    ``num_steps`` counts ``step()`` calls that ran the model. The last two fields are totals
+    since the engine started: sequences evicted, and the KV tokens they had computed, which
+    the recompute rebuilds.
+    """
+
+    kv_blocks_total: int
+    kv_blocks_free: int
+    kv_pool_used: float
+    kv_slot_utilization: float | None
+    num_running: int
+    num_waiting: int
+    num_steps: int
+    num_preemptions_total: int
+    num_discarded_tokens_total: int
+
+    def to_dict(self) -> dict[str, int | float | None]:
+        """The fields as a plain dict (``kv_slot_utilization`` is ``None`` with no allocation)."""
+        return dataclasses.asdict(self)
 
 
 class EngineError(RuntimeError):
@@ -192,6 +221,10 @@ class LLMEngine:
         self.output_processor = OutputProcessor(self.tokenizer, self.eos_token_ids)
         self.generators = EngineGenerators(config.seed, config.device)
         self._seqs: dict[str, Sequence] = {}
+        self.kv_budget_bytes: int | None = kv_budget_bytes  # None: num_kv_blocks was explicit
+        self._num_steps = 0
+        self._num_preemptions_total = 0
+        self._num_discarded_tokens_total = 0
 
         log_json(
             self.logger,
@@ -268,6 +301,35 @@ class LLMEngine:
         """Whether any request is still queued or running."""
         return self.scheduler.has_unfinished()
 
+    def stats(self) -> EngineStats:
+        """Snapshot the pool, the queues and the cumulative counters (engine thread only).
+
+        Call it between steps. Allocated blocks are ``total - free``; no block is shared
+        between tables in this engine, so that equals the sum of the live tables' lengths.
+        Only running sequences hold a table (admission creates it, ``_preempt`` and
+        ``free_finished`` drop it), so the sum goes over ``scheduler.running``.
+        """
+        total = self.allocator.num_blocks
+        free = self.allocator.num_free_blocks
+        allocated = total - free
+        utilization: float | None = None
+        if allocated > 0:
+            # Prefix sharing (a later session) would make ``total - free`` differ from the sum of
+            # the table lengths, so this formula must become refcount-aware then.
+            computed = sum(seq.num_computed_tokens for seq in self.scheduler.running)
+            utilization = computed / (allocated * self.config.block_size)
+        return EngineStats(
+            kv_blocks_total=total,
+            kv_blocks_free=free,
+            kv_pool_used=allocated / total,
+            kv_slot_utilization=utilization,
+            num_running=self.scheduler.num_running,
+            num_waiting=self.scheduler.num_waiting,
+            num_steps=self._num_steps,
+            num_preemptions_total=self._num_preemptions_total,
+            num_discarded_tokens_total=self._num_discarded_tokens_total,
+        )
+
     def _fail_nonfinite_rows(
         self, rows: list[Sequence], logits: torch.Tensor
     ) -> tuple[list[Sequence], list[int], dict[str, RequestOutput]] | None:
@@ -325,6 +387,8 @@ class LLMEngine:
         reusable.
         """
         scheduler_output = self.scheduler.schedule()
+        self._num_preemptions_total += scheduler_output.num_preempted
+        self._num_discarded_tokens_total += scheduler_output.num_discarded_tokens
         if scheduler_output.is_empty:
             if self.scheduler.has_unfinished():
                 raise EngineError(
@@ -333,6 +397,7 @@ class LLMEngine:
                 )
             return []
         scheduled = scheduler_output.scheduled
+        self._num_steps += 1
 
         # The runner reads will_sample_this_step() itself, before anything advances.
         result = self.runner.execute(scheduled)
@@ -379,6 +444,7 @@ class LLMEngine:
                 num_sampled=len(rows),
                 num_finished=sum(1 for output in outputs if output.finished),
                 num_preempted=int(scheduler_output.num_preempted),
+                num_discarded_tokens=int(scheduler_output.num_discarded_tokens),
                 num_waiting=self.scheduler.num_waiting,
                 num_running=self.scheduler.num_running,
                 num_free_blocks=self.allocator.num_free_blocks,
@@ -461,8 +527,9 @@ class LLM:
         passed to the engine as they are (no second BOS). ``chat_template_kwargs`` (for example
         ``{"enable_thinking": False}``) goes to the template for every chat of the batch. A
         tokenizer without a chat template, or a ``chat_template_kwargs`` that is not a dict or
-        has a non-string key or names a reserved key (``nanoserve.tokenizer.RESERVED_TEMPLATE_KWARGS``),
-        raises ``ValueError`` before anything is queued.
+        has a non-string key or names a reserved key
+        (``nanoserve.tokenizer.RESERVED_TEMPLATE_KWARGS``), raises ``ValueError`` before anything
+        is queued.
         """
         params = self._params_per_prompt(len(messages_list), sampling_params)
         tokenizer = self.engine.tokenizer
