@@ -1,0 +1,210 @@
+"""Golden greedy token ids of the real models (Qwen3-0.6B, Gemma 3 1B) on CPU and MPS.
+
+The ids live in ``tests/golden/<model>.<device>.<dtype>.json`` and are recorded by
+``scripts/record_golden.py`` (regenerated only on purpose). They are exact only on the machine and
+the torch and transformers versions named in each file's ``machine_note``: another machine or
+version that changes an id means re-record, not loosen. Each pair's cases ran in ONE engine
+together, so the tests run them together as well (MPS BF16 depends on the batch).
+
+Real-model tests carry ``parity`` and run with ``make test-golden``; a missing checkpoint or
+golden file is a setup ERROR with the command, never a skip. MPS cases carry ``mps`` and pass
+``device="mps"`` explicitly. ``test_golden_files_cover_every_case`` reads the JSON files only,
+has no ``parity`` marker and is the one golden test that runs in CI.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+from pathlib import Path
+
+import pytest
+import torch
+
+from nanoserve.config import EngineConfig, default_dtype
+from nanoserve.model.loader import load_config
+from nanoserve.tokenizer import Tokenizer
+from scripts.record_golden import (
+    MIN_HF_MATCH,
+    case_specs,
+    golden_path,
+    hf_greedy_ids,
+    run_engine,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+QWEN = "Qwen/Qwen3-0.6B"
+GEMMA = "google/gemma-3-1b-it"
+DTYPE_OF = {"cpu": "float32", "mps": "bfloat16"}  # default_dtype(device) on the Mac
+PAIRS = [
+    pytest.param(QWEN, "cpu", id="qwen3-cpu"),
+    pytest.param(QWEN, "mps", id="qwen3-mps", marks=pytest.mark.mps),
+    pytest.param(GEMMA, "cpu", id="gemma3-cpu"),
+    pytest.param(GEMMA, "mps", id="gemma3-mps", marks=pytest.mark.mps),
+]
+SCHEMA_KEYS = {
+    "model",
+    "device",
+    "dtype",
+    "torch",
+    "transformers",
+    "machine_note",
+    "max_tokens",
+    "engine",
+    "batch",
+    "hf_match_len",
+    "cases",
+}
+ENGINE_KEYS = {"block_size", "max_num_batched_tokens", "num_kv_blocks", "seed"}
+CASE_KEYS = {"name", "max_tokens", "prompt_token_ids", "output_token_ids", "finish_reason"}
+RECORD = "uv run python scripts/record_golden.py --model {model} --device {device}"
+
+
+def checkpoint(model: str) -> str:
+    """The checkpoint directory under ``$MODEL_DIR`` (else ``<repo>/models``); a missing one
+    fails the test as a setup error."""
+    model_dir = os.environ.get("MODEL_DIR") or str(REPO_ROOT / "models")
+    path = os.path.join(model_dir, model.replace("/", "__"))
+    if not os.path.isfile(os.path.join(path, "model.safetensors")):
+        gated = model == GEMMA
+        command = "uv run --env-file .env python" if gated else "uv run python"
+        pytest.fail(
+            f"the real {model} weights are missing: expected {path}/model.safetensors. "
+            f"Download them with: {command} scripts/download_model.py --model {model} "
+            f"--model-dir {model_dir}.",
+            pytrace=False,
+        )
+    return path
+
+
+def read_golden(model: str, device: str) -> dict:
+    path = golden_path(model, device, DTYPE_OF[device])
+    if not path.is_file():
+        pytest.fail(
+            f"the golden file {path} is missing. Record it with: "
+            + RECORD.format(model=model, device=device),
+            pytrace=False,
+        )
+    return json.loads(path.read_text())
+
+
+def engine_config(model: str, device: str, golden: dict) -> EngineConfig:
+    """The recorded configuration: the stored engine fields, with the device explicit."""
+    dtype = getattr(torch, golden["dtype"])
+    assert dtype == default_dtype(device), "the file's dtype is not this device's default dtype"
+    return EngineConfig(model=checkpoint(model), device=device, dtype=dtype, **golden["engine"])
+
+
+@functools.cache
+def engine_run(model: str, device: str) -> list[tuple[list[int], str | None]]:
+    """The recorded batch run on the stored prompt ids (once per pair, shared by the tests)."""
+    golden = read_golden(model, device)
+    cases = golden["cases"]
+    return run_engine(
+        engine_config(model, device, golden),
+        [case["prompt_token_ids"] for case in cases],
+        [case["max_tokens"] for case in cases],
+    )
+
+
+@pytest.mark.parity
+@pytest.mark.parametrize(("model", "device"), PAIRS)
+def test_golden_ids_match(model, device):
+    golden = read_golden(model, device)
+    tokenizer = Tokenizer(checkpoint(model))
+    note = f" (recorded on: {golden['machine_note']})"
+    for case in golden["cases"]:  # the tokenizer must not have drifted
+        if "messages" in case:
+            ids = tokenizer.apply_chat_template(case["messages"])
+        else:
+            ids = tokenizer.encode(case["prompt_text"])
+        assert ids == case["prompt_token_ids"], f"{case['name']}: prompt ids changed"
+    for case, (ids, reason) in zip(golden["cases"], engine_run(model, device), strict=True):
+        assert ids == case["output_token_ids"], f"{case['name']}: output ids differ{note}"
+        assert reason == case["finish_reason"], f"{case['name']}: finish_reason {reason}{note}"
+
+
+@pytest.mark.parity
+@pytest.mark.parametrize(("model", "device"), PAIRS)
+def test_chat_case_stops_on_an_eos_id(model, device):
+    golden = read_golden(model, device)
+    path = checkpoint(model)
+    eos = load_config(path).eos_token_ids
+    index = next(i for i, case in enumerate(golden["cases"]) if case["name"] == "chat")
+    stored = golden["cases"][index]
+    # The stored case and a fresh engine run must both end on an EOS id with reason "stop".
+    for what, ids, reason in (
+        ("stored", stored["output_token_ids"], stored["finish_reason"]),
+        ("engine", *engine_run(model, device)[index]),
+    ):
+        assert reason == "stop", f"{what}: finish_reason {reason}"
+        assert ids[-1] in eos, f"{what}: the last id {ids[-1]} is not an EOS id"
+        assert not set(ids[:-1]) & set(eos), f"{what}: an EOS id appears before the last token"
+        if model == GEMMA:  # the id that is neither the first of the list nor the tokenizer's EOS
+            assert ids[-1] == 106
+            assert ids[-1] != eos[0]
+            assert ids[-1] != Tokenizer(path).eos_token_id
+
+
+@pytest.mark.parity
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_gemma_prompts_have_one_bos(device):
+    """The stored ids of the text and chat cases start with exactly one BOS (reads the file only,
+    so no device is touched)."""
+    golden = read_golden(GEMMA, device)
+    bos = Tokenizer(checkpoint(GEMMA)).hf.bos_token_id
+    assert bos == 2
+    for case in golden["cases"]:
+        ids = case["prompt_token_ids"]
+        assert ids[0] == bos and ids.count(bos) == 1, f"{case['name']}: BOS not exactly once"
+
+
+@pytest.mark.parity
+@pytest.mark.parametrize("model", [QWEN, GEMMA], ids=["qwen3", "gemma3"])
+def test_engine_matches_hf_greedy_fp32_cpu(model):
+    """The engine against HF ``generate`` (float32, CPU, KV cache) on the first ``hf_match_len``
+    ids of every case: the independent oracle for the stored CPU ids."""
+    golden = read_golden(model, "cpu")
+    length = golden["hf_match_len"]
+    assert isinstance(length, int) and length >= MIN_HF_MATCH
+    cases = golden["cases"]
+    hf = hf_greedy_ids(
+        checkpoint(model),
+        [case["prompt_token_ids"] for case in cases],
+        [case["max_tokens"] for case in cases],
+    )
+    for case, (ids, _), hf_ids in zip(cases, engine_run(model, "cpu"), hf, strict=True):
+        assert ids[:length] == hf_ids[:length], f"{case['name']}: engine differs from HF"
+
+
+def test_golden_files_cover_every_case():
+    """CI-safe: the four files exist, parse, hold the schema, and cover every case."""
+    for model in (QWEN, GEMMA):
+        specs = case_specs(model)
+        for device, dtype in DTYPE_OF.items():
+            path = golden_path(model, device, dtype)
+            assert path.is_file(), f"{path} is missing; record it with " + RECORD.format(
+                model=model, device=device
+            )
+            golden = json.loads(path.read_text())
+            assert set(golden) == SCHEMA_KEYS, path.name
+            assert (golden["model"], golden["device"], golden["dtype"]) == (model, device, dtype)
+            assert golden["batch"] == "all cases submitted together"
+            assert golden["machine_note"] and golden["torch"] and golden["transformers"]
+            assert set(golden["engine"]) == ENGINE_KEYS
+            if device == "cpu":
+                assert golden["hf_match_len"] >= MIN_HF_MATCH
+            else:
+                assert golden["hf_match_len"] is None
+            assert [c["name"] for c in golden["cases"]] == [s["name"] for s in specs]
+            for case, spec in zip(golden["cases"], specs, strict=True):
+                assert CASE_KEYS <= set(case), (path.name, case["name"])
+                for key in ("messages", "prompt_text"):
+                    assert case.get(key) == spec.get(key), (path.name, case["name"], key)
+                assert case["max_tokens"] == spec["max_tokens"]
+                assert case["prompt_token_ids"] and case["output_token_ids"]
+                assert case["finish_reason"] in ("stop", "length")
+                assert len(case["output_token_ids"]) <= case["max_tokens"]
+                if case["finish_reason"] == "length":
+                    assert len(case["output_token_ids"]) == case["max_tokens"]

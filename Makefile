@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps test-parity readme readme-check secrets check
+.PHONY: lint test test-mps test-parity test-golden readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -18,6 +18,12 @@ test-mps:
 #   uv run --env-file .env python scripts/download_model.py --model google/gemma-3-1b-it
 test-parity:
 	uv run pytest -m "parity and not cuda" -rs tests/test_parity.py
+
+# Golden greedy ids of both real models on CPU and MPS (tests/golden/*.json). Needs the same
+# weights as test-parity. Regenerate only on purpose, one pair at a time:
+#   uv run python scripts/record_golden.py --model Qwen/Qwen3-0.6B --device cpu
+test-golden:
+	uv run pytest -m "parity and not cuda" -rs tests/test_golden.py
 
 readme:
 	uv run python scripts/readme_sync.py
