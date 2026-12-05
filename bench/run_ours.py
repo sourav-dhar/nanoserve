@@ -53,6 +53,8 @@ KILL_GRACE_S = 30.0
 STARTUP_POLL_S = 0.5
 # Signals that stop a ``--serve`` run; the exit code is 128 plus the number, as a shell reports it.
 HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+# SIGINT is not handled here (it already raises KeyboardInterrupt) but is blocked in teardown too.
+STOP_SIGNALS = (*HANDLED_SIGNALS, signal.SIGINT)
 # Where a result that could not be written is saved (ignored by git).
 FAILED_DIR = Path("artifacts/bench")
 
@@ -76,8 +78,31 @@ def port_in_use(port: int) -> bool:
 
 
 def _signal_group(pid: int, sig: signal.Signals) -> None:
-    with contextlib.suppress(ProcessLookupError):
+    # ProcessLookupError: no member is left. PermissionError: on macOS ``killpg`` on a group
+    # whose only member is an unreaped zombie is EPERM; either way there is nothing to signal.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, sig)
+
+
+@contextlib.contextmanager
+def _stop_signals_held() -> Iterator[None]:
+    """Hold the stop signals for the block and drop the ones that arrived during it.
+
+    They are blocked, so none can interrupt the block. Their handlers are set to ignore just
+    before the mask is restored, so a signal that arrived is discarded instead of raising
+    ``SystemExit`` out of the finished teardown: the run is already stopping.
+    """
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        yield
+    finally:
+        previous_handlers: dict[int, Any] = {}
+        for sig in STOP_SIGNALS:
+            with contextlib.suppress(ValueError):  # not the main thread: no handlers to swap
+                previous_handlers[sig] = signal.signal(sig, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
 
 def stop_server(proc: subprocess.Popen) -> None:
@@ -85,18 +110,28 @@ def stop_server(proc: subprocess.Popen) -> None:
 
     The group is signalled, not just the child, so a process the server started (a uvicorn
     worker, a compile helper) cannot outlive it. The SIGKILL goes to the group even when the
-    leader exited on SIGTERM, because a member may have ignored it.
+    leader exited on SIGTERM, because a member may have ignored it. The stop signals are blocked
+    for the whole teardown, so a second SIGTERM, SIGHUP or SIGINT cannot cut the wait short and
+    skip the SIGKILL; a signal that arrived meanwhile is dropped when the teardown is done.
     """
-    _signal_group(proc.pid, signal.SIGTERM)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(KILL_GRACE_S)
-    _signal_group(proc.pid, signal.SIGKILL)
-    proc.wait()
+    with _stop_signals_held():
+        _signal_group(proc.pid, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(KILL_GRACE_S)
+        _signal_group(proc.pid, signal.SIGKILL)
+        proc.wait()
 
 
 @contextlib.contextmanager
 def start_server(model_id: str, port: int, log_path: Path) -> Iterator[subprocess.Popen]:
-    """Start the server as a child in its own session; stop its whole group on exit."""
+    """Start the server as a child in its own session; stop its whole group on exit.
+
+    A stop signal that arrives between the spawn and the ``try`` that guarantees the teardown is
+    held back and re-raised inside that ``try``, so it cannot leak the child. The signals are
+    held by swapping their handlers for a recorder, not by blocking them with
+    ``pthread_sigmask``: a blocked mask is inherited across ``exec``, and the server would then
+    ignore the SIGTERM that stops it.
+    """
     env = {
         **os.environ,
         "MODEL_ID": model_id,
@@ -104,16 +139,34 @@ def start_server(model_id: str, port: int, log_path: Path) -> Iterator[subproces
         "PORT": str(port),
         "PYTHONUNBUFFERED": "1",
     }
-    with open(log_path, "wb") as log:
-        proc = subprocess.Popen(
-            SERVER_ARGV,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+    held: list[int] = []
+    handlers: dict[int, Any] = {}
+    for sig in STOP_SIGNALS:
+        with contextlib.suppress(ValueError):  # not the main thread: nothing to hold back
+            handlers[sig] = signal.signal(sig, lambda signum, frame: held.append(signum))
+
+    def release() -> None:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+        handlers.clear()
+        for signum in held:
+            signal.raise_signal(signum)  # the restored handler raises, inside the ``try``
+
     try:
+        with open(log_path, "wb") as log:
+            proc = subprocess.Popen(
+                SERVER_ARGV,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+    except BaseException:
+        release()
+        raise
+    try:
+        release()
         yield proc
     finally:
         stop_server(proc)
@@ -219,6 +272,8 @@ def validate_settings(args: argparse.Namespace) -> None:
     positive("--slo-tpot-ms", args.slo_tpot_ms)
     positive("--request-timeout", args.request_timeout)
     positive("--health-interval", args.health_interval)
+    if math.isnan(args.startup_timeout) or args.startup_timeout <= 0:
+        raise ValueError(f"--startup-timeout must be positive, got {args.startup_timeout:g}")
     if not (math.isfinite(args.temperature) and args.temperature >= 0):
         raise ValueError(f"--temperature must be 0 or more and finite, got {args.temperature:g}")
 
@@ -296,7 +351,15 @@ async def sweep_and_write(
     try:
         written = write_results(result, args.out_dir, overwrite=args.overwrite)
     except (ValueError, OSError) as error:
-        dumped = dump_failed_result(result)
+        try:
+            dumped = dump_failed_result(result)
+        except OSError as dump_error:
+            print(
+                f"error: could not write the results ({error}) and could not save them either "
+                f"({dump_error})",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"error: could not write the results ({error}); saved them to {dumped}", file=sys.stderr
         )

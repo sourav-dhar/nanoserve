@@ -9,6 +9,7 @@ One test runs the whole thing on the real tiny model on CPU, in its own process 
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import math
@@ -725,7 +726,7 @@ def test_run_ours_serve_tiny_end_to_end(tmp_path):
         server_pid = server_pid or parse_server_pid(log_path.read_text())
         for group in (proc.pid, server_pid):
             if group:
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(group, signal.SIGKILL)
         proc.wait()
     files = list(out_dir.glob("*.json"))
@@ -749,9 +750,11 @@ def test_run_ours_serve_tiny_end_to_end(tmp_path):
 
 DRIVER = textwrap.dedent(
     """
-    import asyncio, sys
+    import asyncio, os, sys
     from bench import run_ours
 
+    if os.environ.get("DRIVER_KILL_GRACE"):
+        run_ours.KILL_GRACE_S = float(os.environ["DRIVER_KILL_GRACE"])
     run_ours.SERVER_ARGV = [sys.executable, sys.argv[1]]
     run_ours.tokenizer_encoder = lambda model: str.split
 
@@ -801,11 +804,86 @@ def test_a_signal_to_run_ours_stops_the_server_it_started(tmp_path, sig):
             os.killpg(proc.pid, signal.SIGKILL)
         if pidfile.exists():
             for pid in json.loads(pidfile.read_text()).values():
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(pid, signal.SIGKILL)  # the server leads its own group
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
         proc.wait()
+
+
+@pytest.mark.parametrize(
+    "signals",
+    [(signal.SIGTERM, signal.SIGTERM), (signal.SIGHUP, signal.SIGINT)],
+    ids=["term-term", "hup-int"],
+)
+def test_a_second_signal_during_teardown_still_kills_the_server(tmp_path, signals):
+    """A server that ignores SIGTERM is killed after the grace, however many signals arrive."""
+    (tmp_path / "fake_server.py").write_text(FAKE_SERVER)
+    (tmp_path / "driver.py").write_text(DRIVER)
+    pidfile = tmp_path / "pids.json"
+    env = {
+        **os.environ,
+        "FAKE_PIDFILE": str(pidfile),
+        "FAKE_IGNORE_TERM": "1",
+        "DRIVER_KILL_GRACE": "3",
+    }
+    out_path = tmp_path / "driver.out"
+    with open(out_path, "w") as stdout:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(tmp_path / "driver.py"),
+                str(tmp_path / "fake_server.py"),
+                *cli(tmp_path, "--serve", "m"),
+            ],
+            cwd=ROOT,
+            env=env,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + 60
+        while "SWEEP STARTED" not in out_path.read_text():
+            assert proc.poll() is None and time.monotonic() < deadline, out_path.read_text()
+            time.sleep(0.1)
+        proc.send_signal(signals[0])
+        time.sleep(1.0)  # teardown has started: the server ignored SIGTERM and is being waited for
+        assert proc.poll() is None
+        proc.send_signal(signals[1])
+        proc.wait(timeout=30)
+        pids = json.loads(pidfile.read_text())
+        assert wait_gone(pids["server"]), "a second signal left the server running"
+        assert wait_gone(pids["grandchild"]), "a second signal left the server's child running"
+        assert "Traceback" not in out_path.read_text(), out_path.read_text()
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if pidfile.exists():
+            for pid in json.loads(pidfile.read_text()).values():
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+        proc.wait()
+
+
+def test_a_server_that_died_mid_sweep_does_not_hide_the_real_error(
+    tmp_path, fake_server, monkeypatch, capsys
+):
+    """``killpg`` on a group of only a zombie is EPERM on macOS; the sweep's error still shows."""
+
+    async def server_dies_then_boom(*args, **kwargs):
+        pids = json.loads(fake_server.read_text())
+        for pid in (pids["server"], pids["grandchild"]):
+            os.kill(pid, signal.SIGKILL)
+        await asyncio.sleep(0.5)  # the leader stays an unreaped zombie of this process
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(run_ours, "run_sweep", server_dies_then_boom)
+    code = run_ours.main(["--serve", "model-dir", *cli(tmp_path)])
+    assert code != 0
+    assert "boom" in capsys.readouterr().err
 
 
 class SpawnSpy:
@@ -838,6 +916,9 @@ class SpawnSpy:
         ["--request-timeout", "0"],
         ["--health-interval", "0"],
         ["--health-interval", "inf"],
+        ["--startup-timeout", "nan"],
+        ["--startup-timeout", "0"],
+        ["--startup-timeout", "-3"],
     ],
 )
 def test_bad_settings_fail_before_any_server_starts(tmp_path, monkeypatch, capsys, bad):
@@ -996,3 +1077,21 @@ def test_make_bench_passes_the_model_label():
         ["make", "-n", "bench"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout
     assert "--model-label Qwen/Qwen3-0.6B" in out
+
+
+def test_a_failed_dump_reports_both_errors(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    blocker = tmp_path / "not_a_directory"
+    blocker.write_text("x")
+    monkeypatch.setattr(run_ours, "FAILED_DIR", blocker / "failed")
+
+    def broken(result, out_dir, *, overwrite=False):
+        raise ValueError("cannot write the results")
+
+    monkeypatch.setattr(run_ours, "write_results", broken)
+    with UvicornServer(FakeBench().app) as server:
+        code = run_ours.main(["--base-url", server.url, *cli(tmp_path)])
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "cannot write the results" in err
+    assert "could not save" in err and "not_a_directory" in err
