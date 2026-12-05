@@ -32,6 +32,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -67,6 +68,11 @@ def _flag(value: object) -> bool:
     return value is None or value is False
 
 
+def _absent_or_none_string(value: object) -> bool:
+    """Accepts ``None`` and ``"none"``, which OpenAI documents as the default without tools."""
+    return value is None or value == "none"
+
+
 def _absent(value: object) -> bool:
     """Accepts only ``None``."""
     return value is None
@@ -91,9 +97,9 @@ UNSUPPORTED_FIELDS: dict[str, Callable[[object], bool]] = {
     "echo": _flag,
     "suffix": _absent,
     "tools": _empty,
-    "tool_choice": _absent,
+    "tool_choice": _absent_or_none_string,
     "functions": _empty,
-    "function_call": _absent,
+    "function_call": _absent_or_none_string,
     "frequency_penalty": _number(0),
     "presence_penalty": _number(0),
     "logit_bias": _empty,
@@ -147,6 +153,11 @@ class _SamplingRequest(BaseModel):
     ignore_eos: StrictBool = False
     stream: StrictBool = False
     stream_options: StreamOptions | None = None
+
+    @field_validator("ignore_eos", "stream", mode="before")
+    @classmethod
+    def _null_means_false(cls, value: Any) -> Any:
+        return False if value is None else value
 
     @model_validator(mode="before")
     @classmethod

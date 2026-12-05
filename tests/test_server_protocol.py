@@ -65,14 +65,14 @@ ACCEPTED = {
     "n": 1,
     "best_of": 1,
     "logprobs": False,
-    "top_logprobs": None,
+    "top_logprobs": 0,
     "prompt_logprobs": None,
     "echo": False,
     "suffix": None,
     "tools": [],
-    "tool_choice": None,
+    "tool_choice": "none",
     "functions": [],
-    "function_call": None,
+    "function_call": "none",
     "frequency_penalty": 0,
     "presence_penalty": 0.0,
     "logit_bias": {},
@@ -95,13 +95,14 @@ def test_the_probe_tables_cover_the_whole_rejected_table():
 def test_unsupported_fields_are_rejected(cls, base, name):
     with pytest.raises(ValidationError) as info:
         cls.model_validate({**base, name: REJECTED[name]})
-    assert repr(name) in str(info.value)
+    assert repr(name) in info.value.errors()[0]["msg"]
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
 def test_n_two_is_rejected_and_n_one_accepted(cls, base):
-    with pytest.raises(ValidationError, match="'n'"):
+    with pytest.raises(ValidationError) as info:
         cls.model_validate({**base, "n": 2})
+    assert "'n'" in info.value.errors()[0]["msg"]
     assert cls.model_validate({**base, "n": 1}).sampling_params() == SamplingParams()
 
 
@@ -113,18 +114,40 @@ def test_defaults_pass_the_rejected_table(cls, base):
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
+@pytest.mark.parametrize("name", ["tool_choice", "function_call"])
+def test_none_string_is_the_default_but_other_values_are_not(cls, base, name):
+    cls.model_validate({**base, name: "none"})
+    for bad in ("auto", "required", "None", {"type": "function"}):
+        with pytest.raises(ValidationError) as info:
+            cls.model_validate({**base, name: bad})
+        assert repr(name) in info.value.errors()[0]["msg"]
+
+
+@pytest.mark.parametrize(("cls", "base"), REQUESTS)
+def test_null_stream_and_ignore_eos_mean_false(cls, base):
+    request = cls.model_validate({**base, "stream": None, "ignore_eos": None})
+    assert request.stream is False and request.ignore_eos is False
+    assert request.sampling_params().ignore_eos is False
+    # A null stream is a false stream, so stream_options still needs a true one.
+    with pytest.raises(ValidationError, match="stream_options"):
+        cls.model_validate({**base, "stream": None, "stream_options": {"include_usage": True}})
+
+
+@pytest.mark.parametrize(("cls", "base"), REQUESTS)
 def test_a_bool_is_not_a_numeric_default(cls, base):
     # True == 1, so a bare equality check would let n=True and repetition_penalty=True through.
     for name in ("n", "best_of", "repetition_penalty"):
-        with pytest.raises(ValidationError, match=repr(name)):
+        with pytest.raises(ValidationError) as info:
             cls.model_validate({**base, name: True})
+        assert repr(name) in info.value.errors()[0]["msg"]
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
 def test_guided_fields_are_rejected_and_other_unknown_fields_ignored(cls, base):
     for name in ("guided_json", "guided_regex", "guided_decoding_backend"):
-        with pytest.raises(ValidationError, match=name):
+        with pytest.raises(ValidationError) as info:
             cls.model_validate({**base, name: "x"})
+        assert repr(name) in info.value.errors()[0]["msg"]
     request = cls.model_validate({**base, "user": "u", "metadata": {"a": 1}, "made_up": [1]})
     assert not hasattr(request, "made_up")
     assert request.sampling_params() == SamplingParams()
@@ -134,7 +157,8 @@ def test_guided_fields_are_rejected_and_other_unknown_fields_ignored(cls, base):
 def test_all_offending_fields_are_named(cls, base):
     with pytest.raises(ValidationError) as info:
         cls.model_validate({**base, "n": 2, "echo": True})
-    assert "'n'" in str(info.value) and "'echo'" in str(info.value)
+    msg = info.value.errors()[0]["msg"]
+    assert "'n'" in msg and "'echo'" in msg
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
