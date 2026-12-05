@@ -27,6 +27,7 @@ import threading
 
 import httpx
 import pytest
+from starlette.requests import ClientDisconnect
 
 from nanoserve.engine import AsyncEngine, LLMEngine, RequestGroup
 from nanoserve.server import api
@@ -55,7 +56,7 @@ from tests.server_helpers import (
 
 pytestmark = pytest.mark.asyncio
 
-P11, P17, P5 = "hello world", "the quick brown f", "small"
+P11, P5 = "hello world", "small"
 COMPLETIONS, CHAT_PATH = "/v1/completions", "/v1/chat/completions"
 GATE_STEP = 4
 """The step the engine thread is held in. ``max_num_batched_tokens`` is 7, so the 5-token prompt
@@ -114,6 +115,8 @@ class Rig:
         """
         assert group.abort_at_step is not None
         applied = {call[0]: call for call in self.spy.calls}
+        # Private coupling, on purpose: ``AsyncEngine._thread`` is the engine thread, which is
+        # where the abort must have run. Renaming it fails the test here, not silently.
         engine_thread = self.async_engine._thread.ident
         for request_id in group.request_ids:
             assert request_id in applied, f"abort_request never ran for {request_id}"
@@ -211,22 +214,27 @@ async def test_disconnect_frees_blocks_over_a_real_socket(ckpt, monkeypatch):
 
     with UvicornServer(watched) as server:
         r = instrument(app.state.async_engine, gates[0], exited)
-        async with (
-            httpx.AsyncClient(timeout=30) as client,
-            client.stream("POST", server.url + COMPLETIONS, json=comp(stream=True)) as response,
-        ):
-            assert response.status_code == 200
-            text = ""
-            async for piece in response.aiter_text():
-                text += piece
-                if text.count("\n\n") >= 3:
-                    break
-        # The response is closed, so the socket is gone while the engine is held in step 4.
-        await poll(lambda: bool(r.groups) and r.groups[0].abort_at_step is not None, 20, "abort")
-        (group,) = r.groups
-        await r.settle(group)
-        r.assert_aborted(group)
-        assert exited == [True]
+        try:
+            async with (
+                httpx.AsyncClient(timeout=30) as client,
+                client.stream("POST", server.url + COMPLETIONS, json=comp(stream=True)) as response,
+            ):
+                assert response.status_code == 200
+                text = ""
+                async for piece in response.aiter_text():
+                    text += piece
+                    if text.count("\n\n") >= 3:
+                        break
+            # The response is closed, so the socket is gone while the engine is held in step 4.
+            await poll(
+                lambda: bool(r.groups) and r.groups[0].abort_at_step is not None, 20, "abort"
+            )
+            (group,) = r.groups
+            await r.settle(group)
+            r.assert_aborted(group)
+            assert exited == [True]
+        finally:
+            gates[0].release.set()  # a failure above must not leave the engine thread held
     assert versions == ["2.3"], "uvicorn changed its ASGI spec_version: the premise is gone"
 
 
@@ -234,14 +242,25 @@ async def test_disconnect_frees_blocks_over_a_real_socket(ckpt, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("client", "iterator_ran"),
+    ("client", "iterator_ran", "abort_steps", "outcome"),
     [
-        pytest.param({"spec_version": "2.3"}, True, id="disconnect-2.3"),
-        # The first send fails before the body iterator was ever started: nothing to unwind.
-        pytest.param({"spec_version": "2.4", "fail_send_at": 1}, False, id="send-raises-2.4"),
+        # uvicorn's path: the app returns cleanly, and the abort is queued while step 1 is held.
+        pytest.param({"spec_version": "2.3"}, True, (1,), None, id="disconnect-2.3"),
+        # The first send fails before the body iterator was ever started: nothing to unwind. The
+        # failure can come before the engine thread entered step 1, so the abort may be queued at
+        # step 0; the app ends with ClientDisconnect (Starlette's name for a failed send on 2.4).
+        pytest.param(
+            {"spec_version": "2.4", "fail_send_at": 1},
+            False,
+            (0, 1),
+            ClientDisconnect,
+            id="send-raises-2.4",
+        ),
     ],
 )
-async def test_abort_before_first_chunk(ckpt, monkeypatch, client, iterator_ran):
+async def test_abort_before_first_chunk(
+    ckpt, monkeypatch, client, iterator_ran, abort_steps, outcome
+):
     """The client is gone before any chunk: a disconnect (2.3) or a failing first send (2.4)."""
     async with (
         rig(ckpt, monkeypatch, gate_at=1) as r,
@@ -250,10 +269,14 @@ async def test_abort_before_first_chunk(ckpt, monkeypatch, client, iterator_ran)
         await wait_for_event(r.gate.reached)  # the request is in the engine, no step ran
         assert call.body_messages == []
         call.disconnect()  # for 2.4 the failing send already ended it
-        await call.wait_done()
+        error = await call.wait_done()
+        if outcome is None:
+            assert error is None
+        else:
+            assert isinstance(error, outcome), repr(error)
         assert call.body_messages == []
         (group,) = r.groups
-        assert group.abort_at_step == 1
+        assert group.abort_at_step in abort_steps
         assert r.exited == ([True] if iterator_ran else [])
         await r.settle(group)
         r.assert_aborted(group)
@@ -338,25 +361,30 @@ async def test_abort_terminates_streams_of_other_clients_untouched(ckpt, monkeyp
 
         holding = asyncio.ensure_future(r.async_engine.run_on_engine_thread(hold_engine))
         await wait_for_event(entered)
-        async with (
-            r.call(COMPLETIONS, comp(P5, 40, stream=True)) as leaver,
-            r.call(COMPLETIONS, comp(P11, 40, stream=True)) as stayer,
-        ):
-            await poll(lambda: r.async_engine._queue.qsize() == 2, 20, "two queued submits")
-            hold.set()
-            await within(10, holding)
-            await wait_for_event(r.gate.reached)  # both requests have run three steps
-            gone, kept = sorted(r.groups, key=lambda group: group.prompt_tokens)
-            assert (gone.prompt_tokens, kept.prompt_tokens) == ((5,), (11,))
-            leaver.disconnect()
-            assert await leaver.wait_done() is None
-            assert gone.abort_at_step == GATE_STEP
-            r.gate.release.set()
-            assert await stayer.wait_done() is None
-            events = parse_sse(b"".join(m["body"] for m in stayer.body_messages).decode())
-            chunks = [e for e in events if isinstance(e, dict)]
-            assert "".join(c["choices"][0]["text"] for c in chunks) == expected
-            assert chunks[-1]["choices"][0]["finish_reason"] == "length"
+        try:
+            async with (
+                r.call(COMPLETIONS, comp(P5, 40, stream=True)) as leaver,
+                r.call(COMPLETIONS, comp(P11, 40, stream=True)) as stayer,
+            ):
+                # Private coupling, on purpose: ``AsyncEngine._queue`` is its command queue, and
+                # a submit waits there while the thread is held. Renaming it fails the test here.
+                await poll(lambda: r.async_engine._queue.qsize() == 2, 20, "two queued submits")
+                hold.set()
+                await within(10, holding)
+                await wait_for_event(r.gate.reached)  # both requests have run three steps
+                gone, kept = sorted(r.groups, key=lambda group: group.prompt_tokens)
+                assert (gone.prompt_tokens, kept.prompt_tokens) == ((5,), (11,))
+                leaver.disconnect()
+                assert await leaver.wait_done() is None
+                assert gone.abort_at_step == GATE_STEP
+                r.gate.release.set()
+                assert await stayer.wait_done() is None
+                events = parse_sse(b"".join(m["body"] for m in stayer.body_messages).decode())
+                chunks = [e for e in events if isinstance(e, dict)]
+                assert "".join(c["choices"][0]["text"] for c in chunks) == expected
+                assert chunks[-1]["choices"][0]["finish_reason"] == "length"
+        finally:
+            hold.set()  # a failure above must not leave the engine thread held
         await r.settle(gone)
         r.assert_aborted(gone, 40, alone=False)
         assert r.exited == [True, True]  # both body iterators ended

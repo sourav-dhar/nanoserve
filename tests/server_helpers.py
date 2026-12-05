@@ -216,8 +216,8 @@ class AppHandle:
         """The engine ends idle with a full pool, checked on the engine thread between steps."""
         await within(10, self.async_engine.run_on_engine_thread(assert_drained))
 
-    def call(self, path: str, body: dict[str, Any], **options: Any) -> Self:
-        """A raw ASGI POST to the app (see ``AsgiCall``); started, to be used as ``async with``."""
+    def call(self, path: str, body: dict[str, Any], **options: Any) -> AsgiCall:
+        """A raw ASGI POST to the app (see ``AsgiCall``), not started: use it as ``async with``."""
         return AsgiCall(self.app, path, body, **options)
 
 
@@ -260,7 +260,7 @@ class AsgiCall:
       and every later one raise ``OSError`` instead of recording, as a server whose peer is
       gone does on ASGI spec 2.4. (uvicorn 0.55 reports 2.3 and its ``send`` returns silently
       after a disconnect, so only a raw client with ``spec_version="2.4"`` reaches that path.)
-    * ``fail_receive_with=exc``: the first ``receive`` after the body raises ``exc``.
+    * ``fail_receive_with=exc``: every ``receive`` after the body raises ``exc``.
 
     Use it as ``async with call:``; on exit the call is disconnected and, if the app still has
     not returned within the timeout, cancelled. Every wait is bounded.
@@ -307,7 +307,6 @@ class AsgiCall:
         self._sends = 0
         self._send_failed = False
         self._disconnected = asyncio.Event()
-        self._progress = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self.error: BaseException | None = None
 
@@ -327,7 +326,6 @@ class AsgiCall:
             self._send_failed = True  # the peer is gone: every later send fails too
             raise OSError("the client went away")
         self.messages.append(message)
-        self._progress.set()
         if self._disconnect_after is not None and len(self.body_messages) >= self._disconnect_after:
             self.disconnect()
 
@@ -371,20 +369,6 @@ class AsgiCall:
     def done(self) -> bool:
         return self._task is not None and self._task.done()
 
-    async def wait_body_messages(self, count: int, seconds: float = 20.0) -> None:
-        """Wait until the app has sent ``count`` body messages (stream chunks, then the end)."""
-        deadline = time.monotonic() + seconds
-        while len(self.body_messages) < count:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                pytest.fail(
-                    f"only {len(self.body_messages)} of {count} body messages in {seconds}s",
-                    pytrace=False,
-                )
-            self._progress.clear()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._progress.wait(), remaining)
-
     async def wait_done(self, seconds: float = 20.0) -> BaseException | None:
         """Wait for the app to return; the exception it raised, or None for a clean return."""
         assert self._task is not None
@@ -412,6 +396,7 @@ class UvicornServer:
             app,
             host="127.0.0.1",
             port=0,
+            log_config=None,  # uvicorn's dictConfig would reconfigure logging for the whole test run
             log_level="warning",
             lifespan="on",
             timeout_graceful_shutdown=5,
