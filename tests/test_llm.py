@@ -349,6 +349,49 @@ def test_llm_chat_rejects_bad_template_kwargs_before_queuing(tmp_path):
     assert_clean(llm.engine)
 
 
+def test_generate_error_carries_the_finished_texts(ckpt):
+    """``EngineError.texts`` is one text per prompt in prompt order, ``None`` for the failed one.
+
+    The middle prompt fails on its first sampling row, so it finishes before the other two: a
+    list in finish order would put ``None`` first and fail the equality below.
+    """
+    llm = make_llm(ckpt)
+    engine = llm.engine
+    params = greedy(5, ignore_eos=True)
+    clean_texts, _ = reference_run(ckpt, [(prompt, params) for prompt in PROMPTS])
+
+    real_add = engine.add_request
+    real_execute = engine.runner.execute
+    ids: list[str] = []
+    nan_rows: list[int] = []
+
+    def add_request(**kwargs):
+        seq = real_add(**kwargs)
+        ids.append(seq.request_id)
+        return seq
+
+    def execute(scheduled):
+        result = real_execute(scheduled)
+        if not nan_rows:
+            rows = [seq.request_id for seq in result.sampling_seqs]
+            if ids[1] in rows:
+                nan_rows.append(rows.index(ids[1]))
+                result.logits[nan_rows[0], 4] = float("nan")
+        return result
+
+    engine.add_request = add_request
+    engine.runner.execute = execute
+    with pytest.raises(EngineError) as info:
+        llm.generate(PROMPTS, params)
+    engine.add_request = real_add
+    engine.runner.execute = real_execute
+
+    assert len(nan_rows) == 1
+    assert ids[1] in str(info.value)  # the message is unchanged
+    assert info.value.texts == [clean_texts[0], None, clean_texts[2]]
+    assert_clean(engine)
+
+
 def test_generate_raises_engine_error_after_draining(ckpt):
     llm = make_llm(ckpt)
     engine = llm.engine

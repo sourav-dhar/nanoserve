@@ -47,7 +47,17 @@ NON_CUDA_KV_BUDGET_BYTES = 2 * 1024**3
 
 
 class EngineError(RuntimeError):
-    """The engine hit a state it cannot continue from; it is not reusable afterwards."""
+    """The engine hit a state it cannot continue from, or a request ended with an error.
+
+    ``texts`` is set only by ``LLM.generate`` and ``LLM.chat`` when some requests ended with
+    ``finish_reason == "error"``: one entry per prompt, in prompt order, the text of every
+    request that ran to its end and ``None`` for each one that failed. It is ``None`` when the
+    error has no per-prompt result (an empty schedule in ``step``).
+    """
+
+    def __init__(self, message: str, texts: list[str | None] | None = None) -> None:
+        super().__init__(message)
+        self.texts = texts
 
 
 def _free_kv_bytes(device: str) -> int:
@@ -426,9 +436,10 @@ class LLM:
         ``RequestTooLargeError``), the prompts already queued are aborted and the error is
         re-raised, so the engine is as it was. If a request ends with ``finish_reason ==
         "error"`` (a non-finite logits row), the other requests are still run to completion,
-        and then ``EngineError`` names the failed request ids; the engine is reusable. Any other
-        exception during the run aborts this call's unfinished requests and propagates, but the
-        engine is then not guaranteed to be reusable.
+        and then ``EngineError`` names the failed request ids and carries the other prompts'
+        texts in ``EngineError.texts`` (prompt order, ``None`` for a failed prompt); the engine
+        is reusable. Any other exception during the run aborts this call's unfinished requests
+        and propagates, but the engine is then not guaranteed to be reusable.
         """
         if isinstance(prompts, str):
             raise TypeError("prompts must be a list of strings, not a single string")
@@ -523,6 +534,10 @@ class LLM:
         if failed:
             raise EngineError(
                 f"request(s) {', '.join(failed)} ended with finish_reason 'error' "
-                "(non-finite logits); the other requests were run to completion"
+                "(non-finite logits); the other requests were run to completion",
+                texts=[
+                    None if request_id in failed else "".join(pieces[request_id])
+                    for request_id in request_ids
+                ],
             )
         return ["".join(pieces[request_id]) for request_id in request_ids]
