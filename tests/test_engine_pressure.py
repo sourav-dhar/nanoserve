@@ -109,12 +109,20 @@ def replay(rows: list[torch.Tensor], params: SamplingParams, seed: int) -> list[
 # --- a tight pool ------------------------------------------------------------------------------
 
 
-def three_requests(engine: LLMEngine, max_tokens: int = 8) -> None:
+def three_requests(engine: LLMEngine, max_tokens: int = 8, *, seeded: str | None = None) -> None:
+    """Three greedy ``ignore_eos`` requests ``r0..r2``; ``seeded`` names one to sample instead.
+
+    The seeded request uses ``temperature=0.8`` and ``seed=7``, so it gets a generator of its own.
+    """
     for i, length in enumerate((11, 17, 5)):
+        request_id = f"r{i}"
+        params = greedy(max_tokens, ignore_eos=True)
+        if request_id == seeded:
+            params = SamplingParams(temperature=0.8, seed=7, max_tokens=max_tokens, ignore_eos=True)
         engine.add_request(
             prompt_token_ids=random_token_ids(length, seed=50 + i),
-            sampling_params=greedy(max_tokens, ignore_eos=True),
-            request_id=f"r{i}",
+            sampling_params=params,
+            request_id=request_id,
         )
 
 
@@ -128,20 +136,45 @@ def collect_ids(steps) -> dict[str, list[int]]:
 
 def test_tight_pool_preempts_and_finishes_without_leaks(gate_ckpt):
     # Greedy ids equal the roomy-pool run exactly. Measured on this Mac (Apple M6, torch 2.15.0,
-    # CPU FP32); not measured on Linux CI yet, where it is only expected to hold.
+    # CPU FP32); not measured on Linux CI yet, where it is only expected to hold. The sampled
+    # request r1 is not compared: after a preemption its logits rows need not be the roomy run's,
+    # so it is checked for its length, its finish and its generator only.
     _, path = gate_ckpt
     roomy = LLMEngine(tiny_config(path))
-    three_requests(roomy)
+    three_requests(roomy, seeded="r1")
     expected = collect_ids(run_all(roomy))
     assert_drained(roomy)
 
     engine = LLMEngine(tiny_config(path, num_kv_blocks=9))
     spy = Spy(engine)
-    three_requests(engine)
-    steps = run_all(engine, max_steps=STEP_CAP)
+    released: list[tuple[str, set[str]]] = []  # (request id, ids with a cached generator)
+    real_release = engine.generators.release
+
+    def release(request_id: str) -> None:
+        released.append((request_id, set(engine.generators._per_request)))
+        real_release(request_id)
+
+    engine.generators.release = release
+    three_requests(engine, seeded="r1")
+    most_cached = 0
+    steps = []
+    while engine.has_unfinished():
+        assert len(steps) < STEP_CAP, "engine still has unfinished requests"
+        steps.append(engine.step())
+        most_cached = max(most_cached, engine.generators.num_cached)
     assert spy.num_preempted >= 1  # the pool really was too small for all three
-    assert collect_ids(steps) == expected
-    assert all(len(ids) == 8 for ids in expected.values())
+
+    ids = collect_ids(steps)
+    for request_id in ("r0", "r2"):
+        assert ids[request_id] == expected[request_id]
+    assert all(len(request_ids) == 8 for request_ids in ids.values())
+    finals = {out.request_id: out for step in steps for out in step if out.finished}
+    assert {rid: out.finish_reason for rid, out in finals.items()} == dict.fromkeys(ids, "length")
+
+    # The sampled request really had a generator, so the final zero is not trivial.
+    assert most_cached == 1
+    assert ("r1", {"r1"}) in released
+    assert engine.generators.num_cached == 0
     assert_drained(engine, pool=9)
 
 
@@ -563,7 +596,7 @@ def test_log_step_does_not_sync(gate_ckpt, caplog, monkeypatch):
     engine.add_request(prompt_token_ids=SEED_PROMPT, sampling_params=greedy(4), request_id="a")
     with caplog.at_level(logging.INFO, logger=engine.logger.name):
         run_all(engine)
-    assert calls == []  # DEBUG off: the step reads no device value besides the sampled ids
+    assert calls == []  # DEBUG off: log_step adds no .item() call
     caplog.clear()
     engine.add_request(prompt_token_ids=SEED_PROMPT, sampling_params=greedy(4), request_id="b")
     with caplog.at_level(logging.DEBUG, logger=engine.logger.name):

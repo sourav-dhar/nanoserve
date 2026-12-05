@@ -97,6 +97,7 @@ def write_tiny_engine_checkpoint(
     seed: int = 0,
     eos_ids: list[int] | None = None,
     tie_word_embeddings: bool | None = None,
+    eos_special: bool = True,
 ) -> pathlib.Path:
     """Write a tiny model and its tokenizer to ``path`` and return ``path``.
 
@@ -106,7 +107,10 @@ def write_tiny_engine_checkpoint(
 
     ``eos_ids`` rewrites ``eos_token_id`` in both ``generation_config.json`` and ``config.json``
     (the loader merges the two, so rewriting one would leave the other's ids in the list), and
-    those ids become special tokens of the tokenizer on top of the default set.
+    those ids become special tokens of the tokenizer on top of the default set. With
+    ``eos_special=False`` they stay ordinary characters of the table (visible when decoded, and
+    the table is the default one), except ids that are in ``DEFAULT_SPECIAL_IDS`` anyway: a test
+    that needs the text of a finishing EOS token to be visible passes it.
     """
     if eos_ids is not None:
         _check_ids("eos_ids", eos_ids)
@@ -123,7 +127,8 @@ def write_tiny_engine_checkpoint(
             raw = json.loads(file.read_text())
             raw["eos_token_id"] = list(eos_ids)
             file.write_text(json.dumps(raw, indent=2))
-    build_engine_tokenizer(path, special_ids=[*DEFAULT_SPECIAL_IDS, *(eos_ids or [])])
+    extra = list(eos_ids or []) if eos_special else []
+    build_engine_tokenizer(path, special_ids=[*DEFAULT_SPECIAL_IDS, *extra])
     return path
 
 

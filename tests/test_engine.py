@@ -219,21 +219,24 @@ def test_stops_on_any_eos_id(gate_ckpt, tmp_path_factory):
     assert all(len(text) == 1 for text in texts)
     a = next(i for i in range(2, 97) if i not in T and i not in SPECIAL_IDS)
 
-    path = write_gate_checkpoint(tmp_path_factory.mktemp("eos"), arch, eos_ids=[a, T[3]])
+    # The EOS ids stay ordinary characters of the tokenizer (eos_special=False), so the character
+    # table is the plain one and the finishing EOS token has visible text: the text assertions
+    # below can fail if the engine decodes it.
+    path = write_gate_checkpoint(
+        tmp_path_factory.mktemp("eos"), arch, eos_ids=[a, T[3]], eos_special=False
+    )
     engine = LLMEngine(tiny_config(path))
     assert engine.eos_token_ids == (a, T[3])  # the tokenizer's own id 1 is not in play
 
-    # ignore_eos runs on to max_tokens. The two EOS ids are special tokens of this checkpoint's
-    # tokenizer (so the character table is shifted against the plain one): the texts of this run
-    # are the reference, and every occurrence of T[3], an EOS id here, has empty text.
+    # ignore_eos runs on to max_tokens, and every token, an EOS id included, shows its text.
     full = run_request(engine, GATE_PROMPT, greedy(8, ignore_eos=True))
     assert [o.token_id for o in full] == T
     assert full[-1].finish_reason == "length"
-    texts = [o.delta_text for o in full]
-    assert [len(text) for text in texts] == [0 if t == T[3] else 1 for t in T]
+    assert [o.delta_text for o in full] == texts
+    assert texts[3] != ""
 
     # The second EOS id stops the request; the first one never occurs. The stop token's text is
-    # not shown, and its id is the last of the output.
+    # not shown (it has some, see above), and its id is the last of the output.
     outputs = run_request(engine, GATE_PROMPT, greedy(8))
     assert [o.token_id for o in outputs] == T[:4]
     assert outputs[-1].finished and outputs[-1].finish_reason == "stop"
@@ -243,12 +246,15 @@ def test_stops_on_any_eos_id(gate_ckpt, tmp_path_factory):
     assert_drained(engine)
 
     # "Any" EOS id: the same list in the other order stops at T[3], now the FIRST entry.
-    path2 = write_gate_checkpoint(tmp_path_factory.mktemp("eos-reversed"), arch, eos_ids=[T[3], a])
+    path2 = write_gate_checkpoint(
+        tmp_path_factory.mktemp("eos-reversed"), arch, eos_ids=[T[3], a], eos_special=False
+    )
     engine2 = LLMEngine(tiny_config(path2))
     assert engine2.eos_token_ids == (T[3], a)
     outputs = run_request(engine2, GATE_PROMPT, greedy(8))
     assert [o.token_id for o in outputs] == T[:4]
     assert outputs[-1].finish_reason == "stop"
+    assert outputs[-1].delta_text == ""
     assert_drained(engine2)
 
     # A stop token id of the request stops even with ignore_eos, and its text is not shown.

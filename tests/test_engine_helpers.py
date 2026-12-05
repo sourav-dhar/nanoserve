@@ -140,6 +140,27 @@ def test_eos_override_gives_exactly_that_list(arch, eos_ids, tmp_path):
     assert len(tokenizer.hf) == VOCAB
 
 
+@pytest.mark.parametrize("arch", ["qwen3", "gemma3"])
+def test_eos_ids_can_stay_visible_characters(arch, tmp_path):
+    plain = Tokenizer(str(write_tiny_engine_checkpoint(tmp_path / "plain", arch=arch)))
+    path = write_tiny_engine_checkpoint(
+        tmp_path / "visible", arch=arch, eos_ids=[20, 40], eos_special=False
+    )
+    assert load_config(path).eos_token_ids == [20, 40]
+    tokenizer = Tokenizer(str(path))
+    for eos_id in (20, 40):  # an EOS id that is not special keeps its table character
+        assert tokenizer.decode([eos_id]) == plain.decode([eos_id]) != ""
+    # the table is the default one: every id decodes as it does without an override
+    for token_id in range(VOCAB):
+        assert tokenizer.decode([token_id]) == plain.decode([token_id])
+    # the default set stays special, even when it is also an EOS id
+    both = write_tiny_engine_checkpoint(
+        tmp_path / "both", arch=arch, eos_ids=[9, 20], eos_special=False
+    )
+    assert Tokenizer(str(both)).decode([9]) == ""
+    assert Tokenizer(str(both)).decode([20]) != ""
+
+
 def test_eos_override_rejects_ids_outside_the_vocab(tmp_path):
     with pytest.raises(ValueError, match="eos_ids"):
         write_tiny_engine_checkpoint(tmp_path, eos_ids=[VOCAB])

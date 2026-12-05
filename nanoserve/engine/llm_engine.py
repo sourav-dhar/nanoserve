@@ -268,7 +268,8 @@ class LLMEngine:
         is the sampler's own: ``isfinite(logits.max(-1))``). If no row is bad the error comes
         from elsewhere, an engine bug: the method returns None and the caller re-raises. Each
         bad row's request is aborted (``finish_reason`` ``"error"``), its generator and processor
-        state are dropped, and it leaves ``_seqs``. The healthy rows are sampled again with their own generators.
+        state are dropped, and it leaves ``_seqs``. The healthy rows are sampled again with
+        their own generators.
         Returns the healthy rows, their token ids and the error outputs by request id.
         """
         bad = ~torch.isfinite(logits.max(dim=-1).values)
@@ -388,9 +389,13 @@ class LLM:
     - The engine seed defaults to 0, so ``LLM().generate(prompt)`` samples but is repeatable
       within one process (requests that share the engine generator draw from one stream, so a
       request's text also depends on what ran before it). Pass ``temperature=0.0`` for greedy.
-    - The device and dtype are picked automatically: MPS and BF16 where supported (BF16 only
-      if the MPS probe passes; otherwise FP32). ``NANOSERVE_DEVICE`` overrides the device, and
+    - The device and dtype are picked automatically. The device is the first available of
+      CUDA, then MPS, then CPU; the dtype is BF16 only where it is supported (on MPS, only if
+      the BF16 probe passes) and otherwise FP32. ``NANOSERVE_DEVICE`` overrides the device, and
       ``device`` and ``dtype`` arguments win over both.
+    - :meth:`chat` applies the model's chat template without ``enable_thinking``, so on Qwen3
+      the answer may start with visible ``<think>`` text and run out of ``max_tokens`` before
+      any answer appears. ``chat_template_kwargs`` support is planned with the server (S08).
     - ``generate`` encodes each prompt as text with the tokenizer's special tokens. A chat that
       was rendered to text with ``tokenize=False`` and passed to ``generate`` would get a second
       BOS on a Gemma model. Use :meth:`chat`, which feeds the template's own ids to the engine.
