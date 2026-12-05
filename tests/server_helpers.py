@@ -178,23 +178,31 @@ async def wait_until_idle(async_engine: AsyncEngine, seconds: float = 20.0) -> N
     await within(seconds, loop())
 
 
+def stub_env() -> dict[str, Any]:
+    """The environment stamp the test apps serve, so no test runs git and sysctl."""
+    return {"stub": True}
+
+
 def tiny_app(
     path: pathlib.Path,
     *,
     prepare: Callable[[LLMEngine], None] | None = None,
+    env_provider: Callable[[], dict[str, Any]] = stub_env,
     **config_overrides: Any,
 ) -> tuple[FastAPI, LLMEngine]:
     """The app over the tiny CPU engine of ``tiny_config(path, **config_overrides)``.
 
     ``prepare`` may patch the ``LLMEngine`` (a spy, ``inject_nan_row``) before anything runs.
-    The lifespan (which starts and closes the ``AsyncEngine``) is the caller's to run.
+    ``env_provider`` is the stamp source of ``/health``: a stub by default, pass
+    ``nanoserve.utils.logging.env_stamp`` for the real one. The lifespan (which starts and
+    closes the ``AsyncEngine``) is the caller's to run.
     """
     from nanoserve.server.api import create_app  # late: the api module needs this one's peers
 
     engine = LLMEngine(tiny_config(path, **config_overrides))
     if prepare is not None:
         prepare(engine)
-    return create_app(engine=engine), engine
+    return create_app(engine=engine, env_provider=env_provider), engine
 
 
 @dataclasses.dataclass

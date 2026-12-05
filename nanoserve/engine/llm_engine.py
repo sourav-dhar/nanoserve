@@ -70,7 +70,7 @@ class EngineStats:
     num_preemptions_total: int
     num_discarded_tokens_total: int
 
-    def to_dict(self) -> dict[str, int | float]:
+    def to_dict(self) -> dict[str, int | float | None]:
         """The fields as a plain dict (``kv_slot_utilization`` is ``None`` with no allocation)."""
         return dataclasses.asdict(self)
 

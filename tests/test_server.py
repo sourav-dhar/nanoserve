@@ -13,6 +13,7 @@ whole here; disconnects and real sockets are in ``test_server_disconnect.py``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.util
 import json
 import sys
@@ -26,6 +27,7 @@ from starlette.requests import ClientDisconnect
 
 from nanoserve.config import EngineConfig, SamplingParams
 from nanoserve.engine import LLM, AsyncEngine, LLMEngine
+from nanoserve.engine.llm_engine import EngineStats
 from nanoserve.engine.sequence import RequestOutput
 from nanoserve.server import api
 from tests.engine_helpers import (
@@ -133,12 +135,76 @@ async def test_health_and_models(ckpt):
         assert name == h.engine.config.model
         health = await within(10, h.client.get("/health"))
         assert health.status_code == 200
-        assert health.json() == {"status": "ok", "model": name}
+        body = health.json()
+        assert body["status"] == "ok" and body["model"] == name
+        assert set(body) == {"status", "model", "kv", "engine", "env"}
         models = await within(10, h.client.get("/v1/models"))
         assert models.status_code == 200
         body = models.json()
         assert body["object"] == "list"
         assert [m["id"] for m in body["data"]] == [name]
+
+
+async def test_health_reports_kv_engine_env(ckpt):
+    stamp = {"stub": True}
+    loop_thread = threading.get_ident()
+    stats_callers: list[int] = []
+
+    async with app_client(ckpt, env_provider=lambda: stamp) as h:
+        real = h.engine.stats
+
+        def spy():
+            stats_callers.append(threading.get_ident())
+            return real()
+
+        h.engine.stats = spy  # after the lifespan built the AsyncEngine (it took the first one)
+        resp = await within(10, h.client.get("/health"))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["status"] == "ok" and body["model"] == h.app.state.model_name
+        assert body["env"] == {"stub": True}
+        stats_keys = {f.name for f in dataclasses.fields(EngineStats)}
+        assert set(body["kv"]) == stats_keys
+        assert body["kv"] == h.async_engine.stats.to_dict()
+        assert body["kv"]["kv_blocks_total"] == h.engine.allocator.num_blocks
+        assert body["engine"] == h.async_engine.engine_info
+        config_keys = {f.name for f in dataclasses.fields(EngineConfig)}
+        assert set(body["engine"]) == config_keys | {"kv_budget_bytes"}
+        assert body["engine"]["block_size"] == h.engine.config.block_size
+        # /health reads the published snapshot; the event loop never calls the engine.
+        await within(10, h.client.get("/health"))
+        assert loop_thread not in stats_callers
+
+
+async def test_health_env_computed_once(ckpt):
+    calls: list[tuple[int, bool]] = []
+
+    def provider():
+        # Runs once, off the event loop, and before the engine thread exists.
+        engine_threads = [t for t in threading.enumerate() if t.name == "nanoserve-engine"]
+        calls.append((threading.get_ident(), bool(engine_threads)))
+        return {"call": len(calls)}
+
+    async with app_client(ckpt, env_provider=provider) as h:
+        for _ in range(3):
+            resp = await within(10, h.client.get("/health"))
+            assert resp.json()["env"] == {"call": 1}
+        assert len(calls) == 1
+        assert calls[0][0] != threading.get_ident()
+        assert calls[0][1] is False
+
+
+async def test_health_503_body_unchanged(ckpt):
+    async with app_client(ckpt, prepare=lambda engine: spy_step(engine, fail_at=1)) as h:
+        assert (await h.post(COMPLETIONS, comp(P11, 4))).status_code == 503
+        resp = await within(10, h.client.get("/health"))
+        assert resp.status_code == 503
+        assert resp.json() == {"status": "unavailable"}
+    app = api.create_app(env_provider=lambda: {"stub": True})  # lifespan not run
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await within(10, client.get("/health"))
+        assert resp.status_code == 503 and resp.json() == {"status": "unavailable"}
 
 
 async def test_completion_non_stream(ckpt, oracle):

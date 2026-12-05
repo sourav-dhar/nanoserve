@@ -4,8 +4,9 @@
 ``create_app`` builds the app. Its lifespan loads the ``LLMEngine`` (off the event loop, unless
 one is passed), wraps it in an ``AsyncEngine`` that runs it on its own thread, and closes that
 on shutdown. The handlers reach the engine only through ``app.state.async_engine``, and never
-touch the engine, its tokenizer or torch themselves: ``/health`` reads no engine state, and
-prompts are encoded and chat templates rendered on the engine thread (``AsyncEngine.submit``).
+touch the engine, its tokenizer or torch themselves: ``/health`` reads only the snapshot the
+engine thread published (``AsyncEngine.stats``), and prompts are encoded and chat templates
+rendered on the engine thread (``AsyncEngine.submit``).
 
 The rules the handlers follow (the numbers are the decisions of the S08 plan):
 
@@ -71,6 +72,7 @@ from nanoserve.server.protocol import (
     new_id,
     unsupported_fields_in,
 )
+from nanoserve.utils.logging import env_stamp
 
 logger = logging.getLogger("nanoserve.server")
 
@@ -459,12 +461,20 @@ def _wants_usage(body: CompletionRequest | ChatCompletionRequest) -> bool:
     return body.stream_options is not None and body.stream_options.include_usage
 
 
-def create_app(config: EngineConfig | None = None, *, engine: LLMEngine | None = None) -> FastAPI:
+def create_app(
+    config: EngineConfig | None = None,
+    *,
+    engine: LLMEngine | None = None,
+    env_provider: Callable[[], dict[str, Any]] = env_stamp,
+) -> FastAPI:
     """Build the app. Nothing is loaded until its lifespan runs.
 
     The lifespan builds the ``LLMEngine`` from ``config`` (default ``EngineConfig.from_env()``)
-    in a worker thread, unless ``engine`` is given; starts the ``AsyncEngine``; and stores it on
-    ``app.state.async_engine`` (the served model name on ``app.state.model_name``).
+    in a worker thread, unless ``engine`` is given; takes the environment stamp once with
+    ``env_provider`` in a worker thread (after the engine exists and before its thread starts,
+    so no two threads use torch at once); starts the ``AsyncEngine``; and stores it on
+    ``app.state.async_engine`` (the served model name on ``app.state.model_name``, the stamp on
+    ``app.state.env``).
     """
 
     @contextlib.asynccontextmanager
@@ -474,6 +484,7 @@ def create_app(config: EngineConfig | None = None, *, engine: LLMEngine | None =
             if engine is not None
             else await asyncio.to_thread(LLMEngine, config or EngineConfig.from_env())
         )
+        app.state.env = await asyncio.to_thread(env_provider)
         async_engine = AsyncEngine(llm_engine)
         async_engine.start()
         app.state.async_engine = async_engine
@@ -496,7 +507,15 @@ def create_app(config: EngineConfig | None = None, *, engine: LLMEngine | None =
         async_engine = getattr(request.app.state, "async_engine", None)
         if async_engine is None or not async_engine.is_alive:
             return JSONResponse({"status": "unavailable"}, status_code=503)
-        return JSONResponse({"status": "ok", "model": async_engine.model_name})
+        return JSONResponse(
+            {
+                "status": "ok",
+                "model": async_engine.model_name,
+                "kv": async_engine.stats.to_dict(),
+                "engine": async_engine.engine_info,
+                "env": request.app.state.env,
+            }
+        )
 
     @app.get("/v1/models")
     async def list_models(request: Request) -> JSONResponse:
