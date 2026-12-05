@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps test-parity test-golden readme readme-check secrets check
+.PHONY: lint test test-mps test-parity test-golden test-server readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -24,6 +24,13 @@ test-parity:
 #   uv run python scripts/record_golden.py --model Qwen/Qwen3-0.6B --device cpu
 test-golden:
 	uv run pytest -m "parity and not cuda" -rs tests/test_golden.py
+
+# The server over the real Qwen3-0.6B on MPS (text equals the engine's, enable_thinking,
+# concurrent streams). Needs the Qwen weights as test-parity does (not Gemma) and the golden file
+# of Qwen3 on MPS:
+#   uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B
+test-server:
+	uv run pytest -m "parity and not cuda" -rs tests/test_server_real.py
 
 readme:
 	uv run python scripts/readme_sync.py
