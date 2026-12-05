@@ -696,6 +696,22 @@ S08 blocks (which are not headings of their own):
 - 33 issues (#1 to #33) exist in four milestones: v0.1-baseline 18, v0.2-fast 8, v0.3-production 1,
   v1.0-companion 6. Issues #1 to #12 are closed (S01 to S08) and #13 to #33 are open (`gh issue
   list --state all`, checked for the S08 close-out).
+- S08 follow-ups (branch `fix/s08-follow-ups`, cut from `main` at `b949dae`; three items, one commit
+  each; the full record is `.superpowers/sdd/2026-12-05-s08-server/followups-report.md`, not
+  committed).
+  - The flaky CI test (risk 17) is fixed in the test, not by a tolerance. The oracle step of
+    `check_mixed_step` was `PagedRunner.step` over three entries, which projects all three rows
+    through the head, while the runner under test projects the two sampling rows; a matmul over 3
+    rows differs from one over 2 in the last bit on some CPUs (`check_order` already documented
+    that, 7.2e-7). The mixed step now takes the oracle's hidden states with `PagedRunner.run` and
+    projects only the sampling rows (`oracle_sampling_logits`, shared with `check_order`);
+    `VS_PAGED` stays exactly 0 and `VS_HF` is untouched. The cause is a reading of the evidence, not
+    a measurement on the failing platform: on the Apple M6 a head over 2 rows and the first 2 rows
+    of a head over 3 are bit-equal for both tiny models at 1, 2, 4 and 8 threads, so the Mac
+    cannot reproduce the CI variance. `test_oracle_projects_only_the_sampling_rows` spies on
+    `compute_logits` and asserts the head calls of the whole test are `[1, 2, 1, 2]` rows (the
+    first step and the mixed step, runner then oracle); with the old `oracle.step(...)` back it
+    sees `[1, 2, 1, 3]`. Whether CI is quiet now needs several CI runs.
 
 ## Design row to GitHub issue
 
@@ -2652,7 +2668,8 @@ Scripts and test helpers from S02 and S03:
     re-record only on purpose, one pair at a time, with `scripts/record_golden.py`.
 16. On CPU and MPS the KV pool comes from the constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a
     chosen number and not a measurement of free memory (S07 decision D5); see the S09 to-do.
-17. FLAKY CI TEST (open, no issue opened): `tests/test_model_runner.py::
+17. FLAKY CI TEST (fix on `fix/s08-follow-ups`, see "S08 follow-ups"; whether CI stays green
+    is not yet known; no issue opened): `tests/test_model_runner.py::
     test_runner_matches_paged_runner_and_hf[qwen3]` and `[gemma3]` assert an exact `torch.equal`
     of the engine's `ModelRunner` logits against `PagedRunner` on CPU (`VS_PAGED = {"cpu": 0,
     "mps": 0}`, S07). On the ubuntu CI runner they failed by 7.15e-7 and 9.54e-7 in three runs
@@ -3142,7 +3159,10 @@ lengths, stopping, aborts, and the sampler wiring: `LLMEngine` and `EngineGenera
 
 New to-dos from S08, by session:
 
-1. Next session that touches `tests/test_model_runner.py` (S10 adds `block_tables` and `seq_lens`
+1. DONE differently on `fix/s08-follow-ups` (see "S08 follow-ups"): the oracle now projects only the
+   sampling rows, and the tolerance stays 0, so the measurement below was not needed. Kept as
+   written: if the flake still shows in CI after this change, do what follows. Next session that
+   touches `tests/test_model_runner.py` (S10 adds `block_tables` and `seq_lens`
    to the runner, so probably S10; earlier if the flake bites again): replace the exact
    `torch.equal`
    of `test_runner_matches_paged_runner_and_hf` on CPU by a bound measured on the CI platform (risk
