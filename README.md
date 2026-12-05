@@ -159,7 +159,8 @@ curl -s localhost:8000/v1/models     # one entry, whose id is the MODEL_ID strin
 ```
 
 To listen on all interfaces instead of only this machine, set `HOST=0.0.0.0` (or pass
-`--host 0.0.0.0` to `examples/serve.py`).
+`--host 0.0.0.0` to `examples/serve.py`). The server has no authentication, so do not expose it
+to an untrusted network.
 
 The served model's name is the `MODEL_ID` string, so a request that sets `model` must send exactly
 that string, or leave `model` out. Any other `model` is HTTP 404 with code `model_not_found`.

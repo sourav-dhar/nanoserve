@@ -45,7 +45,7 @@ smoke-tiny:
 # Records docs/media/stream.gif from docs/media/tapes/stream.tape: starts the server on port 8765
 # with the real Qwen3-0.6B on MPS, streams one chat reply through examples/stream_client.py, and
 # stops the server. Needs vhs, ffmpeg and ttyd (brew install vhs) and the local weights in
-# ./models/Qwen__Qwen3-0.6B; it runs the real model on MPS, so it takes about a minute.
+# ./models/Qwen__Qwen3-0.6B; it runs the real model on MPS.
 demo:
 	vhs docs/media/tapes/stream.tape
 
