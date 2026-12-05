@@ -27,6 +27,7 @@ from starlette.requests import ClientDisconnect
 
 from nanoserve.config import EngineConfig, SamplingParams
 from nanoserve.engine import LLM, AsyncEngine, LLMEngine
+from nanoserve.engine.sequence import RequestOutput
 from nanoserve.server import api
 from tests.engine_helpers import (
     VOCAB_SIZE,
@@ -683,6 +684,27 @@ async def test_unknown_model_is_404(ckpt, stream):
         assert h.async_engine.steps_started == 0
 
 
+@pytest.mark.parametrize("path_name", [COMPLETIONS, CHAT_PATH])
+async def test_model_null_is_served(ckpt, path_name):
+    """``"model": null`` is the same as no model: the one served model answers."""
+    async with app_client(ckpt) as h:
+        resp = await h.post(path_name, _with_prompt(path_name, {"model": None}))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["model"] == h.async_engine.model_name
+        await h.assert_drained()
+
+
+async def test_method_not_allowed_keeps_its_allow_header(ckpt):
+    """An HTTP exception's headers survive the OpenAI-shaped error body (a 405 names ``Allow``)."""
+    async with app_client(ckpt) as h:
+        resp = await within(10, h.client.get(COMPLETIONS))
+        assert resp.status_code == 405, resp.text
+        assert resp.headers["allow"] == "POST"
+        assert error_of(resp)["type"] == "invalid_request_error"
+        resp = await within(10, h.client.post("/health", json={}))
+        assert resp.status_code == 405 and resp.headers["allow"] == "GET"
+
+
 # --- lifecycle and the loop -----------------------------------------------------------------
 
 
@@ -796,8 +818,12 @@ async def test_shutdown_mid_request_is_an_error_not_a_truncated_success(ckpt, st
         running = asyncio.create_task(h.post(COMPLETIONS, comp(P11, 40, stream=stream)))
         await wait_for_event(holder["entered"])
         closing = asyncio.create_task(h.async_engine.aclose())
-        while h.async_engine.is_alive:  # closed, though the thread is still inside step()
-            await within(5, asyncio.sleep(0.01))
+
+        async def closed() -> None:  # closed, though the thread is still inside step()
+            while h.async_engine.is_alive:
+                await asyncio.sleep(0.01)
+
+        await within(5, closed())
         holder["release"].set()
         resp = await within(30, running)
         await within(30, closing)
@@ -810,14 +836,20 @@ async def test_shutdown_mid_request_is_an_error_not_a_truncated_success(ckpt, st
             assert error_of(resp)["code"] == "engine_unavailable"
 
 
+def _assert_request_failed(error: dict) -> None:
+    """The error body of an error finish: it speaks of this request only, never of others."""
+    assert error["type"] == "server_error" and error["code"] == "request_failed", error
+    assert "this request failed inside the engine" in error["message"], error
+    assert "unaffected" not in error["message"], error  # a list prompt's siblings are aborted
+
+
 async def test_error_finish_non_stream_is_500(ckpt):
     async with app_client(ckpt, prepare=lambda e: inject_nan_row(e, call=1)) as h:
         resp = await h.post(COMPLETIONS, comp(P11, 6))
         assert resp.status_code == 500, resp.text
-        error = error_of(resp)
-        assert error["type"] == "server_error"
+        _assert_request_failed(error_of(resp))
         await h.assert_drained()
-        ok = await h.post(COMPLETIONS, comp(P5, 3))  # only that request failed
+        ok = await h.post(COMPLETIONS, comp(P5, 3))  # the next request is served
         assert ok.status_code == 200, ok.text
 
 
@@ -827,9 +859,41 @@ async def test_error_finish_stream_has_error_event(ckpt):
         assert resp.status_code == 200
         events = parse_sse(resp.text)
         assert events[-1] == DONE
-        assert events[-2]["error"]["type"] == "server_error"
+        _assert_request_failed(events[-2]["error"])
         chunks = events[:-2]
         assert chunks and all(c["choices"][0]["finish_reason"] is None for c in chunks)
+        await h.assert_drained()
+        ok = await h.post(COMPLETIONS, comp(P5, 3))
+        assert ok.status_code == 200, ok.text
+
+
+LIST_PROMPT = [P11, P17, P5]
+# Sampling call 5 is the first one that holds all three requests; its row 1 is index 1.
+# Earlier calls hold one or two rows (the prompts prefill in chunks).
+
+
+async def test_error_finish_in_a_list_prompt_non_stream_is_500(ckpt):
+    """NaN on index 1 of 3: the whole call is a 500 and the siblings are aborted, not finished."""
+    async with app_client(ckpt, prepare=lambda e: inject_nan_row(e, call=5, row=1)) as h:
+        resp = await h.post(COMPLETIONS, comp(LIST_PROMPT, 12))
+        assert resp.status_code == 500, resp.text
+        _assert_request_failed(error_of(resp))
+        await h.assert_drained()  # nothing of the siblings is left running
+        ok = await h.post(COMPLETIONS, comp(P5, 3))
+        assert ok.status_code == 200, ok.text
+
+
+async def test_error_finish_in_a_list_prompt_stream_cuts_the_siblings_off(ckpt):
+    async with app_client(ckpt, prepare=lambda e: inject_nan_row(e, call=5, row=1)) as h:
+        resp = await h.post(COMPLETIONS, comp(LIST_PROMPT, 12, stream=True))
+        assert resp.status_code == 200
+        events = parse_sse(resp.text)
+        assert events[-1] == DONE
+        _assert_request_failed(events[-2]["error"])
+        chunks = events[:-2]
+        # no index was finished: the siblings are cut off, and there is no usage chunk
+        assert all(c["choices"] and c["choices"][0]["finish_reason"] is None for c in chunks)
+        assert {c["choices"][0]["index"] for c in chunks} == {0, 1, 2}  # all had started
         await h.assert_drained()
         ok = await h.post(COMPLETIONS, comp(P5, 3))
         assert ok.status_code == 200, ok.text
@@ -918,3 +982,37 @@ async def test_group_streaming_response_aborts_and_closes(how):
             await within(10, task)
     assert group.aborted == 1 and closed == [True]
     assert response.media_type == "text/event-stream"
+
+
+class _EndsEarlyGroup:
+    """A group of two requests whose stream ends after index 0 finished and index 1 did not."""
+
+    request_ids = ("fake-0", "fake-1")
+    prompt_tokens = (3, 4)
+
+    async def __aiter__(self):
+        yield 0, RequestOutput("fake-0", 0, 5, "ab", False, None, 1)
+        yield 0, RequestOutput("fake-0", 0, 6, "c", True, "length", 2)
+        yield 1, RequestOutput("fake-1", 1, 7, "xy", False, None, 1)
+
+
+async def test_stream_that_ends_with_an_unfinished_index_is_an_error_event():
+    """Streaming and non-streaming agree: an index that never finished is a failure, not a success.
+
+    The stream used to end normally, with a usage chunk, over a truncated answer, where the
+    non-stream path raised. Now both fail the same way (a 500-class ``internal_error``).
+    """
+
+    def make_chunk(index: int, text: str, reason: str | None) -> str:
+        return json.dumps({"index": index, "text": text, "finish_reason": reason})
+
+    def make_usage(usage) -> str:
+        return json.dumps({"usage": usage.model_dump()})
+
+    raw = [event async for event in api._event_stream(_EndsEarlyGroup(), make_chunk, make_usage)]
+    events = parse_sse("".join(raw))
+    assert events[-1] == DONE
+    assert events[-2]["error"]["code"] == "internal_error", events
+    assert not any("usage" in e for e in events if isinstance(e, dict)), events  # no usage chunk
+    with pytest.raises(RuntimeError, match="before every request finished"):
+        await api._gather(_EndsEarlyGroup())

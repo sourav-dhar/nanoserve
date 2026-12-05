@@ -101,13 +101,16 @@ def _engine_unavailable_body(error: EngineDeadError) -> dict[str, Any]:
 
 
 class RequestFailedError(ApiError):
-    """One request ended with ``finish_reason == "error"`` (non-finite logits): only it failed."""
+    """A request ended with ``finish_reason == "error"`` (non-finite logits).
+
+    The engine fails only that request, but the call is one group: the answer is a failure and
+    the group's other requests (the other prompts of a list) are aborted with it.
+    """
 
     def __init__(self) -> None:
         super().__init__(
             500,
-            "the request failed inside the engine (non-finite logits); other requests are "
-            "unaffected",
+            "this request failed inside the engine (non-finite logits)",
             type="server_error",
             code="request_failed",
         )
@@ -156,9 +159,10 @@ async def _handle_validation_error(request: Request, exc: RequestValidationError
 
 async def _handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     kind = "invalid_request_error" if exc.status_code < 500 else "server_error"
-    return _json_error(
-        exc.status_code,
+    return JSONResponse(
         error_body(str(exc.detail), type=kind),
+        status_code=exc.status_code,
+        headers=exc.headers,  # a 405 names the methods it allows
     )
 
 
@@ -277,19 +281,25 @@ async def _event_stream(
     An output becomes a chunk only when its text is non-empty or it is the last of its request,
     and an index's last chunk carries ``finish_reason``. When ``make_usage`` is given, one usage
     chunk follows the final chunk of every index. A failure (error finish, engine death) ends
-    the stream with an ``error`` event, since the 200 status is already sent; ``[DONE]`` is
-    always last. The caller's ``finally`` aborts the group.
+    the stream with an ``error`` event, since the 200 status is already sent, and so does a group
+    that ends with an index unfinished (as ``_gather`` raises); ``[DONE]`` is always last. The
+    caller's ``finally`` aborts the group.
     """
     counts: dict[int, int] = {}
+    finished: set[int] = set()
     try:
         async with contextlib.aclosing(group.__aiter__()) as outputs:
             async for index, output in outputs:
                 if output.finish_reason == "error":
                     raise RequestFailedError()
                 counts[index] = output.num_output_tokens
+                if output.finished:
+                    finished.add(index)
                 if output.delta_text or output.finished:
                     reason = output.finish_reason if output.finished else None
                     yield _sse(make_chunk(index, output.delta_text, reason))
+        if len(finished) < len(group.request_ids):  # as _gather: never a truncated success
+            raise RuntimeError("the request group ended before every request finished")
         if make_usage is not None:
             prompt_tokens = sum(group.prompt_tokens)
             completion_tokens = sum(counts.values())
