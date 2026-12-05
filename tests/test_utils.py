@@ -1,8 +1,10 @@
 import logging
+import os
 import platform
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -170,6 +172,98 @@ def test_env_stamp_driver_is_the_first_line_only(monkeypatch, tool_on_path):
     monkeypatch.setattr(platform, "platform", lambda: "test")  # platform shells out on macOS
     monkeypatch.setattr(subprocess, "run", _fake_run(stdout="550.54.15\n535.104.05\n"))
     assert env_stamp()["nvidia_driver"] == "550.54.15"
+
+
+_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "nanoserve test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "nanoserve test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+}
+_REPO_ROOT = Path(ns_logging.__file__).resolve().parents[2]
+
+
+def _git(repo, *args):
+    """Run git in ``repo`` with an identity from the environment (CI has no global one)."""
+    env = {**os.environ, **_GIT_IDENTITY}
+    proc = subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+@pytest.fixture
+def temp_repo(tmp_path, monkeypatch):
+    monkeypatch.delenv("NANOSERVE_GIT_COMMIT", raising=False)
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "tracked.txt").write_text("one\n")
+    _git(tmp_path, "add", "tracked.txt")
+    _git(tmp_path, "commit", "-q", "-m", "first")
+    return tmp_path
+
+
+def test_env_stamp_git_commit_from_variable(monkeypatch):
+    monkeypatch.setenv("NANOSERVE_GIT_COMMIT", "abc123")
+    stamp = env_stamp()
+    assert stamp["git_commit"] == "abc123"
+    assert stamp["git_dirty"] is None
+
+
+@pytest.mark.skipif(not (_REPO_ROOT / ".git").exists(), reason="this tree has no .git")
+def test_env_stamp_git_commit_from_repo(monkeypatch):
+    monkeypatch.delenv("NANOSERVE_GIT_COMMIT", raising=False)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    stamp = env_stamp()
+    assert stamp["git_commit"] == head
+    assert isinstance(stamp["git_dirty"], bool)
+
+
+def test_env_stamp_git_unreadable(monkeypatch):
+    monkeypatch.delenv("NANOSERVE_GIT_COMMIT", raising=False)
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "git" else real_which(name))
+    stamp = env_stamp()
+    assert stamp["git_commit"] is None
+    assert stamp["git_dirty"] is None
+
+
+def test_env_stamp_empty_variable_is_ignored(monkeypatch, temp_repo):
+    monkeypatch.setenv("NANOSERVE_GIT_COMMIT", "")
+    sha, dirty = ns_logging.git_state(temp_repo)
+    assert sha == _git(temp_repo, "rev-parse", "HEAD")
+    assert dirty is False
+
+
+def test_git_state_clean_tree_is_false(temp_repo):
+    assert ns_logging.git_state(temp_repo) == (_git(temp_repo, "rev-parse", "HEAD"), False)
+
+
+def test_git_state_dirty_tree_is_true(temp_repo):
+    (temp_repo / "tracked.txt").write_text("two\n")
+    assert ns_logging.git_state(temp_repo) == (_git(temp_repo, "rev-parse", "HEAD"), True)
+
+
+def test_git_state_untracked_file_alone_is_not_dirty(temp_repo):
+    (temp_repo / "result.json").write_text("{}\n")
+    assert ns_logging.git_state(temp_repo) == (_git(temp_repo, "rev-parse", "HEAD"), False)
+
+
+def test_git_state_variable_wins_and_leaves_dirty_unknown(monkeypatch, temp_repo):
+    monkeypatch.setenv("NANOSERVE_GIT_COMMIT", "feedbeef")
+    assert ns_logging.git_state(temp_repo) == ("feedbeef", None)
+
+
+def test_git_state_outside_a_repo_is_unknown(monkeypatch, tmp_path):
+    monkeypatch.delenv("NANOSERVE_GIT_COMMIT", raising=False)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    assert ns_logging.git_state(tmp_path) == (None, None)
 
 
 def test_env_stamp_without_cuda_is_quiet(monkeypatch, capfd):
