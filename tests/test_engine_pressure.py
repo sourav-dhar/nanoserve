@@ -144,7 +144,7 @@ def collect_ids(steps) -> dict[str, list[int]]:
 
 def test_tight_pool_preempts_and_finishes_without_leaks(gate_ckpt):
     # Greedy ids equal the roomy-pool run exactly. Measured on this Mac (Apple M6, torch 2.15.0,
-    # CPU FP32); Linux CI is the other place it must hold.
+    # CPU FP32); not measured on Linux CI yet, where it is only expected to hold.
     _, path = gate_ckpt
     roomy = LLMEngine(tiny_config(path))
     three_requests(roomy)
@@ -253,10 +253,11 @@ def test_step_protocol_no_hang_fuzz(gate_ckpt, case):
                 assert out.token_id is not None
         assert_blocks_match_tables(engine)
     else:
-        pytest.fail(f"case {case}: still unfinished after {STEP_CAP} steps")
+        if engine.has_unfinished():  # the last allowed step may be the one that drained it
+            pytest.fail(f"case {case}: still unfinished after {STEP_CAP} steps")
     assert set(finished) == {r for r, _, _ in workload}, (case, finished)
     for victim in fault_fired:
-        assert finished[victim] in ("error", "abort")
+        assert finished[victim] == "error"  # the NaN row is failed, never silently aborted
     assert_drained(engine, pool=pool)
 
 
@@ -332,6 +333,61 @@ def test_nonfinite_row_fails_only_that_request(gate_ckpt):
         engine, random_token_ids(3, seed=71), greedy(6, ignore_eos=True, seed=6), "r1"
     )
     assert [o.token_id for o in again] == expected["r1"]
+
+
+SEEDED_FAULT_PROMPTS = (7, 3, 5)
+
+
+def stochastic_fault_engine(path):
+    """Three temperature-1.0 requests with seeds 5, 6, 7, all sampling on the first step."""
+    engine = LLMEngine(tiny_config(path, max_num_batched_tokens=64))
+    for i, length in enumerate(SEEDED_FAULT_PROMPTS):
+        engine.add_request(
+            prompt_token_ids=random_token_ids(length, seed=70 + i),
+            sampling_params=SamplingParams(
+                temperature=1.0, max_tokens=6, ignore_eos=True, seed=5 + i
+            ),
+            request_id=f"r{i}",
+        )
+    return engine
+
+
+@pytest.mark.parametrize("victim", ["r0", "r1", "r2"])
+def test_healthy_rows_are_resampled_with_their_own_generators(gate_ckpt, victim):
+    """On the fault step a healthy seeded row draws what it draws without the fault.
+
+    The rows are the same logits as in the no-fault run and each seeded generator is used for
+    its own row only (the rejected call touched none), so the fault-step tokens must be equal.
+    Later steps are not compared: the batch shape changes after the fault. The rows are
+    stochastic, so a re-sample with the shared generator or with a misaligned generator list
+    changes ids (the greedy rows of ``fault_engine`` never draw from a generator).
+    """
+    _, path = gate_ckpt
+    fault_call = 2
+    base = stochastic_fault_engine(path)
+    baseline = {}
+    for call in range(fault_call + 1):
+        baseline = {o.request_id: o.token_id for o in base.step()}
+
+    engine = stochastic_fault_engine(path)
+
+    def fault(call, ids, logits):
+        if call == fault_call:
+            logits[ids.index(victim), 4] = float("nan")
+            return logits
+        return None
+
+    Spy(engine, fault)
+    for _ in range(fault_call):
+        engine.step()
+    outputs = {o.request_id: o for o in engine.step()}
+    assert outputs[victim].token_id is None and outputs[victim].finish_reason == "error"
+    healthy = [r for r in baseline if r != victim]
+    assert len(healthy) == 2
+    for request_id in healthy:
+        assert outputs[request_id].token_id == baseline[request_id], request_id
+    run_all(engine, max_steps=STEP_CAP)
+    assert_drained(engine)
 
 
 def test_all_rows_nonfinite_returns_only_error_outputs(gate_ckpt, monkeypatch):
@@ -437,8 +493,10 @@ def test_unseeded_streams_follow_the_engine_seed(gate_ckpt):
     _, path = gate_ckpt
     a, rows = run_alone(path, 0, stochastic())
     b, _ = run_alone(path, 0, stochastic())
-    assert a == b  # a mutant `if seed:` would hand engine seed 0 a random generator
-    assert a == replay(rows, stochastic(), seed=0)  # the draws of make_generator(0, "cpu")
+    assert a == b
+    # The draws of make_generator(0, "cpu") over the logits the engine saw: an engine seed
+    # handled as `if seed:` (a fallback generator instead of seed 0) does not reproduce them.
+    assert a == replay(rows, stochastic(), seed=0)
     c, _ = run_alone(path, 1234, stochastic())
     d, _ = run_alone(path, 5678, stochastic())
     assert len({tuple(a), tuple(c), tuple(d)}) == 3
@@ -455,7 +513,12 @@ def test_seed_zero_request_has_its_own_stream(gate_ckpt):
 
 
 def test_seeded_request_is_reproducible_given_the_same_logits_row(gate_ckpt):
-    """Alone twice (the same id, so the generator was released and made again) gives equal ids."""
+    """Given the same logits row, a seeded request draws the same token.
+
+    The request runs alone twice (the same id, so its generator was released and made again) and
+    both runs equal a replay of the captured logits through ``sample``. Nothing is claimed about
+    batch neighbours: they change the logits rows, not the draw made from a given row.
+    """
     _, path = gate_ckpt
     engine = LLMEngine(tiny_config(path))
     spy = Spy(engine)
