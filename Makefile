@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps test-parity test-golden test-server readme readme-check secrets check
+.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -31,6 +31,16 @@ test-golden:
 #   uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B
 test-server:
 	uv run pytest -m "parity and not cuda" -rs tests/test_server_real.py
+
+# End-to-end smoke: model, offline generation, a server, and curl checks of every endpoint.
+# `uv run bash` puts the project's Python on PATH for the script. smoke uses MODEL_ID (default
+# Qwen/Qwen3-0.6B; a local directory such as ./models/Qwen__Qwen3-0.6B skips the download);
+# smoke-tiny writes a tiny random checkpoint and serves it on CPU, with no network or weights.
+smoke:
+	uv run bash scripts/smoke.sh
+
+smoke-tiny:
+	SMOKE_TINY=1 uv run bash scripts/smoke.sh
 
 readme:
 	uv run python scripts/readme_sync.py
