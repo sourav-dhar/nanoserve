@@ -158,7 +158,7 @@ def workload_sha256(items: list[WorkItem]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def workload_meta(items: list[WorkItem], *, seed: int, path_sha256: str) -> dict:
+def workload_meta(items: list[WorkItem], *, seed: int, path_sha256: str | None) -> dict:
     """The workload fields of the results JSON."""
     return {
         "name": "sharegpt",
