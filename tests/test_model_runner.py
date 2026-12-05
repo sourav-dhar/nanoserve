@@ -25,6 +25,7 @@ from nanoserve.engine.model_runner import ModelRunner, ModelRunnerOutput
 from nanoserve.engine.sampler import build_sampling_metadata
 from nanoserve.kv import KVCache
 from nanoserve.model import build_model
+from nanoserve.model.base import PagedCausalLM
 from nanoserve.scheduler import ScheduledSequence, Sequence
 from tests.engine_helpers import write_tiny_engine_checkpoint
 from tests.model_helpers import PagedRunner, assert_close, hf_last_logits
@@ -156,7 +157,18 @@ def run_mixed(
 #   against PagedRunner (a different scatter of blocks): exactly 0 on CPU and on MPS, both models.
 #     Both are asserted with torch.equal. The MPS file was run 5 more times for this (8 runs in all)
 #     and every run was bit-equal; an MPS run that differs would be a finding to measure, not to
-#     absorb in a borrowed bound.
+#     absorb in a borrowed bound. The oracle projects only the two sampling rows through the head,
+#     as the runner does (``oracle_sampling_logits``). It used to call ``PagedRunner.step``, which
+#     projects all three rows. This test failed by 7.15e-7 (Qwen3) and 9.54e-7 (Gemma 3) on ubuntu
+#     CI runners in runs 47502224793 (PR #51's first CI), 47518751364 and 47514496642; the last two
+#     passed on a re-run of the same commit, and the same tests passed on later commits. The
+#     likely cause (a hypothesis, not measured on those CPUs) is that the head's last bits depend
+#     on the row count and the row's position, and on the CPU. On this Mac (CPU, 2 threads) the
+#     dependence exists but not for the mixed-step order: rows 0 and 1 of a 3-row head equal the
+#     2-row head exactly, while a 1-row head against a 2-row head differs by 7.15e-7 (Qwen3) and
+#     4.77e-7 (Gemma 3) for the order chunk-decode, and the 2 sampling rows of decode-chunk-prefill
+#     against the 3-row head by 2.38e-7. ``test_oracle_projects_only_the_sampling_rows`` pins the
+#     requirement instead: the oracle's heads have the runner's row counts.
 #   against HF (FP32, CPU): CPU 1.8e-6 Qwen3 / 2.4e-6 Gemma 3; MPS 3.1e-6 / 3.2e-6. A mixed batch
 #     is not bit-equal to HF's single-sequence run (the CPU prefill-only tests are), so the bounds
 #     are the smallest one-digit numbers at least ten times the observed maximum.
@@ -173,13 +185,9 @@ def check_mixed_step(checkpoint, hf_model, device):
     assert out.logits.device.type == device
 
     prompts = mixed.prompts
-    oracle = PagedRunner(mixed.world.model, num_blocks=NUM_BLOCKS, block_size=BLOCK, seed=5)
-    oracle.step({0: prompts["decode"]})
-    expected = oracle.step(
-        {0: [DECODE_TOKEN], 1: prompts["prefill"], 2: prompts["chunk"][:CHUNK_LEN]}
-    )
-    for row, seq_id in enumerate((0, 1)):
-        assert_close(out.logits[row], expected[seq_id], VS_PAGED[device])
+    expected = oracle_sampling_logits(mixed, ("decode", "prefill", "chunk"))
+    for row in range(2):
+        assert_close(out.logits[row], expected[row], VS_PAGED[device])
 
     decode_ids = [*prompts["decode"], DECODE_TOKEN]
     assert_close(out.logits[0], hf_last_logits(hf_model, decode_ids), VS_HF[device])
@@ -194,23 +202,34 @@ def check_order(checkpoint, device, order):
     assert mixed.out.sampling_seqs == [seqs[name] for name in sampling]
     assert mixed.out.logits.shape[0] == len(sampling)
 
+    expected = oracle_sampling_logits(mixed, order)
+    for row in range(len(sampling)):
+        assert_close(mixed.out.logits[row], expected[row], VS_PAGED[device])
+
+
+def oracle_sampling_logits(mixed, order):
+    """``PagedRunner``'s float32 CPU logits of the sampling entries of ``order``, in that order.
+
+    The oracle replays the mixed step on its own pool and projects only the sampling rows through
+    the head, as the runner does: ``PagedRunner.step`` would project the chunk's row too, and the
+    head's last bits depend on the row count and the row's position (on this Mac, CPU, 2 threads:
+    1 row against 2 for chunk-decode differs by 7.15e-7 Qwen3 / 4.77e-7 Gemma 3, the 2 sampling
+    rows of decode-chunk-prefill against 3 rows by 2.38e-7, rows 0 and 1 of the mixed step by 0;
+    the mixed step failed by 7.15e-7 and 9.54e-7 on CI), which is not the runner's doing.
+    """
     prompts = mixed.prompts
     work = {
         "decode": [DECODE_TOKEN],
         "prefill": prompts["prefill"],
         "chunk": prompts["chunk"][:CHUNK_LEN],
     }
-    oracle = PagedRunner(mixed.world.model, num_blocks=NUM_BLOCKS, block_size=BLOCK, seed=5)
+    model = mixed.world.model
+    oracle = PagedRunner(model, num_blocks=NUM_BLOCKS, block_size=BLOCK, seed=5)
     oracle.step({"decode": prompts["decode"]})
     hidden = oracle.run({name: work[name] for name in order})
-    # The head runs over the sampling rows only, as in the runner: PagedRunner.step would project
-    # the chunk's row too, and on CPU a head over 3 rows differs from one over 2 in the last bit
-    # (measured 7.2e-7 for the order chunk-decode), which is not the runner's doing.
-    ends = torch.tensor(work_ends(order, work), device=mixed.world.model.device)
+    ends = torch.tensor(work_ends(order, work), device=model.device)
     rows = [i for i, name in enumerate(order) if name != "chunk"]
-    expected = mixed.world.model.compute_logits(hidden, ends[rows]).float().cpu()
-    for row in range(len(rows)):
-        assert_close(mixed.out.logits[row], expected[row], VS_PAGED[device])
+    return model.compute_logits(hidden, ends[rows]).float().cpu()
 
 
 def work_ends(order, work):
@@ -236,6 +255,27 @@ def test_non_sampling_sequence_between_sampling_ones_on_mps(checkpoint):
 
 def test_runner_matches_paged_runner_and_hf(arch, checkpoint, hf_model):
     check_mixed_step(checkpoint, hf_model, "cpu")
+
+
+def test_oracle_projects_only_the_sampling_rows(arch, checkpoint, hf_model, monkeypatch):
+    """The oracle's heads have the runner's row counts, so the exact comparison compares like.
+
+    The head's last bits depend on the row count (``VS_PAGED``), and the Mac does not show it for
+    the mixed-step order, so this pins the requirement: the oracle's head calls equal the runner's
+    (the first step, 1 row; the mixed step, the 2 sampling rows and not 3). The runner's own calls
+    are checked too (``[1, 2]``), so a change in both sides does not pass unseen.
+    """
+    rows_seen = []
+    real = PagedCausalLM.compute_logits
+
+    def spy(self, hidden, indices):
+        rows_seen.append(len(indices))
+        return real(self, hidden, indices)
+
+    monkeypatch.setattr(PagedCausalLM, "compute_logits", spy)
+    check_mixed_step(checkpoint, hf_model, "cpu")
+    assert rows_seen[:2] == [1, 2]  # the runner under test: the first step, the mixed step
+    assert rows_seen[2:] == rows_seen[:2]  # then the oracle's heads, the same row counts
 
 
 @pytest.mark.mps
