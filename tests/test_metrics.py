@@ -22,7 +22,11 @@ from bench.metrics import (
 
 
 def make_record(**overrides) -> RequestRecord:
-    """An ok request: sent at 0, first text at 0.5, done at 1.0, 5 of 5 tokens."""
+    """An ok request: sent at 0, first text at 0.5, done at 1.0, 5 of 5 tokens.
+
+    ``end_time`` is when the client stopped waiting and ``done`` says [DONE] arrived, so a
+    test that sets ``error`` for a timeout or dropped stream also sets ``done=False``.
+    """
     fields = {
         "max_tokens": 5,
         "send_time": 0.0,
@@ -30,6 +34,7 @@ def make_record(**overrides) -> RequestRecord:
         "first_text_time": 0.5,
         "text_times": [0.5, 0.75, 1.0],
         "end_time": 1.0,
+        "done": True,
         "prompt_tokens": 10,
         "completion_tokens": 5,
         "error": None,
@@ -104,16 +109,45 @@ def test_percentile_rejects_q_outside_0_to_100():
 def test_ok_requires_usage_done_and_exact_length():
     assert make_record().ok
     assert not make_record(completion_tokens=None).ok  # no usage chunk
-    assert not make_record(end_time=None).ok  # no [DONE]
+    assert not make_record(done=False).ok  # no [DONE]
     assert not make_record(error="boom").ok
     assert not make_record(completion_tokens=4).ok  # too short
     assert not make_record(completion_tokens=6).ok  # too long
 
 
+def test_ok_requires_done_and_names_the_reason():
+    stream_cut = make_record(done=False)  # usage, no error, but [DONE] never arrived
+    assert not stream_cut.ok
+    assert stream_cut.failure_reason() == "no [DONE]"
+    result = compute_point([stream_cut], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0)
+    assert result["failure_reasons"] == {"no [DONE]": 1}
+
+
 def test_ttft_uses_first_text_chunk():
     record = make_record(send_time=2.0, first_text_time=2.5, text_times=[2.5, 3.0], end_time=3.0)
     assert record.ttft == 0.5
-    assert make_record(first_text_time=None, text_times=[]).ttft is None
+    assert make_record(first_text_time=None, text_times=[], done=False).ttft is None
+
+
+def test_ttft_of_done_request_without_text_is_end_minus_send():
+    # [DONE] arrived but no text chunk ever did: the end time stands in (an approximation).
+    no_text = make_record(send_time=0.25, first_text_time=None, text_times=[], end_time=1.0)
+    assert no_text.ttft == 0.75
+    assert no_text.tpot is None  # no decode phase was seen, so no TPOT
+    # A request that failed without text has no TTFT.
+    cut = make_record(
+        first_text_time=None, text_times=[], end_time=1.0, done=False, error="timeout"
+    )
+    assert cut.ttft is None
+
+
+def test_ttft_approximation_counts_in_the_percentiles():
+    no_text = make_record(send_time=0.25, first_text_time=None, text_times=[], end_time=1.0)
+    result = compute_point(
+        [make_record(), no_text], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
+    )
+    assert result["ttft_ms_p50"] == 625.0  # TTFT 500 ms and 750 ms
+    assert result["tpot_ms_p50"] == 125.0  # the no-text request adds no TPOT
 
 
 def test_e2e_is_done_minus_send():
@@ -192,23 +226,26 @@ def test_failed_requests_are_counted_not_dropped():
     records = [
         make_record(),
         make_record(send_time=1.0, first_text_time=1.5, text_times=[1.5], end_time=2.0),
-        make_record(send_time=0.5, end_time=None, error="timeout"),
+        make_record(send_time=0.5, end_time=None, error="timeout", done=False),
         make_record(completion_tokens=None),
+        # Meets both SLOs and has full usage, but carries an error: not ok, not good.
+        make_record(send_time=1.0, first_text_time=1.5, text_times=[1.5], end_time=2.0, error="x"),
     ]
     result = compute_point(records, request_rate=4.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0)
-    assert result["num_requests"] == 4
+    assert result["num_requests"] == 5
     assert result["num_ok"] == 2
-    assert result["num_failed"] == 2
-    assert result["failure_reasons"] == {"no usage": 1, "timeout": 1}
+    assert result["num_failed"] == 3
+    assert result["failure_reasons"] == {"no usage": 1, "timeout": 1, "x": 1}
+    assert result["goodput"] == 1.0  # 2 good requests over the 2.0 s duration
     assert result["total_completion_tokens"] == 10  # only the two ok requests
     assert result["total_prompt_tokens"] == 20
 
 
 def test_failure_reasons_keys_are_sorted():
     records = [
-        make_record(error="timeout", end_time=None),
+        make_record(error="timeout", end_time=None, done=False),
         make_record(completion_tokens=None),
-        make_record(error="HTTP 500", end_time=None),
+        make_record(error="HTTP 500", end_time=None, done=False),
     ]
     result = compute_point(records, request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0)
     assert list(result["failure_reasons"]) == ["HTTP 500", "no usage", "timeout"]
@@ -224,14 +261,14 @@ def test_length_mismatch_is_a_named_failure():
 
 def test_error_beats_other_reasons():
     # An error event is the reason even when usage is also missing.
-    record = make_record(error="engine error", completion_tokens=None, end_time=None)
+    record = make_record(error="engine error", completion_tokens=None, end_time=None, done=False)
     result = compute_point([record], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0)
     assert result["failure_reasons"] == {"engine error": 1}
 
 
 def test_percentiles_use_ok_requests_only():
     slow_failure = make_record(
-        error="timeout", first_text_time=50.0, text_times=[50.0], end_time=60.0
+        error="timeout", done=False, first_text_time=50.0, text_times=[50.0], end_time=60.0
     )
     result = compute_point(
         [*two_ok_records(), slow_failure], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
@@ -244,7 +281,12 @@ def test_percentiles_use_ok_requests_only():
 def test_duration_includes_failed_requests():
     # The failed request is the last to finish (at 9.0): the duration runs to it.
     late_failure = make_record(
-        send_time=1.0, first_text_time=None, text_times=[], end_time=9.0, error="timeout"
+        send_time=1.0,
+        first_text_time=None,
+        text_times=[],
+        end_time=9.0,
+        error="timeout",
+        done=False,
     )
     result = compute_point(
         [make_record(), late_failure], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
@@ -253,10 +295,34 @@ def test_duration_includes_failed_requests():
     assert result["output_throughput"] == round(5 / 9.0, 3)
 
 
+def test_duration_runs_to_the_end_of_a_timed_out_request():
+    # An ok request ends at 1.0. A request sent at 0.9 times out with end_time 3.0 after
+    # its first text at 1.5: the duration is 3.0 from the first send at 0.0.
+    timed_out = make_record(
+        send_time=0.9,
+        scheduled_time=0.9,
+        first_text_time=1.5,
+        text_times=[1.5],
+        end_time=3.0,
+        done=False,
+        error="timeout",
+    )
+    result = compute_point(
+        [make_record(), timed_out], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
+    )
+    assert result["duration_s"] == 3.0
+    assert result["output_throughput"] == round(5 / 3.0, 3)
+
+
 def test_duration_of_unfinished_failure_uses_last_known_time():
-    # No end time: the latest of send, first text and text arrivals (here 7.0) stands in.
+    # A hand-built record with no end time falls back to the latest of send, first text and text arrivals (here 7.0) stands in.
     stuck = make_record(
-        send_time=1.0, first_text_time=2.0, text_times=[2.0, 7.0], end_time=None, error="dropped"
+        send_time=1.0,
+        first_text_time=2.0,
+        text_times=[2.0, 7.0],
+        end_time=None,
+        error="dropped",
+        done=False,
     )
     result = compute_point(
         [make_record(), stuck], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
@@ -264,7 +330,12 @@ def test_duration_of_unfinished_failure_uses_last_known_time():
     assert result["duration_s"] == 7.0
     # A failed request that never received anything counts from its send time.
     silent = make_record(
-        send_time=8.0, first_text_time=None, text_times=[], end_time=None, error="timeout"
+        send_time=8.0,
+        first_text_time=None,
+        text_times=[],
+        end_time=None,
+        error="timeout",
+        done=False,
     )
     result = compute_point(
         [make_record(), silent], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
@@ -291,7 +362,9 @@ def test_goodput_applies_ttft_and_tpot():
 
 def test_goodput_one_token_request_passes_tpot_and_failures_never_count():
     one_token = make_record(max_tokens=1, completion_tokens=1, text_times=[0.5], end_time=0.5)
-    failed = make_record(error="timeout", first_text_time=None, text_times=[], end_time=None)
+    failed = make_record(
+        error="timeout", done=False, first_text_time=None, text_times=[], end_time=None
+    )
     result = compute_point(
         [one_token, failed], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=0.001
     )
@@ -313,6 +386,12 @@ def test_empty_records_are_safe():
     assert result["output_throughput"] == 0.0
     assert result["ttft_ms_p95"] is None
     assert result["max_send_lag_ms"] is None
+
+
+@pytest.mark.parametrize("rate", [math.nan, 0.0, -1.0, -math.inf])
+def test_request_rate_must_be_positive_and_not_nan(rate):
+    with pytest.raises(ValueError, match="request_rate"):
+        compute_point([make_record()], request_rate=rate, slo_ttft_ms=1.0, slo_tpot_ms=1.0)
 
 
 def test_inf_rate_is_string():
@@ -343,7 +422,9 @@ def test_floats_are_rounded_to_three_decimals_and_none_stays_none():
 
 
 def test_max_send_lag_is_over_all_records():
-    late_failure = make_record(send_time=1.5, scheduled_time=1.0, error="timeout", end_time=None)
+    late_failure = make_record(
+        send_time=1.5, scheduled_time=1.0, error="timeout", end_time=None, done=False
+    )
     result = compute_point(
         [*two_ok_records(), late_failure], request_rate=1.0, slo_ttft_ms=2000.0, slo_tpot_ms=200.0
     )

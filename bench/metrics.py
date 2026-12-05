@@ -7,23 +7,28 @@ headline out of a list of points. This module uses the standard library only.
 
 Definitions:
 
-* A request is ok when usage arrived, the stream ended, no error was seen, and the usage
-  count equals ``max_tokens``. The workload sets ``ignore_eos``, so any other count is a
-  failure and is named "length mismatch".
-* TTFT, TPOT, inter-chunk gap and E2E percentiles are over ok requests only. TPOT is
+* A request is ok when usage arrived, ``[DONE]`` arrived (``done``), no error was seen, and
+  the usage count equals ``max_tokens``. The workload sets ``ignore_eos``, so any other
+  count is a failure and is named "length mismatch".
+* TTFT is the first text chunk minus the send time. A request with ``done`` and no text
+  chunk at all (the final chunk and ``[DONE]`` arrive together) takes ``end_time`` minus the
+  send time instead; this is an approximation, and such a request has no TPOT. TTFT, TPOT, inter-chunk gap and E2E percentiles are over ok requests only. TPOT is
   (E2E - TTFT) / (completion_tokens - 1) and is None for a request with one token or fewer.
   The inter-chunk gaps are the differences between successive ``text_times`` of each
   request, pooled across requests.
-* Duration is the latest end time over all records, ok or failed, minus the earliest send
-  time. A failed record without an end time counts until the latest of its send time, first
-  text time and text arrival times.
+* ``end_time`` is when the client stopped waiting: ``[DONE]``, an error event, an HTTP error,
+  a timeout or a dropped connection. The harness sets it on every record. Duration is the
+  latest ``end_time`` over all records, ok or failed, minus the earliest send time. As a
+  fallback for a hand-built record whose ``end_time`` is None, the latest of its send time,
+  first text time and text arrival times stands in.
 * Output throughput is the sum of ok ``completion_tokens`` over the duration; request
   throughput is the ok count over the duration. A zero duration gives 0.0 for both.
 * Goodput (S09 plan D9) is the number of ok requests with TTFT at most ``slo_ttft_ms`` and
-  (TPOT is None or TPOT at most ``slo_tpot_ms``), over the duration.
+  (TPOT is None or TPOT at most ``slo_tpot_ms``), over the duration, so it is in requests
+  per second.
 * A failed request is counted in ``num_requests`` and ``num_failed`` with its reason in
   ``failure_reasons``. The reason is the error string if there is one, else "no usage" when
-  no usage arrived, else "no end" when the stream did not finish, else "length mismatch".
+  no usage arrived, else "no [DONE]" when the stream did not finish, else "length mismatch".
 """
 
 from __future__ import annotations
@@ -43,7 +48,8 @@ class RequestRecord:
     scheduled_time: float  # the send time the schedule asked for
     first_text_time: float | None
     text_times: list[float]  # arrival of every text-bearing chunk
-    end_time: float | None  # arrival of [DONE]
+    end_time: float | None  # when the client stopped waiting; the harness always sets it
+    done: bool  # [DONE] was received
     prompt_tokens: int | None  # from the usage chunk
     completion_tokens: int | None  # from the usage chunk
     error: str | None
@@ -52,16 +58,18 @@ class RequestRecord:
     def ok(self) -> bool:
         return (
             self.completion_tokens is not None
-            and self.end_time is not None
+            and self.done
             and self.error is None
             and self.completion_tokens == self.max_tokens
         )
 
     @property
     def ttft(self) -> float | None:
-        if self.first_text_time is None:
-            return None
-        return self.first_text_time - self.send_time
+        if self.first_text_time is not None:
+            return self.first_text_time - self.send_time
+        if self.done and self.end_time is not None:
+            return self.end_time - self.send_time  # no text ever came: an approximation
+        return None
 
     @property
     def e2e(self) -> float | None:
@@ -74,8 +82,8 @@ class RequestRecord:
         ttft, e2e = self.ttft, self.e2e
         if self.completion_tokens is None or self.completion_tokens <= 1:
             return None
-        if ttft is None or e2e is None:
-            return None
+        if self.first_text_time is None or ttft is None or e2e is None:
+            return None  # no text chunk, so no decode phase to time
         return (e2e - ttft) / (self.completion_tokens - 1)
 
     def failure_reason(self) -> str | None:
@@ -84,8 +92,8 @@ class RequestRecord:
             return self.error
         if self.completion_tokens is None:
             return "no usage"
-        if self.end_time is None:
-            return "no end"
+        if not self.done:
+            return "no [DONE]"
         if self.completion_tokens != self.max_tokens:
             return "length mismatch"
         return None
@@ -146,7 +154,12 @@ def compute_point(
     slo_tpot_ms: float,
     workload_sha256: str | None = None,
 ) -> dict[str, object]:
-    """The metrics of one sweep point. Every float is rounded to 3 decimals."""
+    """The metrics of one sweep point. Every float is rounded to 3 decimals.
+
+    ``request_rate`` must be positive and not NaN; infinity (everything at once) is allowed.
+    """
+    if math.isnan(request_rate) or request_rate <= 0:
+        raise ValueError(f"request_rate must be positive and not NaN, got {request_rate}")
     ok = [r for r in records if r.ok]
     reasons = Counter(r.failure_reason() for r in records if not r.ok)
 
