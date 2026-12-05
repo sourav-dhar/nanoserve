@@ -225,8 +225,8 @@ def headline_ratio(ours: dict, theirs: dict) -> tuple[float | None, str]:
     """Our throughput at the SLO over theirs, or ``None`` and the reason it cannot be compared.
 
     Either run with an unknown ``hardware`` (``"unknown"`` or null) cannot be compared: two
-    unknowns would match as equal. The two runs must agree on ``hardware``, ``workload.workload_sha256``, ``slo``,
-    ``request``, the list of rates, ``seed``, ``warmup`` and ``model_label``, and on
+    unknowns would match as equal. The two runs must agree on ``hardware``,
+    ``workload.workload_sha256``, ``slo``, ``request``, the list of rates, ``seed``, ``warmup`` and ``model_label``, and on
     ``server.engine.dtype`` when both report one. The reason names the first field, in that
     order, that differs. The ratio is the output throughput at the SLO of ``ours`` over that
     of ``theirs`` (the ``throughput_at_slo`` headline, not the peak).

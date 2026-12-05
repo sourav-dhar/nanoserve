@@ -33,7 +33,13 @@ from typing import Any
 import httpx
 
 from bench.harness import POOL_HEADROOM, read_health, run_point, served_model
-from bench.metrics import compute_point, peak_throughput, round_floats, throughput_at_slo
+from bench.metrics import (
+    DECIMALS,
+    compute_point,
+    peak_throughput,
+    round_floats,
+    throughput_at_slo,
+)
 from bench.workloads.sharegpt import WorkItem, workload_sha256
 from nanoserve.utils.logging import git_state
 
@@ -189,6 +195,9 @@ async def run_sweep(
     """
     if not rates:
         raise ValueError("rates must not be empty")
+    # The file stores the SLOs rounded and the report recomputes the headline from them, so the
+    # headline is picked with the same rounded values.
+    slo_ttft_ms, slo_tpot_ms = round(slo_ttft_ms, DECIMALS), round(slo_tpot_ms, DECIMALS)
     if warmup < 0:
         raise ValueError(f"warmup must be 0 or more, got {warmup}")
     per_point, remainder = divmod(len(items) - warmup, len(rates))

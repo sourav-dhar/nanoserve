@@ -280,6 +280,24 @@ async def test_points_get_disjoint_slices():
 
 
 @pytest.mark.asyncio
+async def test_slos_are_rounded_before_the_headline_is_picked(tmp_path):
+    # The file stores the SLOs rounded to 3 decimals and the report recomputes the headline from
+    # the stored values, so the sweep must pick its headline with the same rounded SLOs.
+    items = make_items(1 + 2)
+    result = await sweep_against(
+        FakeBench(),
+        items=items,
+        rates=[math.inf],
+        warmup=1,
+        slo_ttft_ms=2000.0006,
+        slo_tpot_ms=200.0004,
+    )
+    assert result["slo"] == {"ttft_ms": 2000.001, "tpot_ms": 200.0}
+    path = write_results(result, tmp_path)
+    assert load_results(tmp_path)[0]["headline"] == json.loads(path.read_text())["headline"]
+
+
+@pytest.mark.asyncio
 async def test_inf_rate_round_trips(tmp_path):
     items = make_items(1 + 2 * 3)
     result = await sweep_against(

@@ -53,7 +53,7 @@ KILL_GRACE_S = 30.0
 STARTUP_POLL_S = 0.5
 # Signals that stop a ``--serve`` run; the exit code is 128 plus the number, as a shell reports it.
 HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
-# SIGINT is not handled here (it already raises KeyboardInterrupt) but is blocked in teardown too.
+# SIGINT is not handled here (it already raises KeyboardInterrupt) but is ignored in teardown too.
 STOP_SIGNALS = (*HANDLED_SIGNALS, signal.SIGINT)
 # Where a result that could not be written is saved (ignored by git).
 FAILED_DIR = Path("artifacts/bench")
