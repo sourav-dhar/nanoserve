@@ -25,13 +25,22 @@ import torch
 from nanoserve.config import EngineConfig, default_dtype
 from nanoserve.model.loader import load_config
 from nanoserve.tokenizer import Tokenizer
+from scripts import record_golden
 from scripts.record_golden import (
+    BLOCK_SIZE,
+    MAX_NUM_BATCHED_TOKENS,
+    MAX_TOKENS,
     MIN_HF_MATCH,
+    NUM_KV_BLOCKS,
+    SEED,
     case_specs,
+    check_hf_matches,
+    checkpoint_path,
     golden_path,
     hf_greedy_ids,
     run_engine,
 )
+from tests.engine_helpers import write_tiny_engine_checkpoint
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 QWEN = "Qwen/Qwen3-0.6B"
@@ -56,7 +65,14 @@ SCHEMA_KEYS = {
     "hf_match_len",
     "cases",
 }
-ENGINE_KEYS = {"block_size", "max_num_batched_tokens", "num_kv_blocks", "seed"}
+RECORDED_ENGINE = {
+    "block_size": BLOCK_SIZE,
+    "max_num_batched_tokens": MAX_NUM_BATCHED_TOKENS,
+    "num_kv_blocks": NUM_KV_BLOCKS,
+    "seed": SEED,
+}
+"""The engine fields the recorder writes; a stored file must hold exactly these values."""
+GEMMA_BOS_ID = 2
 CASE_KEYS = {"name", "max_tokens", "prompt_token_ids", "output_token_ids", "finish_reason"}
 RECORD = "uv run python scripts/record_golden.py --model {model} --device {device}"
 
@@ -192,7 +208,8 @@ def test_golden_files_cover_every_case():
             assert (golden["model"], golden["device"], golden["dtype"]) == (model, device, dtype)
             assert golden["batch"] == "all cases submitted together"
             assert golden["machine_note"] and golden["torch"] and golden["transformers"]
-            assert set(golden["engine"]) == ENGINE_KEYS
+            assert golden["engine"] == RECORDED_ENGINE, path.name
+            assert golden["max_tokens"] == MAX_TOKENS, path.name
             if device == "cpu":
                 assert golden["hf_match_len"] >= MIN_HF_MATCH
             else:
@@ -208,3 +225,70 @@ def test_golden_files_cover_every_case():
                 assert len(case["output_token_ids"]) <= case["max_tokens"]
                 if case["finish_reason"] == "length":
                     assert len(case["output_token_ids"]) == case["max_tokens"]
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_gemma_golden_prompts_start_with_one_bos_id(device):
+    """CI-safe, weights-free: every stored Gemma prompt starts with exactly one BOS id (2), so a
+    doubled BOS (a chat rendered to text and encoded again) is caught without the tokenizer.
+    ``test_gemma_prompts_have_one_bos`` is the tokenizer-based variant and needs the weights."""
+    path = golden_path(GEMMA, device, DTYPE_OF[device])
+    golden = json.loads(path.read_text())
+    for case in golden["cases"]:
+        ids = case["prompt_token_ids"]
+        assert ids[0] == GEMMA_BOS_ID, f"{case['name']}: does not start with BOS"
+        assert ids.count(GEMMA_BOS_ID) == 1, f"{case['name']}: BOS appears more than once"
+
+
+def test_check_hf_matches_refuses_short_matches():
+    # (common prefix, engine length, HF length)
+    check_hf_matches({"a": (24, 24, 24), "b": (12, 24, 30), "c": (8, 8, 8)})  # all fine
+    for matches in (
+        {"x": (8, 24, 24)},  # diverges early
+        {"x": (8, 8, 24)},  # the engine stopped short and HF went on
+        {"x": (8, 24, 8)},  # HF stopped short and the engine went on
+        {"ok": (24, 24, 24), "x": (11, 11, 12)},  # one bad case is enough
+    ):
+        with pytest.raises(SystemExit, match="nothing written"):
+            check_hf_matches(matches)
+
+
+def test_checkpoint_path_honours_model_dir_and_names_the_download_command(monkeypatch, tmp_path):
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
+    with pytest.raises(SystemExit) as info:
+        checkpoint_path(QWEN)
+    message = str(info.value)
+    assert str(tmp_path / "Qwen__Qwen3-0.6B") in message
+    assert f"uv run python scripts/download_model.py --model {QWEN}" in message
+    assert ".env" not in message
+    with pytest.raises(SystemExit) as info:
+        checkpoint_path(GEMMA)
+    assert f"uv run --env-file .env python scripts/download_model.py --model {GEMMA}" in str(
+        info.value
+    )
+
+    weights = tmp_path / "Qwen__Qwen3-0.6B"
+    weights.mkdir()
+    (weights / "model.safetensors").touch()
+    assert checkpoint_path(QWEN) == str(weights)
+
+
+def test_hf_oracle_stops_on_the_engines_eos_ids(monkeypatch, tmp_path):
+    """``hf_greedy_ids`` passes the engine's EOS ids to ``generate`` explicitly."""
+    path = write_tiny_engine_checkpoint(tmp_path, eos_ids=[11, 13, 7])
+    seen: dict = {}
+
+    class FakeHF:
+        def eval(self):
+            return self
+
+        def generate(self, tensor, **kwargs):
+            seen.update(kwargs)
+            return torch.cat([tensor, torch.tensor([[5, 6]])], dim=1)
+
+    monkeypatch.setattr(
+        record_golden.AutoModelForCausalLM, "from_pretrained", lambda *a, **k: FakeHF()
+    )
+    assert hf_greedy_ids(str(path), [[1, 2, 3]], [4]) == [[5, 6]]
+    assert seen["eos_token_id"] == load_config(str(path)).eos_token_ids
+    assert sorted(seen["eos_token_id"]) == [7, 11, 13]

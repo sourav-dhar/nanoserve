@@ -10,9 +10,15 @@ sliding window), submits ALL cases of the pair to ONE engine together (greedy, t
 composition is part of the recorded configuration because MPS BF16 depends on it), and does
 that twice with a fresh engine each time. It refuses to write anything unless both runs give
 identical ids. On CPU FP32 it also runs Hugging Face ``generate(do_sample=False)`` per case as an
-independent oracle and stores ``hf_match_len``, the number of leading ids every case shares with
-the engine; a case that diverges earlier than ``MIN_HF_MATCH`` is reported and nothing is
-written (pick another prompt, do not lower the bar).
+independent oracle and stores ``hf_match_len``: the minimum, over the cases that diverge from HF,
+of the number of leading ids that case shares with HF; a case that matches HF in full (same ids,
+same length) does not diverge and counts in full, and if no case diverges it is the length of the
+longest engine output. The test compares ``hf_match_len`` leading ids of every case, which holds
+for a fully matching case of any length. A case that shares fewer than ``MIN_HF_MATCH`` ids with
+HF while either side has more ids is reported and nothing is written (pick another prompt, do
+not lower the bar).
+
+Weights are read from ``$MODEL_DIR`` (default ``<repo>/models``), like the tests.
 
 The output is ``tests/golden/<model with "/" as "__">.<device>.<dtype>.json``. The ids are exact
 only on the machine and the torch and transformers versions recorded in the file.
@@ -23,6 +29,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -150,9 +157,17 @@ def dtype_name(dtype: torch.dtype) -> str:
 
 
 def checkpoint_path(model: str) -> str:
-    path = REPO_ROOT / "models" / model.replace("/", "__")
+    """The checkpoint directory under ``$MODEL_DIR`` (else ``<repo>/models``), like the tests."""
+    model_dir = os.environ.get("MODEL_DIR") or str(REPO_ROOT / "models")
+    path = Path(model_dir) / model.replace("/", "__")
     if not (path / "model.safetensors").is_file():
-        raise SystemExit(f"the weights of {model} are missing: expected {path}/model.safetensors")
+        gated = model == "google/gemma-3-1b-it"  # gated: needs the HF token from .env
+        command = "uv run --env-file .env python" if gated else "uv run python"
+        raise SystemExit(
+            f"the weights of {model} are missing: expected {path}/model.safetensors. "
+            f"Download them with: {command} scripts/download_model.py --model {model} "
+            f"--model-dir {model_dir}"
+        )
     return str(path)
 
 
@@ -201,7 +216,9 @@ def run_engine(
 
 def hf_greedy_ids(path: str, prompt_ids: list[list[int]], max_tokens: list[int]) -> list[list[int]]:
     """HF ``generate(do_sample=False)`` with its KV cache, float32, eager attention, on CPU,
-    one prompt at a time. The EOS id that ends a sequence is included, as in the engine."""
+    one prompt at a time. The EOS id that ends a sequence is included, as in the engine, and
+    the stop ids are the engine's own (``load_config(path).eos_token_ids``), passed explicitly."""
+    eos_token_ids = load_config(path).eos_token_ids
     hf = AutoModelForCausalLM.from_pretrained(
         path, dtype=torch.float32, attn_implementation="eager"
     ).eval()
@@ -217,6 +234,7 @@ def hf_greedy_ids(path: str, prompt_ids: list[list[int]], max_tokens: list[int])
                 top_p=None,
                 top_k=None,
                 max_new_tokens=limit,
+                eos_token_id=eos_token_ids,
             )
             out.append(generated[0, len(ids) :].tolist())
     del hf
@@ -251,7 +269,7 @@ def machine_note() -> str:
     )
 
 
-def check_cases(model: str, path: str, specs: list[dict], ids: list[list[int]], runs) -> None:
+def check_cases(path: str, specs: list[dict], ids: list[list[int]], runs) -> None:
     """Refuse a recording whose cases do not satisfy their criteria (see the task)."""
     chunk = MAX_NUM_BATCHED_TOKENS
     eos = load_config(path).eos_token_ids
@@ -268,6 +286,22 @@ def check_cases(model: str, path: str, specs: list[dict], ids: list[list[int]], 
             )
         if name != "chat" and reason != "length":
             raise SystemExit(f"{name}: finish_reason {reason!r}, expected 'length'; pick a prompt")
+
+
+def check_hf_matches(matches: dict[str, tuple[int, int, int]]) -> None:
+    """Refuse a case that shares fewer than ``MIN_HF_MATCH`` ids with HF while either side goes on.
+
+    ``matches`` maps a case name to ``(common prefix, engine length, HF length)``. A case that
+    is short on both sides and equal (for example a reply of 8 ids that both end on EOS) passes.
+    An engine output shorter than ``MIN_HF_MATCH`` ids while HF produced more is refused too.
+    """
+    short = {
+        name: values
+        for name, values in matches.items()
+        if values[0] < MIN_HF_MATCH and (values[0] < values[1] or values[0] < values[2])
+    }
+    if short:
+        raise SystemExit(f"fewer than {MIN_HF_MATCH} ids shared with HF: {short}; nothing written")
 
 
 def record(model: str, device: str, out_dir: Path = GOLDEN_DIR) -> Path:
@@ -298,7 +332,7 @@ def record(model: str, device: str, out_dir: Path = GOLDEN_DIR) -> Path:
                 print(f"DIFFERS {spec['name']}: {first} vs {second}", file=sys.stderr)
         raise SystemExit("the two runs disagree: nothing written")
     first_run = runs[0]
-    check_cases(model, path, specs, ids, first_run)
+    check_cases(path, specs, ids, first_run)
 
     hf_match_len = None
     if device == "cpu":
@@ -313,11 +347,7 @@ def record(model: str, device: str, out_dir: Path = GOLDEN_DIR) -> Path:
             if not (n == len(engine_out) == len(hf_ids)):  # a full match does not diverge
                 diverging.append(n)
         print("hf match per case (common, engine length, hf length):", matches)
-        short = {name: v for name, v in matches.items() if v[0] < MIN_HF_MATCH and v[0] < v[1]}
-        if short:
-            raise SystemExit(
-                f"fewer than {MIN_HF_MATCH} ids shared with HF: {short}; nothing written"
-            )
+        check_hf_matches(matches)
         hf_match_len = min(diverging) if diverging else max(len(o) for o, _ in first_run)
 
     cases = []
