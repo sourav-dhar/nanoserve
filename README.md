@@ -84,7 +84,7 @@ flowchart LR
 | S05 | Gemma 3 1B with real sliding window | ✅ done | [#44](https://github.com/sourav-dhar/nanoserve/pull/44), [#45](https://github.com/sourav-dhar/nanoserve/pull/45) |
 | S06 | Scheduler and sampler | ✅ done | [#46](https://github.com/sourav-dhar/nanoserve/pull/46), [#47](https://github.com/sourav-dhar/nanoserve/pull/47), [#48](https://github.com/sourav-dhar/nanoserve/pull/48) |
 | S07 | Engine step loop and golden regression | ✅ done | [#49](https://github.com/sourav-dhar/nanoserve/pull/49), [#50](https://github.com/sourav-dhar/nanoserve/pull/50) |
-| S08 | OpenAI-compatible server, examples, smoke test, first demo | ⏳ todo | — |
+| S08 | OpenAI-compatible server, examples, smoke test, first demo | 🚧 in progress | [#51](https://github.com/sourav-dhar/nanoserve/pull/51) |
 | S09 | Benchmark harness and Mac MPS benchmark row | ⏳ todo | — |
 | S10 | CUDA path, Triton decode kernel, Kaggle runner | ⏳ todo | — |
 | S11 | Container, Modal runner, A100 baseline | ⏳ todo | — |
@@ -134,11 +134,114 @@ from a run of the harness on its stated hardware.
 | vLLM | same GPU, same model | measure with the harness | measure with the harness | `make bench` (arrives with the benchmark harness) |
 <!-- END:results -->
 
+## Serve it
+
+nanoserve speaks the OpenAI wire format on `/v1/completions` and `/v1/chat/completions`, so one
+client drives nanoserve and vLLM alike. The commands below were run on an Apple-silicon Mac (MPS)
+with the real Qwen3-0.6B, fetched once with
+`uv run python scripts/download_model.py --model Qwen/Qwen3-0.6B` into `./models/Qwen__Qwen3-0.6B`.
+The responses shown are trimmed to their shape. This section states no throughput or latency
+figure: none was measured here.
+
+Start the server. `MODEL_ID` is read by `EngineConfig.from_env` (the other `NANOSERVE_*`
+variables work as well), `HOST` defaults to `127.0.0.1` and `PORT` to `8000`:
+
+```bash
+MODEL_ID=./models/Qwen__Qwen3-0.6B uv run python -m nanoserve.server.api
+curl -s localhost:8000/health        # {"status":"ok","model":"./models/Qwen__Qwen3-0.6B"}
+curl -s localhost:8000/v1/models     # one entry, whose id is the MODEL_ID string
+```
+
+The served model's name is the `MODEL_ID` string, so a request that sets `model` must send exactly
+that string, or leave `model` out. Any other `model` is HTTP 404 with code `model_not_found`.
+
+Completion (`temperature: 0` is greedy):
+
+```bash
+curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' \
+  -d '{"prompt": "The capital of France is", "max_tokens": 16, "temperature": 0}'
+# {"id":"cmpl-...","object":"text_completion","model":"./models/Qwen__Qwen3-0.6B",
+#  "choices":[{"index":0,"text":" Paris. The capital of France is also ...","finish_reason":"length"}],
+#  "usage":{"prompt_tokens":5,"completion_tokens":16,"total_tokens":21}}
+```
+
+Chat. Qwen3 thinks by default (the reply can start with `<think>`), because the server passes
+the chat template's own defaults. Send `chat_template_kwargs` (the vLLM field name) to turn that
+off:
+
+```bash
+curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "Say hello in five words."}],
+       "max_tokens": 32, "temperature": 0,
+       "chat_template_kwargs": {"enable_thinking": false}}'
+# {"id":"chatcmpl-...","object":"chat.completion",
+#  "choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],
+#  "usage":{"prompt_tokens":18,"completion_tokens":3,"total_tokens":21}}
+```
+
+Without `chat_template_kwargs` the same request returned a `content` that began with
+`<think>\nOkay, the user wants me to say hello ...`.
+
+Streaming sends server-sent events, one `data:` line per chunk and a final `data: [DONE]`. With
+`stream_options.include_usage` every chunk carries `"usage": null` and one extra chunk, with
+`"choices": []` and the counts, comes after the last choice chunk and before `[DONE]`:
+
+```bash
+curl -sN localhost:8000/v1/completions -H 'Content-Type: application/json' \
+  -d '{"prompt": "The capital of France is", "max_tokens": 6, "temperature": 0,
+       "stream": true, "stream_options": {"include_usage": true}}'
+# data: {"usage":null,"id":"cmpl-...","choices":[{"index":0,"text":" Paris","finish_reason":null}],...}
+# ... (one chunk per piece of text; the last one has "finish_reason":"length")
+# data: {"usage":{"prompt_tokens":5,"completion_tokens":6,"total_tokens":11},"id":"cmpl-...","choices":[],...}
+# data: [DONE]
+```
+
+A chat stream sends `{"role": "assistant"}` in the first chunk that carries text (merged with its
+first content), never earlier. A client that disconnects aborts its request: the engine frees the
+sequence and its KV blocks. The engine loop runs on its own thread, so the event loop only parses
+requests and writes responses while the model steps.
+
+Every client error is HTTP 400 with the OpenAI error body (FastAPI's default 422 is replaced):
+
+```bash
+curl -s -w '\nHTTP %{http_code}\n' localhost:8000/v1/completions -H 'Content-Type: application/json' \
+  -d '{"prompt": "hi", "max_tokens": 100000}'
+# {"error":{"message":"request '...' is too large: prompt (1) + max_tokens (100000) = 100001
+#   exceeds max_model_len (40960)","type":"invalid_request_error","param":null,"code":null}}
+# HTTP 400
+```
+
+What the server does by default:
+
+- `temperature` 1.0, `top_p` 1.0, `max_tokens` 128 (`max_completion_tokens` wins on chat). A
+  field sent as `null` means the default. `top_k` 0 disables it; a negative value other than -1
+  is a 400.
+- `seed` `null` shares the engine's random stream (engine seed 0 unless `NANOSERVE_*` changes it),
+  so such a request is not reproducible on a busy server. A request with a `seed` has its own
+  stream: two runs of one seeded request on an otherwise idle server returned the same text here.
+  The wording to keep is "given the same logits row": the same seed gives the same sampled token
+  only when the model produces the same logits, and batch composition or the device can change
+  those.
+- `usage.completion_tokens` counts every token the engine produced, including the token that ended
+  the request (the end-of-sequence or a stop token id), so the 3 above are "Hello", "!" and the
+  end token. `prompt_tokens` is the number of ids the engine received.
+- `prompt` is a string or a list of strings (one choice per prompt, with its `index`); prompts
+  given as token ids are rejected.
+
+Fields that would change the output if they were honoured are rejected with a 400 instead of
+being ignored, unless they carry their default value (SDKs send `n: 1`, `logprobs: false`,
+`tools: []` and zero penalties, and those pass): `n`, `best_of`, `logprobs`, `top_logprobs`,
+`prompt_logprobs`, `echo`, `suffix`, `tools`, `tool_choice`, `functions`, `function_call`,
+`frequency_penalty`, `presence_penalty`, `logit_bias`, `response_format` other than `text`,
+`min_tokens`, `min_p`, `repetition_penalty` other than 1, `include_stop_str_in_output`, and any
+field starting with `guided_`. `stream_options` without `stream` is rejected too. Other unknown
+fields are ignored.
+
 ## Reproduce it yourself
 
-The engine arrives in later sessions. For now the steps below set up the development
-environment and run the test suite. Sections for Linux with CUDA, Kaggle, and Modal will be added
-as those paths are built.
+The engine, the offline `LLM` front end and the server exist now. The steps below set up the
+development environment and run the test suite. The benchmark harness and the Linux with CUDA,
+Kaggle, Modal and container paths are not built yet; their sections will be added as they are.
 
 <details>
 <summary>Mac (Apple Silicon, MPS)</summary>
