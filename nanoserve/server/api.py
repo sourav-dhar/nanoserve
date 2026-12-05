@@ -501,6 +501,8 @@ def create_app(config: EngineConfig | None = None, *, engine: LLMEngine | None =
     @app.get("/v1/models")
     async def list_models(request: Request) -> JSONResponse:
         async_engine = _running_engine(request)
+        if not async_engine.is_alive:  # as /health: dead or stopped is 503, not a stale 200
+            raise EngineDeadError("the engine is not running")
         return JSONResponse(ModelList(data=[ModelCard(id=async_engine.model_name)]).model_dump())
 
     @app.post("/v1/completions")

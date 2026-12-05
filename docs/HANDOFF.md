@@ -5,27 +5,27 @@ State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
 Starting a session? Read `## Next session` first.
 
 Contents. The line numbers are valid at the commit that last touched this list (the S08
-close-out PR #53's last commit); they go stale on the next edit. The `##` sections and the main
+follow-ups change's last commit); they go stale on the next edit. The `##` sections and the main
 S08 blocks (which are not headings of their own):
 
 - line   30: State
 - line   59: State: what merged in S08, open issues, CI, test counts
 - line  474: State: S08 evidence (mutants per task, probes, flaky CI test, CI times)
-- line  700: Design row to GitHub issue
-- line  724: Decisions
-- line 1367: Decisions: S08 plan rulings D1 to D13
-- line 1490: Decisions: S08 session (Sourav's instructions, rulings R1 to R11, reviews)
-- line 1647: Interfaces now frozen for S09 to S11
-- line 2213: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
-- line 2262: Interfaces: S08 HTTP contract (routes, streaming, errors)
-- line 2366: Interfaces: S08 examples, smoke script, Makefile
-- line 2415: Interfaces: test helpers
-- line 2539: Interfaces: test-run commands
-- line 2592: Known risks and to-dos
-- line 2655: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
-- line 3143: New to-dos from S08, by session
-- line 3221: Earlier to-dos that S08 resolved
-- line 3245: Next session (S09)
+- line  740: Design row to GitHub issue
+- line  764: Decisions
+- line 1407: Decisions: S08 plan rulings D1 to D13
+- line 1530: Decisions: S08 session (Sourav's instructions, rulings R1 to R11, reviews)
+- line 1687: Interfaces now frozen for S09 to S11
+- line 2253: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
+- line 2302: Interfaces: S08 HTTP contract (routes, streaming, errors)
+- line 2409: Interfaces: S08 examples, smoke script, Makefile
+- line 2459: Interfaces: test helpers
+- line 2583: Interfaces: test-run commands
+- line 2636: Known risks and to-dos
+- line 2699: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
+- line 3191: New to-dos from S08, by session
+- line 3274: Earlier to-dos that S08 resolved
+- line 3298: Next session (S09)
 
 ## State
 
@@ -696,6 +696,46 @@ S08 blocks (which are not headings of their own):
 - 33 issues (#1 to #33) exist in four milestones: v0.1-baseline 18, v0.2-fast 8, v0.3-production 1,
   v1.0-companion 6. Issues #1 to #12 are closed (S01 to S08) and #13 to #33 are open (`gh issue
   list --state all`, checked for the S08 close-out).
+- S08 follow-ups (a change cut from `main` at `b949dae`, three items, one commit each; its PR
+  number is to be added once it is opened; the full record is
+  `.superpowers/sdd/2026-12-05-s08-server/followups-report.md`, not committed).
+  - Flaky CI test (risk 17): a candidate fix (unconfirmed) is in the test, not a tolerance. The
+    oracle step of `check_mixed_step` was `PagedRunner.step` over three entries, which projects
+    all three rows through the head, while the runner under test projects the two sampling rows.
+    The head's last bits depend on the row count and the row's position; on this Mac (Apple M6,
+    CPU, 2 torch threads, tiny models, a throwaway script) a 1-row head against a 2-row head
+    differs by 7.15e-7 (Qwen3) and 4.77e-7 (Gemma 3) for the order chunk-decode (the 7.2e-7
+    precedent in `check_order`'s old comment was 1 row against 2, not 2 against 3), the 2
+    sampling rows of decode-chunk-prefill against a 3-row head by 2.38e-7 (both models), and rows
+    0 and 1 of the mixed-step order (decode-prefill-chunk) against a 3-row head by 0, at 1, 2, 4
+    and 8 threads. So the Mac cannot reproduce the CI failure; that the CI CPUs behave this way
+    for the mixed step is a hypothesis. The mixed step now takes the oracle's hidden states with
+    `PagedRunner.run` and projects only the sampling rows (`oracle_sampling_logits`, shared with
+    `check_order`); `VS_PAGED` stays exactly 0 and `VS_HF` is untouched.
+    `test_oracle_projects_only_the_sampling_rows` spies on `compute_logits` and asserts that the
+    oracle's head calls have the runner's row counts (`[1, 2]` each); with the old
+    `oracle.step(...)` back the oracle's calls are `[1, 3]` and it fails.
+  - Confirmation rule for that fix: 10 consecutive first-attempt green `test` jobs on CI. Derived
+    arithmetic, not a measurement: the S08 record lists 3 failed first attempts out of 9 (`4070a31`,
+    `69cb5f4`, `93d074c` failed; `c05b735`, `59008a1`, `601257e`, `844445f`, `dc1aca9`, `b4170ab`
+    passed), so if the fix did nothing and the failure rate stayed near 1/3, 10 green first
+    attempts in a row would have probability about (2/3)^10, about 1.7%. If it fails again, follow
+    risk 17 (measure on the CI platform).
+  - `GET /v1/models` is 503 `engine_unavailable` when the engine died or was closed, as `/health`
+    is (risk 19, the HTTP contract "Errors" bullet, the S09 bench to-do, and the cleanup to-do are
+    updated to say so). Only `list_models` changed: the submit routes already failed through
+    `submit`. Test: `test_models_503_when_engine_dead_or_stopped`, RED first (200 where 503 was
+    expected); mutant: remove the `is_alive` check, the test fails and nothing else does.
+  - The Hub-id default of `make smoke` (`MODEL_ID` unset, so `Qwen/Qwen3-0.6B`) was run by hand on
+    the Apple M6 (MPS, the real model): exit 0, `SMOKE OK`, 9 s wall. The download step ran
+    alone first (`scripts/download_model.py --model Qwen/Qwen3-0.6B`, 2 s) and fetched nothing:
+    `./models/Qwen__Qwen3-0.6B` already held the weights, `snapshot_download` checked the 7
+    files against the Hub in under a second (the 1.5 GB `model.safetensors` kept its mtime and
+    size), so it needed the network for metadata only; those download facts come from that
+    beforehand run, and the `make smoke` run printed the same fetch line. Offline generation, the
+    server (served id `Qwen/Qwen3-0.6B`) and `check models --served` all passed, and nothing was
+    left listening on port 8000. A first run on a machine without the weights would download
+    about 1.5 GB (not measured here). No code change.
 
 ## Design row to GitHub issue
 
@@ -2331,11 +2371,14 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   `server_error` with code `engine_unavailable` when the engine is dead or stopped, on the routes
   that submit and, as `{"status": "unavailable"}`, on `GET /health`
   (`test_health_503_when_engine_dead`).
-  **`GET /v1/models` is 503 only before the lifespan has run** (`app.state.async_engine` is None;
-  `test_no_engine_is_503`): `list_models` goes through `_running_engine`, which does not check
-  `is_alive`, so after the engine died or stopped it still answers 200 (read from the code; no test
-  asserts it). Read liveness from `/health` and the model id from `/v1/models`. A failure after a
-  stream started is sent as `data: {"error": {...}}` then `data:
+  **`GET /v1/models` was 503 only before the lifespan had run** (`app.state.async_engine` is None;
+  `test_no_engine_is_503`): `list_models` went through `_running_engine`, which does not check
+  `is_alive`, so after the engine died or stopped it still answered 200. Fixed in the "S08
+  follow-ups" change: `list_models` now also raises `EngineDeadError`
+  when `async_engine.is_alive` is false, so it is the same 503 `engine_unavailable` body as the
+  submit routes (`test_models_503_when_engine_dead_or_stopped`, after a death and after
+  `aclose()`). Read the model id from `/v1/models`; `/health` stays the liveness probe. A
+  failure after a stream started is sent as `data: {"error": {...}}` then `data:
   [DONE]`, and a group that ends with an index unfinished is an error event too, never a
   truncated success. A client that disconnects aborts its request and the engine frees its blocks
   within one step.
@@ -2394,7 +2437,8 @@ Examples and scripts (S08):
   its children, listed before the first signal). Eight steps; prints `SMOKE OK` only when all
   pass; on a failure after the server started it prints the tail of the server log; an EXIT trap
   stops the server on every path (a SIGTERM or SIGHUP sent to the script alone is tested).
-  The Hub-id default path (download, then `LLM(hub id)`) was not run by hand.
+  The Hub-id default path (download, then `LLM(hub id)`) was not run by hand in S08 (run later
+  in the "S08 follow-ups" change, where it passes; see "S08 follow-ups").
 - `scripts/smoke_check.py`: `check_models(body, served)`, `check_completion(body)`,
   `check_chat(body)`, `check_stream(sse_text, *, chat=False)`, `check_oversize(status, body)`,
   `SmokeCheckError(AssertionError)`, and `main(argv=None) -> int` with the subcommands `models FILE
@@ -2652,7 +2696,8 @@ Scripts and test helpers from S02 and S03:
     re-record only on purpose, one pair at a time, with `scripts/record_golden.py`.
 16. On CPU and MPS the KV pool comes from the constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a
     chosen number and not a measurement of free memory (S07 decision D5); see the S09 to-do.
-17. FLAKY CI TEST (open, no issue opened): `tests/test_model_runner.py::
+17. FLAKY CI TEST (a candidate fix, unconfirmed, is in the test: see "S08 follow-ups" for the
+    10-green-first-attempts rule; no issue opened): `tests/test_model_runner.py::
     test_runner_matches_paged_runner_and_hf[qwen3]` and `[gemma3]` assert an exact `torch.equal`
     of the engine's `ModelRunner` logits against `PagedRunner` on CPU (`VS_PAGED = {"cpu": 0,
     "mps": 0}`, S07). On the ubuntu CI runner they failed by 7.15e-7 and 9.54e-7 in three runs
@@ -2662,11 +2707,12 @@ Scripts and test helpers from S02 and S03:
     evidence) passed first time. It is not an S08 regression: the first failure is on a
     commit with no code change, and S08 changes no torch global state. A plausible cause is a
     different CPU or BLAS kernel path on some runner machines (a reading, not a measurement). It
-    can turn any PR's required `test` check red; the fix is a re-run until then. To do, in the next
-    session that touches `tests/test_model_runner.py` (or earlier if it bites again): measure the
+    can turn any PR's required `test` check red; the remedy is a re-run. The candidate fix (the
+    oracle projects only the sampling rows) is in the test; if it fails again after that, then, in
+    the next session that touches `tests/test_model_runner.py` (or earlier): measure the
     runner-versus-`PagedRunner` difference on the CI platform (S04 plan rule R11, not the ledger's
-    R11: record the measurement, set the
-    tolerance to the smallest one-digit number at least 10 times larger, keep `torch.equal` on the
+    R11: record the measurement, set a measured
+    tolerance (the smallest one-digit number at least 10 times larger), keep `torch.equal` on the
     Mac where it measures 0), and say in the comment that the CPU value is platform-specific. No
     issue was opened (Sourav was to decide).
 18. The server has no bound on the number of prompts in a list, the prompt size, or the body
@@ -2678,8 +2724,9 @@ Scripts and test helpers from S02 and S03:
 19. The served model name is the literal `MODEL_ID` string (a path such as
     `./models/Qwen__Qwen3-0.6B` in local runs), so a client that sends the Hub id
     (`Qwen/Qwen3-0.6B`) gets a 404 `model_not_found` unless it leaves `model` out or reads it from
-    `/v1/models`. The bench client must read `/v1/models` to learn the id (only the id: that route
-    stays 200 after the engine died, so liveness is `/health`).
+    `/v1/models`. The bench client must read `/v1/models` to learn the id (only the id; liveness
+    is `/health`. The route answered 200 after the engine died until the "S08 follow-ups"
+    change, which made it 503 like `/health`).
 20. A `BaseException` out of `engine.abort_request` inside the engine thread (`_apply_abort`,
     `_dispatch`) could strand a group: no command future is involved, so `_shutdown` has nothing
     to fail it through. Pathological (`abort_request` raises only on a bug), found by the Task 3
@@ -2719,7 +2766,8 @@ Scripts and test helpers from S02 and S03:
     `structured_outputs` is named twice in its 400 message (the table and the prefix both match);
     the `chat=` argument of the 400 handler has no HTTP test that asserts `param` for a chat-only
     field; one no-op line at `tests/test_server.py:638`; the plan's default `make smoke` path
-    (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand, while the
+    (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand in S08 (it passes
+    in the "S08 follow-ups" change), while the
     `MODEL_ID=<directory>` form was; the closed-loop test (`run_until_complete` in `to_thread`) has
     no timeout of its own (Task 3 minor 12); when a client sends non-empty `chat_template_kwargs`,
     any `TypeError` from the template call, including a template bug unrelated to the kwargs,
@@ -3142,7 +3190,10 @@ lengths, stopping, aborts, and the sampler wiring: `LLMEngine` and `EngineGenera
 
 New to-dos from S08, by session:
 
-1. Next session that touches `tests/test_model_runner.py` (S10 adds `block_tables` and `seq_lens`
+1. Candidate fix applied; confirm in CI (see "S08 follow-ups": 10 consecutive first-attempt green
+   `test` jobs). The oracle now projects only the sampling rows and the tolerance stays 0. If the
+   flake still shows in CI after that change, do what follows. Next session that
+   touches `tests/test_model_runner.py` (S10 adds `block_tables` and `seq_lens`
    to the runner, so probably S10; earlier if the flake bites again): replace the exact
    `torch.equal`
    of `test_runner_matches_paged_runner_and_hf` on CPU by a bound measured on the CI platform (risk
@@ -3155,8 +3206,9 @@ New to-dos from S08, by session:
    apart. Open an issue first if Sourav wants one (none exists).
 2. S09 (bench): the client and the server.
    - The bench client reads the model name from `GET /v1/models` (risk 19), never from a flag
-     default, and checks liveness with `GET /health`, not `/v1/models` (which stays 200 after the
-     engine died). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so
+     default, and checks liveness with `GET /health`, not `/v1/models` (which stayed 200 after the
+     engine died until the "S08 follow-ups" change made it 503; `/health` is still the probe). It
+     must not send fields the server rejects (`n`, `logprobs`, penalties, and so
      on;
      see D8). It should set `temperature`, `max_tokens`, and (for fixed-length outputs)
      `ignore_eos` explicitly, because the server defaults are temperature 1.0 and `max_tokens`
@@ -3209,12 +3261,13 @@ New to-dos from S08, by session:
      torch, and transformers; R9). Declare them if the lock ever changes for another reason.
    - `examples/serve.py` and `api.main` read `PORT` with `int(...)`, so a non-numeric `PORT`
      raises while building the parser or starting; left alone on purpose (Task 12a).
-   - `GET /v1/models` answers 200 after the engine died or stopped, while `/health` and the submit
-     routes answer 503: make it 503 too (check `async_engine.is_alive` in `list_models`) and add a
-     test next to `test_health_503_when_engine_dead`. Not done in S08 (found in the PR #53 review).
+   - DONE in the "S08 follow-ups" change: `GET /v1/models` answered 200 after the engine died or
+     stopped, while `/health` and the submit routes answer 503; `list_models` now checks
+     `async_engine.is_alive`, with `test_models_503_when_engine_dead_or_stopped` next to
+     `test_health_503_when_engine_dead` (found in the PR #53 review, not done in S08).
    - `tests/test_server_disconnect.py` keeps its own `P11`, `P5`, `COMPLETIONS`, and `comp`.
    - The optional offline Hub-id smoke test was skipped (Task 12a); the Hub-id default of `make
-     smoke` was not run by hand (risk 26).
+     smoke` was not run by hand in S08 (risk 26; run in the "S08 follow-ups" change, it passes).
 8. The S07 to-dos for S09 and S10 that S08 did not touch stay as they are (see "New to-dos from
    S07"); S06 to-do 6 (measure the preempt and re-admit waste, risk 12) is S09's.
 

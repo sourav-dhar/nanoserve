@@ -37,7 +37,7 @@ milestones:
       - id: S08
         title: OpenAI-compatible server, examples, smoke test, first demo
         status: done
-        prs: [51, 52, 53]
+        prs: [51, 52, 53, 55]
       - id: S09
         title: Benchmark harness and Mac MPS benchmark row
         status: todo
