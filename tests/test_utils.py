@@ -187,7 +187,7 @@ def _git(repo, *args):
     """Run git in ``repo`` with an identity from the environment (CI has no global one)."""
     env = {**os.environ, **_GIT_IDENTITY}
     proc = subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", *args],
+        ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
         cwd=repo,
         env=env,
         capture_output=True,
@@ -197,9 +197,15 @@ def _git(repo, *args):
     return proc.stdout.strip()
 
 
+def _isolate_git_env(monkeypatch):
+    """Drop variables that would point git at another repository, or at a hook set."""
+    for name in ("NANOSERVE_GIT_COMMIT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def temp_repo(tmp_path, monkeypatch):
-    monkeypatch.delenv("NANOSERVE_GIT_COMMIT", raising=False)
+    _isolate_git_env(monkeypatch)
     _git(tmp_path, "init", "-q")
     (tmp_path / "tracked.txt").write_text("one\n")
     _git(tmp_path, "add", "tracked.txt")
@@ -234,7 +240,7 @@ def test_env_stamp_git_unreadable(monkeypatch):
     assert stamp["git_dirty"] is None
 
 
-def test_env_stamp_empty_variable_is_ignored(monkeypatch, temp_repo):
+def test_git_state_empty_variable_is_ignored(monkeypatch, temp_repo):
     monkeypatch.setenv("NANOSERVE_GIT_COMMIT", "")
     sha, dirty = ns_logging.git_state(temp_repo)
     assert sha == _git(temp_repo, "rev-parse", "HEAD")
@@ -260,8 +266,16 @@ def test_git_state_variable_wins_and_leaves_dirty_unknown(monkeypatch, temp_repo
     assert ns_logging.git_state(temp_repo) == ("feedbeef", None)
 
 
+def test_git_state_repo_without_commits_is_unknown(monkeypatch, tmp_path):
+    _isolate_git_env(monkeypatch)
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "tracked.txt").write_text("one\n")
+    _git(tmp_path, "add", "tracked.txt")
+    assert ns_logging.git_state(tmp_path) == (None, None)
+
+
 def test_git_state_outside_a_repo_is_unknown(monkeypatch, tmp_path):
-    monkeypatch.delenv("NANOSERVE_GIT_COMMIT", raising=False)
+    _isolate_git_env(monkeypatch)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     assert ns_logging.git_state(tmp_path) == (None, None)
 

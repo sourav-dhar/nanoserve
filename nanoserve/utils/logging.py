@@ -5,10 +5,11 @@ states the rule: a result without its environment stamp is not reported. ``env_s
 the stamp cheap to attach, and it always returns the same keys so that two logs can be
 compared field by field.
 
-Importing this module imports no accelerator library. ``env_stamp`` imports torch when it is
-called, and it never imports ``vllm``; the vLLM version is read from the installed package
-metadata instead. ``git_state`` imports no torch, so a client process can stamp its own
-checkout without loading the accelerator stack.
+Importing this module runs ``nanoserve/__init__.py``, which imports the engine and so torch.
+What touches an accelerator is ``env_stamp``: it reads ``torch.cuda`` when it is called, and
+it never imports ``vllm``; the vLLM version is read from the installed package metadata
+instead. ``git_state`` makes no torch call and opens no CUDA context, so a client process can
+stamp its own checkout without touching the GPU it is measuring.
 """
 
 from __future__ import annotations
@@ -121,7 +122,10 @@ def _run(cmd: list[str]) -> str | None:
 
 
 def git_state(directory: Path | None = None) -> tuple[str | None, bool | None]:
-    """Return ``(commit, dirty)`` for the checkout holding ``directory``, imports no torch.
+    """Return ``(commit, dirty)`` for the checkout holding ``directory``.
+
+    It makes no torch call and opens no CUDA context (importing this module still imports
+    torch, through ``nanoserve/__init__.py``).
 
     ``directory`` defaults to the ``nanoserve`` package directory. The commit
     is ``NANOSERVE_GIT_COMMIT`` when that variable is set and not empty (a container or a
@@ -129,8 +133,9 @@ def git_state(directory: Path | None = None) -> tuple[str | None, bool | None]:
     about the working tree. Otherwise the commit is ``git rev-parse HEAD`` and ``dirty`` is
     ``True`` when ``git status --porcelain --untracked-files=no`` lists a change to a tracked
     file, ``False`` when it exits 0 with no output, so untracked files (result files) do not
-    count. Each part is ``None`` when git is missing, fails, or times out. The dirty check
-    does not go through ``_run``, which would turn the empty output of a clean tree into
+    count. Both parts are ``None`` when git is missing, fails, or times out, and when the
+    commit cannot be read (a repository with no commit yet), in which case ``git status`` is
+    not run. The dirty check does not go through ``_run``, which would turn the empty output of a clean tree into
     ``None``.
     """
     from_env = os.environ.get(_COMMIT_ENV)
@@ -139,6 +144,8 @@ def git_state(directory: Path | None = None) -> tuple[str | None, bool | None]:
     if directory is None:
         directory = Path(__file__).resolve().parents[1]
     commit = _run(["git", "-C", str(directory), "rev-parse", "HEAD"])
+    if commit is None:
+        return None, None
     return commit, _git_dirty(directory)
 
 
