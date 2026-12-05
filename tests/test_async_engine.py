@@ -684,23 +684,25 @@ async def test_stats_snapshot_published_by_engine_thread(qwen_path):
         # at=2 holds the engine at the start of step 2, so step 1 has run and published.
         gate = StepGate(ae.engine, at=2)
         group = await within(10, ae.submit([spec(P11, 8)]))
-        await wait_for_event(gate.reached)
-        held = ae.stats
-        assert held.kv_blocks_free < held.kv_blocks_total
-        assert held.num_running == 1 and held.num_steps == 1
-        assert held is ae.stats  # one reference, not rebuilt on every read
-        # Make the engine thread slow to publish the snapshot of the finishing step (the engine
-        # is drained then). Delivering that step's outputs first would let the stream end while
-        # the old snapshot is still the latest.
-        real_stats = ae.engine.stats
+        try:
+            await wait_for_event(gate.reached)
+            held = ae.stats
+            assert held.kv_blocks_free < held.kv_blocks_total
+            assert held.num_running == 1 and held.num_steps == 1
+            assert held is ae.stats  # one reference, not rebuilt on every read
+            # Make the engine thread slow to publish the snapshot of the finishing step (the engine
+            # is drained then). Delivering that step's outputs first would let the stream end while
+            # the old snapshot is still the latest.
+            real_stats = ae.engine.stats
 
-        def slow_when_drained():
-            if not ae.engine.has_unfinished():
-                time.sleep(0.3)
-            return real_stats()
+            def slow_when_drained():
+                if not ae.engine.has_unfinished():
+                    time.sleep(0.3)
+                return real_stats()
 
-        ae.engine.stats = slow_when_drained
-        gate.release.set()
+            ae.engine.stats = slow_when_drained
+        finally:
+            gate.release.set()
         got = await within(10, collect(group))
         assert got[0][-1].finished
         # No waiting and no polling: the final snapshot was published before the finishing
@@ -738,7 +740,10 @@ async def test_stats_reads_no_engine_state_from_loop(qwen_path):
         for _ in range(100):
             assert ae.stats is not None
         assert loop_thread not in callers
-        # The engine thread does call it (an engine command makes it publish).
+        # The engine thread does call it (an engine command makes it publish). The result of a
+        # command reaches the loop before that batch's publish, so a second command is the
+        # barrier: the thread handles it only after the first iteration, publish included.
+        await within(10, ae.run_on_engine_thread(lambda engine: None))
         await within(10, ae.run_on_engine_thread(lambda engine: None))
         assert callers and loop_thread not in callers
 
@@ -753,3 +758,9 @@ async def test_engine_info_keys(qwen_path):
         assert info["block_size"] == ae.engine.config.block_size
         assert info["model"] == ae.engine.config.model
         assert json.loads(json.dumps(info, allow_nan=False)) == info
+
+
+async def test_engine_info_is_a_copy(qwen_path):
+    async with serving(qwen_path) as ae:
+        ae.engine_info["block_size"] = -1
+        assert ae.engine_info["block_size"] == ae.engine.config.block_size

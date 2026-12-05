@@ -31,6 +31,7 @@ silent truncated success. An error finish (non-finite logits) is an ordinary out
 from __future__ import annotations
 
 import asyncio
+import copy
 import itertools
 import queue
 import threading
@@ -235,7 +236,8 @@ class AsyncEngine:
     handled a batch of commands and after every ``step()`` returns, before that step's outputs
     are delivered, so a client that saw its stream end never reads older stats; the event loop
     only reads the reference and never calls the engine. Before ``start`` it is the snapshot
-    taken in ``__init__``. ``engine_info`` describes the engine's settings (every field of
+    taken in ``__init__``. A failure while building a snapshot is fatal on purpose, like a
+    raising ``step()``: the engine thread fails every group and exits. ``engine_info`` describes the engine's settings (every field of
     ``EngineConfig`` and ``kv_budget_bytes``, JSON-safe), also taken in ``__init__``.
     """
 
@@ -281,8 +283,8 @@ class AsyncEngine:
 
     @property
     def engine_info(self) -> dict[str, object]:
-        """The engine's settings: every ``EngineConfig`` field plus ``kv_budget_bytes``."""
-        return self._engine_info
+        """A copy of the engine's settings: every ``EngineConfig`` field plus ``kv_budget_bytes``."""
+        return copy.deepcopy(self._engine_info)
 
     @property
     def steps_started(self) -> int:
