@@ -47,7 +47,17 @@ NON_CUDA_KV_BUDGET_BYTES = 2 * 1024**3
 
 
 class EngineError(RuntimeError):
-    """The engine hit a state it cannot continue from; it is not reusable afterwards."""
+    """The engine hit a state it cannot continue from, or a request ended with an error.
+
+    ``texts`` is set only by ``LLM.generate`` and ``LLM.chat`` when some requests ended with
+    ``finish_reason == "error"``: one entry per prompt, in prompt order, the text of every
+    request that ran to its end and ``None`` for each one that failed. It is ``None`` when the
+    error has no per-prompt result (an empty schedule in ``step``).
+    """
+
+    def __init__(self, message: str, texts: list[str | None] | None = None) -> None:
+        super().__init__(message)
+        self.texts = texts
 
 
 def _free_kv_bytes(device: str) -> int:
@@ -395,7 +405,7 @@ class LLM:
       ``device`` and ``dtype`` arguments win over both.
     - :meth:`chat` applies the model's chat template without ``enable_thinking``, so on Qwen3
       the answer may start with visible ``<think>`` text and run out of ``max_tokens`` before
-      any answer appears. ``chat_template_kwargs`` support is planned with the server (S08).
+      any answer appears. Pass ``chat_template_kwargs={"enable_thinking": False}`` to turn that off.
     - ``generate`` encodes each prompt as text with the tokenizer's special tokens. A chat that
       was rendered to text with ``tokenize=False`` and passed to ``generate`` would get a second
       BOS on a Gemma model. Use :meth:`chat`, which feeds the template's own ids to the engine.
@@ -426,9 +436,10 @@ class LLM:
         ``RequestTooLargeError``), the prompts already queued are aborted and the error is
         re-raised, so the engine is as it was. If a request ends with ``finish_reason ==
         "error"`` (a non-finite logits row), the other requests are still run to completion,
-        and then ``EngineError`` names the failed request ids; the engine is reusable. Any other
-        exception during the run aborts this call's unfinished requests and propagates, but the
-        engine is then not guaranteed to be reusable.
+        and then ``EngineError`` names the failed request ids and carries the other prompts'
+        texts in ``EngineError.texts`` (prompt order, ``None`` for a failed prompt); the engine
+        is reusable. Any other exception during the run aborts this call's unfinished requests
+        and propagates, but the engine is then not guaranteed to be reusable.
         """
         if isinstance(prompts, str):
             raise TypeError("prompts must be a list of strings, not a single string")
@@ -442,15 +453,24 @@ class LLM:
         self,
         messages_list: list[list[dict[str, str]]],
         sampling_params: SamplingParams | list[SamplingParams] | None = None,
+        chat_template_kwargs: dict[str, object] | None = None,
     ) -> list[str]:
         """Like :meth:`generate`, with one chat (a list of role/content messages) per prompt.
 
         Each chat is rendered by the tokenizer's chat template straight to token ids, which are
-        passed to the engine as they are (no second BOS). A tokenizer without a chat template
+        passed to the engine as they are (no second BOS). ``chat_template_kwargs`` (for example
+        ``{"enable_thinking": False}``) goes to the template for every chat of the batch. A
+        tokenizer without a chat template, or a ``chat_template_kwargs`` that is not a dict or
+        has a non-string key or names a reserved key (``nanoserve.tokenizer.RESERVED_TEMPLATE_KWARGS``),
         raises ``ValueError`` before anything is queued.
         """
         params = self._params_per_prompt(len(messages_list), sampling_params)
-        ids = [self.engine.tokenizer.apply_chat_template(messages) for messages in messages_list]
+        tokenizer = self.engine.tokenizer
+        tokenizer.check_template_kwargs(chat_template_kwargs)  # before encoding any chat
+        ids = [
+            tokenizer.apply_chat_template(messages, chat_template_kwargs=chat_template_kwargs)
+            for messages in messages_list
+        ]
         queued = [
             {"prompt_token_ids": prompt_ids, "sampling_params": one}
             for prompt_ids, one in zip(ids, params)
@@ -514,6 +534,10 @@ class LLM:
         if failed:
             raise EngineError(
                 f"request(s) {', '.join(failed)} ended with finish_reason 'error' "
-                "(non-finite logits); the other requests were run to completion"
+                "(non-finite logits); the other requests were run to completion",
+                texts=[
+                    None if request_id in failed else "".join(pieces[request_id])
+                    for request_id in request_ids
+                ],
             )
         return ["".join(pieces[request_id]) for request_id in request_ids]

@@ -12,6 +12,20 @@ CHAT_TEMPLATE = (
     "{% if add_generation_prompt %}<|assistant|>{% endif %}"
 )
 
+KWARG_CHAT_TEMPLATE = (
+    "{% for m in messages %}<|{{ m['role'] }}|>{{ m['content'] }}\n{% endfor %}"
+    "{% if add_generation_prompt %}<|assistant|>"
+    "{% if enable_thinking is defined and not enable_thinking %}z{% endif %}{% endif %}"
+)
+"""``CHAT_TEMPLATE`` plus a variable: with ``enable_thinking=False`` the generation prompt gets a
+trailing ``z``, so the ids differ by exactly one id and only when the kwarg reaches the template."""
+
+
+def use_kwarg_chat_template(path: pathlib.Path) -> pathlib.Path:
+    """Replace the chat template of the tokenizer saved at ``path`` with ``KWARG_CHAT_TEMPLATE``."""
+    (path / "chat_template.jinja").write_text(KWARG_CHAT_TEMPLATE)
+    return path
+
 
 BYTEFALLBACK_ID_OFFSET = 2
 """The id of byte ``b`` in the ByteFallback fixture is ``b + BYTEFALLBACK_ID_OFFSET``."""

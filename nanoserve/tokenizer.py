@@ -16,6 +16,32 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 PROMPT_CONTEXT_TOKENS = 5
 """How many trailing prompt token ids seed the detokenizer's decode window."""
 
+RESERVED_TEMPLATE_KWARGS = frozenset(
+    {
+        "self",
+        "messages",
+        "conversation",
+        "tools",
+        "documents",
+        "chat_template",
+        "add_generation_prompt",
+        "continue_final_message",
+        "tokenize",
+        "sanitize_control_tokens",
+        "padding",
+        "truncation",
+        "max_length",
+        "return_tensors",
+        "return_dict",
+        "return_assistant_tokens_mask",
+        "tokenizer_kwargs",
+    }
+)
+"""Keys ``chat_template_kwargs`` may not carry: ``messages`` plus every named parameter of
+``PreTrainedTokenizerBase.apply_chat_template``, ``self`` included (a test compares this set with its signature).
+They either change the shape of the result (tensors, padding, truncation), replace the model's
+template, or are set by this wrapper; only template variables such as ``enable_thinking`` pass."""
+
 
 class Tokenizer:
     """A thin wrapper over a Hugging Face fast tokenizer.
@@ -46,22 +72,82 @@ class Tokenizer:
         return self.hf.encode(text, add_special_tokens=add_special_tokens)
 
     def apply_chat_template(
-        self, messages: list[dict[str, str]], add_generation_prompt: bool = True
+        self,
+        messages: list[dict[str, str]],
+        add_generation_prompt: bool = True,
+        chat_template_kwargs: dict[str, object] | None = None,
     ) -> list[int]:
         """Render a chat message list to token ids using the model's own template.
 
+        Args:
+            messages: The chat, as role/content dicts.
+            add_generation_prompt: Whether to end with the assistant's turn opener.
+            chat_template_kwargs: Extra variables for the template, for example
+                ``{"enable_thinking": False}`` on Qwen3. ``None`` and ``{}`` add nothing.
+
         Raises:
-            ValueError: If the tokenizer has no chat template (transformers' error); a server
-                should turn it into a client error, not a 500.
+            ValueError: If ``chat_template_kwargs`` is not a dict or None, has a non-string key, or
+                names a reserved key (``RESERVED_TEMPLATE_KWARGS``); all are checked before the
+                template runs. Also if the tokenizer has no chat template (transformers' error),
+                and if the template call raises ``TypeError`` while client kwargs were passed
+                (the template did not accept them; without client kwargs the ``TypeError`` is a
+                bug and propagates). A server should turn each into a client error, not a 500.
         """
+        extra = self.check_template_kwargs(chat_template_kwargs)
         # return_dict=False keeps the plain list of ids; transformers 5 otherwise returns a
         # BatchEncoding.
-        return self.hf.apply_chat_template(
-            messages,
-            add_generation_prompt=add_generation_prompt,
-            tokenize=True,
-            return_dict=False,
-        )
+        try:
+            ids = self.hf.apply_chat_template(
+                messages,
+                add_generation_prompt=add_generation_prompt,
+                tokenize=True,
+                return_dict=False,
+                **extra,
+            )
+        except TypeError as error:
+            if not extra:
+                raise  # nothing from the client was passed, so this is a bug, not bad input
+            raise ValueError(
+                f"the chat template call did not accept chat_template_kwargs: {error}"
+            ) from error
+        # Defence in depth: whatever the template call returned must be a plain list of ids,
+        # since the engine takes it as prompt_token_ids.
+        if not isinstance(ids, list) or not all(
+            isinstance(i, int) and not isinstance(i, bool) for i in ids
+        ):
+            raise ValueError(
+                f"the chat template did not produce a list of token ids (got {type(ids).__name__})"
+            )
+        return ids
+
+    @staticmethod
+    def check_template_kwargs(chat_template_kwargs: object) -> dict[str, object]:
+        """Validate ``chat_template_kwargs`` and return it as a dict (empty for None).
+
+        Raises:
+            ValueError: If it is neither None nor a dict, has a non-string key, or
+            holds a reserved key.
+        """
+        if chat_template_kwargs is None:
+            return {}
+        if not isinstance(chat_template_kwargs, dict):
+            # One error type for every bad value, so a server maps all of them to one client error.
+            raise ValueError(  # noqa: TRY004
+                f"chat_template_kwargs must be a dict or None, got "
+                f"{type(chat_template_kwargs).__name__}"
+            )
+        bad_keys = [key for key in chat_template_kwargs if not isinstance(key, str)]
+        if bad_keys:
+            raise ValueError(
+                f"chat_template_kwargs keys must be strings, got {type(bad_keys[0]).__name__}"
+            )
+        reserved = sorted(RESERVED_TEMPLATE_KWARGS.intersection(chat_template_kwargs))
+        if reserved:
+            raise ValueError(
+                f"chat_template_kwargs may not set {', '.join(reserved)}; "
+                "those are fixed by the server or change the shape of the result"
+            )
+        return chat_template_kwargs
 
     def decode(self, token_ids: list[int], skip_special_tokens: bool = True) -> str:
         """Decode token ids to text, leaving the text's spacing exactly as the tokens give it."""
