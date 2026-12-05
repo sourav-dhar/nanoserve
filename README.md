@@ -85,7 +85,7 @@ flowchart LR
 | S06 | Scheduler and sampler | ✅ done | [#46](https://github.com/sourav-dhar/nanoserve/pull/46), [#47](https://github.com/sourav-dhar/nanoserve/pull/47), [#48](https://github.com/sourav-dhar/nanoserve/pull/48) |
 | S07 | Engine step loop and golden regression | ✅ done | [#49](https://github.com/sourav-dhar/nanoserve/pull/49), [#50](https://github.com/sourav-dhar/nanoserve/pull/50) |
 | S08 | OpenAI-compatible server, examples, smoke test, first demo | ✅ done | [#51](https://github.com/sourav-dhar/nanoserve/pull/51), [#52](https://github.com/sourav-dhar/nanoserve/pull/52), [#53](https://github.com/sourav-dhar/nanoserve/pull/53), [#55](https://github.com/sourav-dhar/nanoserve/pull/55) |
-| S09 | Benchmark harness and Mac MPS benchmark row | ⏳ todo | — |
+| S09 | Benchmark harness and Mac MPS benchmark row | 🚧 in progress | — |
 | S10 | CUDA path, Triton decode kernel, Kaggle runner | ⏳ todo | — |
 | S11 | Container, Modal runner, A100 baseline | ⏳ todo | — |
 | S12 | Docs, figures, explainer media, tag v0.1.0 | ⏳ todo | — |
@@ -133,6 +133,95 @@ from a run of the harness on its stated hardware.
 | nanoserve | any | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
 | vLLM | same GPU, same model | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
 <!-- END:results -->
+
+## Benchmark it
+
+The harness in `bench/` drives a running nanoserve server over the OpenAI streaming API, sweeps a
+list of request rates, and writes one JSON file per run to `bench/results/`. The results table
+above is rendered from those files, so it holds a number only where a committed run backs it.
+This section defines what the harness measures. It states no throughput or latency figure.
+
+**Workload.** The prompts come from real conversations: the ShareGPT file
+`ShareGPT_V3_unfiltered_cleaned_split.json` of the Hugging Face dataset
+`anon8231489123/ShareGPT_Vicuna_unfiltered`, pinned at revision
+`192ab2185289094fc556ec8ce5ce1e8e587154ca`. The download is 673 MB (672,837,942 bytes in the Hub
+metadata), it lands in the Hugging Face cache, and its sha256 is checked before use. We sample it
+with the filters of vLLM v0.34.0's `ShareGPTDataset`: a seeded shuffle, the first turn as the
+prompt and the second turn as the reference reply, and only pairs that pass `is_valid_sequence`
+(prompt and reply of at least 4 tokens, prompt at most 1024, prompt plus reply at most 2048,
+counted with the served model's tokenizer). No dataset text is committed. The results JSON
+records the dataset, revision, file hash, seed, filters and a hash of the sampled list, so any
+machine regenerates the same prompts. Each sweep point gets its own slice of the sample, so no
+prompt is sent twice in a run.
+
+**Requests.** Each request is a streaming `POST /v1/completions` with `temperature` 0,
+`ignore_eos` true, `max_tokens` set to the token count of the reference reply, and
+`stream_options.include_usage`. Greedy decoding and `ignore_eos` make every request generate
+exactly `max_tokens` tokens, so the work is the same on every engine. Token counts come from the
+`usage` chunk and never from counting chunks; a stream without `usage`, or with a different
+count, is a failed request. Arrivals are a Poisson process at each swept rate, and `inf` sends
+the whole point at once. A few warmup requests run one at a time before the first point and are
+not measured.
+
+**Metrics.** Per point, over the requests that succeeded: TTFT (first text chunk minus send
+time), TPOT (end-to-end time after the first token, divided by the tokens after it), the
+inter-chunk gap, end-to-end latency, output throughput in tokens per second, and goodput in
+requests per second. The inter-chunk gap is the ITL of [FACTS.md](FACTS.md) section 5, measured
+between streamed chunks and labelled so, because one chunk can hold more than one token.
+Goodput counts the requests whose TTFT and TPOT are both within their limits. The harness also
+polls `/health` every 0.5 s (a default) for the KV pool used (the share of KV blocks allocated)
+and the KV slot utilisation (the fraction of allocated blocks holding live tokens, as FACTS.md
+defines it), and reports the point's preemptions and discarded tokens (KV entries thrown away by
+a preemption and rebuilt on re-admission). A point with any failed request is listed with its
+failures and is excluded from the headline.
+
+**Headline.** The headline is throughput at equal p95 TTFT: the highest output throughput among
+the points with no failed request and a p95 TTFT of at most 2000 ms, with the peak throughput
+beside it. The 2000 ms is a default (`--slo-ttft-ms`), not a measured value. We apply the
+200 ms default of `--slo-tpot-ms` to each request's TPOT instead of to each inter-chunk gap, as
+the design does, because chunking differs between engines and a gap that holds back a stop-string
+prefix merges chunks; TPOT does not depend on how the output is chunked.
+
+**Stamp.** The server reports its own environment through `/health`, so the stamp describes the
+machine that ran the model and not the client: the Python, platform and library versions, the
+device or GPU, the git commit and whether the tree was dirty, every engine setting, and the number
+of KV blocks and the memory budget they came from. The harness copies it into the results JSON. A server that does
+not report it (vLLM, for one) leaves those fields `null` and the hardware label reads "unknown".
+
+To check the pipeline without a model, run the tiny target. It builds a tiny random checkpoint,
+serves it on CPU, and sends six requests from a small fixture file in the ShareGPT shape, with no
+network and no download. Its numbers describe a random model and mean nothing; the target only
+shows that the harness runs end to end. The output goes to `artifacts/bench/`, which git ignores:
+
+```bash
+make bench-tiny
+```
+
+To measure the real model, run the bench target. It starts the server itself on the default
+device (MPS on a Mac), with `MODEL_ID` defaulting to `./models/Qwen__Qwen3-0.6B` (fetch it as
+shown under "Serve it") and `MODEL_LABEL` to `Qwen/Qwen3-0.6B`. `BENCH_ARGS` passes the rest to
+`bench.run_ours`; `--num-requests` (requests per point) and `--rates` are required. The first run
+downloads the ShareGPT file:
+
+```bash
+make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf"
+```
+
+The other options, such as `--seed`, `--warmup`, `--slo-ttft-ms`, `--slo-tpot-ms`,
+`--request-timeout` (600 s by default) and `--overwrite`, are listed by
+`uv run python -m bench.run_ours --help`. The server's log goes to `artifacts/bench/server.log`.
+Each request holds one connection open, so the shell's open-file limit must exceed the number of
+requests per point by at least 72 (8 for the poller and a margin of 64). A macOS shell defaults
+to a limit of 256. The harness stops before the point and prints the value to use when the limit
+is too low, for example:
+
+```bash
+ulimit -n 4096    # in the same shell, before make bench
+```
+
+The results file lands in `bench/results/`, named from the engine, the hardware, the model label
+and the workload. Run `make readme` to render the committed files into the results table above,
+and `make readme-check` to confirm the README matches them.
 
 ## Serve it
 
