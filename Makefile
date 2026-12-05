@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny readme readme-check secrets check
+.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny demo readme readme-check secrets check
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -41,6 +41,13 @@ smoke:
 
 smoke-tiny:
 	SMOKE_TINY=1 uv run bash scripts/smoke.sh
+
+# Records docs/media/stream.gif from docs/media/tapes/stream.tape: starts the server on port 8765
+# with the real Qwen3-0.6B on MPS, streams one chat reply through examples/stream_client.py, and
+# stops the server. Needs vhs, ffmpeg and ttyd (brew install vhs) and the local weights in
+# ./models/Qwen__Qwen3-0.6B; it runs the real model on MPS, so it takes about a minute.
+demo:
+	vhs docs/media/tapes/stream.tape
 
 readme:
 	uv run python scripts/readme_sync.py

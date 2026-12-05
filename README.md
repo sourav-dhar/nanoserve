@@ -143,6 +143,12 @@ with the real Qwen3-0.6B, fetched once with
 The responses shown are trimmed to their shape. This section states no throughput or latency
 figure: none was measured here.
 
+![nanoserve streaming a chat reply from Qwen3-0.6B on Apple MPS](docs/media/stream.gif)
+
+The recording is real: Qwen3-0.6B on the Apple M6 chip's GPU (MPS), served by nanoserve and read
+by `examples/stream_client.py`, produced by `make demo` (`docs/media/tapes/stream.tape`). It shows
+no performance figure.
+
 Start the server. `MODEL_ID` is read by `EngineConfig.from_env` (the other `NANOSERVE_*`
 variables work as well), `HOST` defaults to `127.0.0.1` and `PORT` to `8000`:
 
