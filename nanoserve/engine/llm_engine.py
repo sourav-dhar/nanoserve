@@ -367,3 +367,127 @@ class LLMEngine:
                 num_free_blocks=self.allocator.num_free_blocks,
             )
         return outputs
+
+
+class LLM:
+    """The offline front end: give it prompts, get texts back.
+
+    ``LLM(model, **engine_kwargs)`` builds ``EngineConfig.from_env(model=model, **engine_kwargs)``
+    and an :class:`LLMEngine`; ``generate`` and ``chat`` run a whole batch to completion and
+    return one text per prompt, in prompt order. The engine is ``LLM.engine``.
+
+    Defaults to know before you call it (nothing here is changed from the engine's own):
+
+    - ``SamplingParams()`` samples at temperature 1.0 and stops after ``max_tokens=128`` tokens.
+    - The engine seed defaults to 0, so ``LLM().generate(prompt)`` samples but is repeatable
+      within one process (requests that share the engine generator draw from one stream, so a
+      request's text also depends on what ran before it). Pass ``temperature=0.0`` for greedy.
+    - The device and dtype are picked automatically: a Mac gets MPS and BF16. Pass ``device``
+      and ``dtype`` to choose.
+    - ``generate`` encodes each prompt as text with the tokenizer's special tokens. A chat that
+      was rendered to text with ``tokenize=False`` and passed to ``generate`` would get a second
+      BOS on a Gemma model. Use :meth:`chat`, which feeds the template's own ids to the engine.
+
+    The returned text is what a streaming client would have received: the concatenation of the
+    ``delta_text`` of every step, so it never contains a stop string or the stop token.
+    """
+
+    def __init__(self, model: str = "Qwen/Qwen3-0.6B", **engine_kwargs: object) -> None:
+        self.engine = LLMEngine(EngineConfig.from_env(model=model, **engine_kwargs))
+
+    def generate(
+        self,
+        prompts: list[str],
+        sampling_params: SamplingParams | list[SamplingParams] | None = None,
+    ) -> list[str]:
+        """Complete every prompt and return the texts in prompt order (not finish order).
+
+        ``sampling_params`` is ``None`` (``SamplingParams()`` for all), one object for all, or a
+        list with one entry per prompt; a list of the wrong length raises ``ValueError`` before
+        anything is queued.
+
+        The call is atomic on the way in: if queuing a prompt raises (``ValueError``,
+        ``RequestTooLargeError``), the prompts already queued are aborted and the error is
+        re-raised, so the engine is as it was. If a request ends with ``finish_reason ==
+        "error"`` (a non-finite logits row), the other requests are still run to completion,
+        and then ``EngineError`` names the failed request ids; the engine is reusable. Any other
+        exception during the run aborts this call's unfinished requests and propagates, but the
+        engine is then not guaranteed to be reusable.
+        """
+        if isinstance(prompts, str):
+            raise TypeError("prompts must be a list of strings, not a single string")
+        params = self._params_per_prompt(len(prompts), sampling_params)
+        queued = [
+            {"prompt": prompt, "sampling_params": one} for prompt, one in zip(prompts, params)
+        ]
+        return self._run(queued)
+
+    def chat(
+        self,
+        messages_list: list[list[dict[str, str]]],
+        sampling_params: SamplingParams | list[SamplingParams] | None = None,
+    ) -> list[str]:
+        """Like :meth:`generate`, with one chat (a list of role/content messages) per prompt.
+
+        Each chat is rendered by the tokenizer's chat template straight to token ids, which are
+        passed to the engine as they are (no second BOS). A tokenizer without a chat template
+        raises ``ValueError`` before anything is queued.
+        """
+        params = self._params_per_prompt(len(messages_list), sampling_params)
+        ids = [self.engine.tokenizer.apply_chat_template(messages) for messages in messages_list]
+        queued = [
+            {"prompt_token_ids": prompt_ids, "sampling_params": one}
+            for prompt_ids, one in zip(ids, params)
+        ]
+        return self._run(queued)
+
+    @staticmethod
+    def _params_per_prompt(
+        count: int, sampling_params: SamplingParams | list[SamplingParams] | None
+    ) -> list[SamplingParams]:
+        """One ``SamplingParams`` per prompt; a list of the wrong length raises ``ValueError``."""
+        if sampling_params is None:
+            return [SamplingParams() for _ in range(count)]
+        if isinstance(sampling_params, SamplingParams):
+            return [sampling_params] * count
+        if len(sampling_params) != count:
+            raise ValueError(
+                f"got {len(sampling_params)} sampling_params for {count} prompts; "
+                "pass one SamplingParams or one per prompt"
+            )
+        return list(sampling_params)
+
+    def _run(self, requests: list[dict[str, object]]) -> list[str]:
+        """Queue every request, run the engine dry, and return the texts in request order."""
+        engine = self.engine
+        request_ids: list[str] = []
+        try:
+            for request in requests:
+                request_ids.append(engine.add_request(**request).request_id)
+        except BaseException:
+            for request_id in request_ids:
+                engine.abort_request(request_id)
+            raise
+
+        pieces: dict[str, list[str]] = {request_id: [] for request_id in request_ids}
+        failed: list[str] = []
+        try:
+            # ``step`` raises EngineError on an empty schedule with unfinished work, so this
+            # loop cannot spin forever; it needs no cap of its own.
+            while engine.has_unfinished():
+                for output in engine.step():
+                    if output.request_id not in pieces:
+                        continue
+                    pieces[output.request_id].append(output.delta_text)
+                    if output.finish_reason == "error":
+                        failed.append(output.request_id)
+        except BaseException:
+            for request_id in request_ids:
+                engine.abort_request(request_id)
+            raise
+        if failed:
+            raise EngineError(
+                f"request(s) {', '.join(failed)} ended with finish_reason 'error' "
+                "(non-finite logits); the other requests were run to completion"
+            )
+        return ["".join(pieces[request_id]) for request_id in request_ids]
