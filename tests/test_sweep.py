@@ -9,6 +9,7 @@ One test runs the whole thing on the real tiny model on CPU, in its own process 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -35,7 +36,7 @@ from bench.sweep import (
     run_sweep,
     write_results,
 )
-from bench.workloads.sharegpt import WorkItem, workload_meta, workload_sha256
+from bench.workloads.sharegpt import WorkItem, file_sha256, workload_meta, workload_sha256
 from nanoserve.utils.logging import git_state
 from tests.bench_helpers import FakeBench
 from tests.engine_helpers import write_tiny_engine_checkpoint
@@ -294,7 +295,9 @@ async def test_result_has_exactly_the_schema_keys_and_headline():
         "model_label",
         "hardware",
         "server",
+        "server_env_overrides",
         "client_env",
+        "client_settings",
         "workload",
         "request",
         "slo",
@@ -469,6 +472,12 @@ def wait_gone(pid: int, seconds: float = 10.0) -> bool:
     return not alive(pid)
 
 
+def parse_server_pid(output: str) -> int | None:
+    """The server pid of run_ours's ``serving ... (pid N, ...)`` line, if it was printed."""
+    match = re.search(r"serving .* \(pid (\d+)", output)
+    return int(match.group(1)) if match else None
+
+
 @pytest.fixture
 def fake_server(tmp_path, monkeypatch):
     """Point ``--serve`` at the throwaway script; returns the pid file the script writes."""
@@ -495,6 +504,8 @@ def cli(tmp_path: pathlib.Path, *extra: str) -> list[str]:
         "1",
         "--out-dir",
         str(tmp_path / "out"),
+        "--server-log",
+        str(tmp_path / "server.log"),
         "--health-interval",
         "0.05",
         *extra,
@@ -578,7 +589,7 @@ def test_serve_starts_a_child_on_a_free_port_and_logs_to_server_log(
     assert int(env["PORT"]) > 0
     assert kwargs["start_new_session"] is True
     assert kwargs["stdout"] is not subprocess.PIPE and kwargs["stderr"] is not subprocess.PIPE
-    log = (tmp_path / "out" / "server.log").read_text()
+    log = (tmp_path / "server.log").read_text()
     assert f"fake server up on {env['PORT']}" in log
     pids = json.loads(fake_server.read_text())
     assert wait_gone(pids["server"]) and wait_gone(pids["grandchild"])  # normal exit also stops it
@@ -617,10 +628,11 @@ def test_serve_reports_a_child_that_exits_during_startup(
     assert time.monotonic() - started < 30  # it did not wait for the timeout
     assert code != 0
     assert "server.log" in capsys.readouterr().err
-    assert "refuses to start" in (tmp_path / "out" / "server.log").read_text()
+    assert "refuses to start" in (tmp_path / "server.log").read_text()
 
 
 def test_serve_times_out_when_the_child_never_answers(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
     spawned: list[subprocess.Popen] = []
     real_popen = subprocess.Popen
 
@@ -670,38 +682,52 @@ def test_run_ours_serve_tiny_end_to_end(tmp_path):
         "--model-label",
         "tiny",
     ]
-    proc = subprocess.Popen(
-        argv,
-        cwd=ROOT,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=True,
-    )
+    log_path = tmp_path / "run_ours.out"
+    server_log = tmp_path / "server.log"
+    argv += ["--server-log", str(server_log)]
+    server_pid = None
+    with open(log_path, "w") as stdout:
+        proc = subprocess.Popen(
+            argv,
+            cwd=ROOT,
+            env=env,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
     try:
-        output, _ = proc.communicate(timeout=240)
+        try:
+            proc.wait(timeout=240)
+        except subprocess.TimeoutExpired:
+            proc.send_signal(signal.SIGTERM)  # run_ours stops its server on SIGTERM
+            try:
+                proc.wait(timeout=40)
+            except subprocess.TimeoutExpired:
+                pass
+            pytest.fail("run_ours did not finish within 240 s")
+        output = log_path.read_text()
         assert proc.returncode == 0, output
+        server_pid = parse_server_pid(output)
+        match = re.search(r"serving .* on http://127\.0\.0\.1:(\d+) \(pid", output)
+        assert match and server_pid, output
         # run_ours has exited: its server must be gone already, not killed by the cleanup below.
-        match = re.search(r"serving .* on http://127\.0\.0\.1:(\d+) \(pid (\d+)", output)
-        assert match, output
-        port, server_pid = match.group(1), int(match.group(2))
         assert wait_gone(server_pid, 10), "the server process outlived run_ours"
         listening = subprocess.run(
-            ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"],
+            ["lsof", "-ti", f"tcp:{match.group(1)}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
             check=False,
         )
         assert listening.stdout.split() == [], "something still listens on the server's port"
-    except subprocess.TimeoutExpired:
-        pytest.fail("run_ours did not finish within 240 s")
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.communicate()
+        # The server runs in its own session, so killing run_ours's group does not reach it.
+        server_pid = server_pid or parse_server_pid(log_path.read_text())
+        for group in (proc.pid, server_pid):
+            if group:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(group, signal.SIGKILL)
+        proc.wait()
     files = list(out_dir.glob("*.json"))
     assert len(files) == 1, output
     data = strict_loads(files[0].read_text())
@@ -715,5 +741,258 @@ def test_run_ours_serve_tiny_end_to_end(tmp_path):
     assert data["hardware"].endswith("(CPU)")
     assert data["server"]["engine"]["device"] == "cpu"
     assert data["points"][0]["preemptions"] is not None
-    assert (out_dir / "server.log").is_file()
+    assert server_log.is_file() and not (out_dir / "server.log").exists()
     assert load_results(out_dir)
+
+
+# --- review fixes: signals, early failures, record keeping -----------------------------------
+
+DRIVER = textwrap.dedent(
+    """
+    import asyncio, sys
+    from bench import run_ours
+
+    run_ours.SERVER_ARGV = [sys.executable, sys.argv[1]]
+    run_ours.tokenizer_encoder = lambda model: str.split
+
+    async def hang(*args, **kwargs):
+        print("SWEEP STARTED", flush=True)
+        await asyncio.sleep(600)
+
+    run_ours.run_sweep = hang
+    sys.exit(run_ours.main(sys.argv[2:]))
+    """
+)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM, signal.SIGINT])
+def test_a_signal_to_run_ours_stops_the_server_it_started(tmp_path, sig):
+    (tmp_path / "fake_server.py").write_text(FAKE_SERVER)
+    (tmp_path / "driver.py").write_text(DRIVER)
+    pidfile = tmp_path / "pids.json"
+    env = {**os.environ, "FAKE_PIDFILE": str(pidfile)}
+    out_path = tmp_path / "driver.out"
+    with open(out_path, "w") as stdout:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(tmp_path / "driver.py"),
+                str(tmp_path / "fake_server.py"),
+                *cli(tmp_path, "--serve", "m"),
+            ],
+            cwd=ROOT,
+            env=env,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + 60
+        while "SWEEP STARTED" not in out_path.read_text():
+            assert proc.poll() is None and time.monotonic() < deadline, out_path.read_text()
+            time.sleep(0.1)
+        proc.send_signal(sig)
+        proc.wait(timeout=30)
+        pids = json.loads(pidfile.read_text())
+        assert wait_gone(pids["server"]), f"{sig.name} left the server running"
+        assert wait_gone(pids["grandchild"]), f"{sig.name} left the server's child running"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if pidfile.exists():
+            for pid in json.loads(pidfile.read_text()).values():
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(pid, signal.SIGKILL)  # the server leads its own group
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        proc.wait()
+
+
+class SpawnSpy:
+    """Record the server children ``run_ours`` starts (a Popen with ``env``), not git calls."""
+
+    def __init__(self, monkeypatch):
+        self.spawned: list[Any] = []
+        real_popen = subprocess.Popen
+
+        def spy(argv, **kwargs):
+            if "env" in kwargs:
+                self.spawned.append(argv)
+                raise AssertionError("a server was started although the run could not succeed")
+            return real_popen(argv, **kwargs)
+
+        monkeypatch.setattr(run_ours.subprocess, "Popen", spy)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["--slo-ttft-ms", "inf"],
+        ["--slo-ttft-ms", "0"],
+        ["--slo-ttft-ms", "-5"],
+        ["--slo-tpot-ms", "nan"],
+        ["--slo-tpot-ms", "0"],
+        ["--temperature", "-1"],
+        ["--temperature", "inf"],
+        ["--request-timeout", "nan"],
+        ["--request-timeout", "0"],
+        ["--health-interval", "0"],
+        ["--health-interval", "inf"],
+    ],
+)
+def test_bad_settings_fail_before_any_server_starts(tmp_path, monkeypatch, capsys, bad):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    spy = SpawnSpy(monkeypatch)
+    code = run_ours.main(["--serve", "model-dir", *cli(tmp_path), *bad])
+    assert code != 0 and spy.spawned == []
+    assert bad[0] in capsys.readouterr().err
+
+
+def test_a_low_open_file_limit_fails_before_any_server_starts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    monkeypatch.setattr(sweep.resource, "getrlimit", lambda which: (50, 50))
+    spy = SpawnSpy(monkeypatch)
+    code = run_ours.main(["--serve", "model-dir", *cli(tmp_path, "--num-requests", "20")])
+    assert code != 0 and spy.spawned == []
+    assert "ulimit -n" in capsys.readouterr().err
+
+
+def test_too_few_dataset_survivors_fail_before_any_server_starts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    spy = SpawnSpy(monkeypatch)
+    code = run_ours.main(["--serve", "model-dir", *cli(tmp_path, "--num-requests", "500")])
+    assert code != 0 and spy.spawned == []
+    assert "pass the filters" in capsys.readouterr().err
+
+
+def test_a_missing_dataset_fails_before_any_server_starts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    spy = SpawnSpy(monkeypatch)
+    code = run_ours.main(
+        ["--serve", "model-dir", *cli(tmp_path, "--dataset-path", str(tmp_path / "missing.json"))]
+    )
+    assert code != 0 and spy.spawned == []
+
+
+def test_the_dataset_is_sampled_and_freed_before_the_server_starts(
+    tmp_path, fake_server, monkeypatch
+):
+    events: list[str] = []
+
+    def encoder(model):
+        events.append(f"tokenizer {model}")
+        return str.split
+
+    real_popen = subprocess.Popen
+
+    def spy(argv, **kwargs):
+        if "env" in kwargs:
+            events.append("spawn")
+        return real_popen(argv, **kwargs)
+
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", encoder)
+    monkeypatch.setattr(run_ours.subprocess, "Popen", spy)
+    assert run_ours.main(["--serve", "model-dir", *cli(tmp_path)]) == 0
+    assert events == ["tokenizer model-dir", "spawn"]  # the tokenizer defaults to --serve
+
+
+def test_base_url_mode_gates_on_health_before_sampling(tmp_path, monkeypatch):
+    def refuse(model):
+        raise AssertionError("sampled although /health was not 200")
+
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", refuse)
+    with UvicornServer(FakeBench(health=[503]).app) as server:
+        assert run_ours.main(["--base-url", server.url, *cli(tmp_path)]) != 0
+
+
+def test_the_server_log_defaults_outside_bench_results():
+    args = run_ours.build_parser().parse_args(["--num-requests", "1", "--rates", "1"])
+    assert args.server_log == pathlib.Path("artifacts/bench/server.log")
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", "bench/results/server.log"], cwd=ROOT, check=False
+    )
+    assert ignored.returncode == 0  # a stray log in bench/results is never committed
+    kept = subprocess.run(
+        ["git", "check-ignore", "-q", "bench/results/x.json"], cwd=ROOT, check=False
+    )
+    assert kept.returncode == 1  # the results themselves stay committed
+
+
+def test_the_nanoserve_environment_is_printed_and_recorded(
+    tmp_path, fake_server, monkeypatch, capsys
+):
+    monkeypatch.setenv("NANOSERVE_DEVICE", "cpu")
+    monkeypatch.setenv("NANOSERVE_BLOCK_SIZE", "16")
+    assert run_ours.main(["--serve", "model-dir", *cli(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    serving = next(line for line in out.splitlines() if line.startswith("serving "))
+    assert "NANOSERVE_BLOCK_SIZE=16 NANOSERVE_DEVICE=cpu" in serving
+    data = strict_loads(next((tmp_path / "out").glob("*.json")).read_text())
+    assert data["server_env_overrides"] == {"NANOSERVE_BLOCK_SIZE": "16", "NANOSERVE_DEVICE": "cpu"}
+
+
+def test_base_url_mode_cannot_know_the_server_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    with UvicornServer(FakeBench().app) as server:
+        code = run_ours.main(
+            [
+                "--base-url",
+                server.url,
+                *cli(tmp_path, "--request-timeout", "77", "--health-interval", "0.25"),
+            ]
+        )
+    assert code == 0
+    data = strict_loads(next((tmp_path / "out").glob("*.json")).read_text())
+    assert data["server_env_overrides"] is None
+    assert data["client_settings"] == {"request_timeout_s": 77.0, "health_interval_s": 0.25}
+    assert load_results(tmp_path / "out")  # the report ignores the new keys
+
+
+def test_a_custom_dataset_hash_is_recorded_and_the_pinned_revision_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    digest = file_sha256(FIXTURE)
+    with UvicornServer(FakeBench().app) as server:
+        code = run_ours.main(["--base-url", server.url, *cli(tmp_path, "--dataset-sha256", digest)])
+    assert code == 0
+    workload = strict_loads(next((tmp_path / "out").glob("*.json")).read_text())["workload"]
+    assert workload["file_sha256"] == digest
+    assert workload["revision"] is None  # the pinned revision does not describe this file
+
+
+@pytest.mark.asyncio
+async def test_client_env_is_taken_before_the_warmup(monkeypatch):
+    fake = FakeBench()
+    seen: list[int] = []
+    real = sweep.client_env
+
+    def spy():
+        seen.append(len(fake.bodies))
+        return real()
+
+    monkeypatch.setattr(sweep, "client_env", spy)
+    await sweep_against(fake, items=make_items(3), rates=[math.inf], warmup=1)
+    assert seen == [0]
+
+
+def test_a_failed_write_dumps_the_result_and_exits_non_zero(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_ours, "tokenizer_encoder", lambda model: str.split)
+    monkeypatch.setattr(run_ours, "FAILED_DIR", tmp_path / "failed")
+
+    def broken(result, out_dir, *, overwrite=False):
+        raise ValueError("Out of range float values are not JSON compliant")
+
+    monkeypatch.setattr(run_ours, "write_results", broken)
+    with UvicornServer(FakeBench().app) as server:
+        code = run_ours.main(["--base-url", server.url, *cli(tmp_path)])
+    assert code != 0
+    dumps = list((tmp_path / "failed").glob("failed-*.json"))
+    assert len(dumps) == 1
+    assert json.loads(dumps[0].read_text())["points"]  # the measurement is not lost
+    assert str(dumps[0]) in capsys.readouterr().err
+
+
+def test_make_bench_passes_the_model_label():
+    out = subprocess.run(
+        ["make", "-n", "bench"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    assert "--model-label Qwen/Qwen3-0.6B" in out

@@ -414,3 +414,25 @@ def test_the_comparison_order_is_pinned(index):
     ratio, reason = headline_ratio(_ours(), theirs)
     assert ratio is None
     assert reason.startswith(first)
+
+
+def _kv_cells(markdown: str, rate: str) -> list[str]:
+    """The ``KV pool used`` and ``KV slot utilisation`` cells of the sweep row at ``rate``."""
+    row = next(line for line in markdown.splitlines() if line.startswith(f"| {rate} | "))
+    cells = [cell.strip() for cell in row.strip("|").split("|")]
+    return cells[8:10]
+
+
+@pytest.mark.parametrize(
+    ("samples", "shown"),
+    [(0, False), (1, False), (2, False), (3, True), (40, True)],
+)
+def test_kv_columns_need_three_health_samples(tmp_path, samples, shown):
+    """The first poll lands before any admission, so a short point would read as idle."""
+    data = _ours()
+    point = data["points"][0]
+    point["health_samples"] = samples
+    point["kv_pool_used_max"], point["kv_slot_utilization_max"] = 0.125, 0.5
+    _write(tmp_path, "nanoserve_fixture.json", data)
+    cells = _kv_cells(render_results(load_results(tmp_path)), "1")
+    assert cells == (["12.5", "50.0"] if shown else ["—", "—"])

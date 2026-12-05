@@ -44,13 +44,15 @@ smoke-tiny:
 
 # The benchmark sweep against a server this target starts itself (bench/run_ours.py --serve), on
 # the default device (MPS on the Mac). One results JSON goes to bench/results/, named from the
-# server's own hardware stamp. Set BENCH_ARGS for the sample and rates; --num-requests and --rates
-# are required, for example
-#   make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf --model-label Qwen/Qwen3-0.6B"
+# server's own hardware stamp, labelled MODEL_LABEL (set it when MODEL_ID is another model). The
+# server's log goes to artifacts/bench/server.log. Set BENCH_ARGS for the sample and rates;
+# --num-requests and --rates are required, for example
+#   make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf"
 # The first run downloads the ShareGPT file (673 MB) into the Hugging Face cache.
 MODEL_ID ?= ./models/Qwen__Qwen3-0.6B
+MODEL_LABEL ?= Qwen/Qwen3-0.6B
 bench:
-	uv run python -m bench.run_ours --serve $(MODEL_ID) $(BENCH_ARGS)
+	uv run python -m bench.run_ours --serve $(MODEL_ID) --model-label $(MODEL_LABEL) $(BENCH_ARGS)
 
 # The same pipeline on a tiny random checkpoint and the test fixture, on CPU: no network, no
 # weights, under a minute. Output goes to artifacts/bench/ (ignored by git), not bench/results/.

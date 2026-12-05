@@ -19,6 +19,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
+import math
 import os
 import signal
 import socket
@@ -32,9 +34,10 @@ from typing import Any
 import httpx
 
 from bench.harness import read_health, served_model
-from bench.sweep import parse_rates, run_sweep, write_results
+from bench.sweep import check_open_files, parse_rates, run_sweep, write_results
 from bench.workloads.sharegpt import (
     SHAREGPT_SHA256,
+    WorkItem,
     download_sharegpt,
     sample_sharegpt,
     tokenizer_encoder,
@@ -48,8 +51,10 @@ SERVER_ARGV = [sys.executable, "-m", "nanoserve.server.api"]
 KILL_GRACE_S = 30.0
 # Seconds between two ``/health`` polls while the server starts (a chosen value).
 STARTUP_POLL_S = 0.5
-# Exit code of a run stopped by SIGTERM: 128 plus the signal number, as a shell reports it.
-SIGTERM_EXIT = 128 + signal.SIGTERM
+# Signals that stop a ``--serve`` run; the exit code is 128 plus the number, as a shell reports it.
+HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+# Where a result that could not be written is saved (ignored by git).
+FAILED_DIR = Path("artifacts/bench")
 
 
 class ServerError(RuntimeError):
@@ -176,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--health-interval", type=float, default=0.5)
     parser.add_argument("--model-label", help="default: the served model id")
     parser.add_argument("--out-dir", type=Path, default=Path("bench/results"))
+    parser.add_argument(
+        "--server-log",
+        type=Path,
+        default=Path("artifacts/bench/server.log"),
+        help="with --serve: where the server's output goes",
+    )
     parser.add_argument("--overwrite", action="store_true", help="replace an existing results file")
     return parser
 
@@ -195,24 +206,70 @@ def resolve_dataset(args: argparse.Namespace) -> tuple[Path, str | None, str | N
     return Path(args.dataset_path), expected, expected
 
 
-async def run(args: argparse.Namespace, base_url: str) -> int:
-    """Everything after the server is up: sample, sweep, write."""
-    async with httpx.AsyncClient() as client:
-        if await read_health(client, base_url) is None:
-            raise RuntimeError(f"{base_url}/health is not answering 200; the server is not ready")
-        model = await served_model(client, base_url)
+def validate_settings(args: argparse.Namespace) -> None:
+    """Reject settings that would fail or give meaningless numbers an hour into the run."""
 
+    def positive(name: str, value: float) -> None:
+        if not (math.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be a positive finite number, got {value:g}")
+
+    if args.warmup < 0 or args.num_requests < 1:
+        raise ValueError("--warmup must be 0 or more and --num-requests 1 or more")
+    positive("--slo-ttft-ms", args.slo_ttft_ms)
+    positive("--slo-tpot-ms", args.slo_tpot_ms)
+    positive("--request-timeout", args.request_timeout)
+    positive("--health-interval", args.health_interval)
+    if not (math.isfinite(args.temperature) and args.temperature >= 0):
+        raise ValueError(f"--temperature must be 0 or more and finite, got {args.temperature:g}")
+
+
+def prepare(args: argparse.Namespace, tokenizer: str) -> tuple[list[WorkItem], dict[str, Any]]:
+    """Everything that can fail before the server starts: the sample and the process limits.
+
+    Samples ``warmup + num_requests * len(rates)`` items (the dataset's JSON is freed on return,
+    before any model loads), checks that the open-file limit holds one point, and returns the
+    items with the workload record.
+    """
     path, expected_sha, recorded_sha = resolve_dataset(args)
     total = args.warmup + args.num_requests * len(args.rates)
     items = sample_sharegpt(
         path,
         num_requests=total,
         seed=args.seed,
-        encode=tokenizer_encoder(args.tokenizer or model),
+        encode=tokenizer_encoder(tokenizer),
         expected_sha256=expected_sha,
     )
     workload = workload_meta(items, seed=args.seed, path_sha256=recorded_sha)
+    if recorded_sha is not None and recorded_sha != SHAREGPT_SHA256:
+        workload["revision"] = None  # the pinned revision does not describe another file
+    check_open_files(args.num_requests)
+    return items, workload
 
+
+def nanoserve_env() -> dict[str, str]:
+    """The ``NANOSERVE_*`` variables of this environment, which the server child inherits."""
+    return {k: v for k, v in sorted(os.environ.items()) if k.startswith("NANOSERVE_")}
+
+
+def dump_failed_result(result: dict[str, Any]) -> Path:
+    """Save a result that could not be written as strict JSON, so the measurement is not lost."""
+    FAILED_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    path = FAILED_DIR / f"failed-{stamp}.json"
+    path.write_text(
+        json.dumps(result, allow_nan=True, indent=2, sort_keys=True, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+async def sweep_and_write(
+    args: argparse.Namespace,
+    base_url: str,
+    items: list[WorkItem],
+    workload: dict[str, Any],
+    server_env_overrides: dict[str, str] | None,
+) -> int:
     def refuse_existing(name: str) -> None:
         target = args.out_dir / name
         if target.exists() and not args.overwrite:
@@ -232,50 +289,80 @@ async def run(args: argparse.Namespace, base_url: str) -> int:
         request_timeout=args.request_timeout,
         health_interval=args.health_interval,
         model_label=args.model_label,
+        server_env_overrides=server_env_overrides,
         check_output=refuse_existing,
         progress=print_point,
     )
-    written = write_results(result, args.out_dir, overwrite=args.overwrite)
+    try:
+        written = write_results(result, args.out_dir, overwrite=args.overwrite)
+    except (ValueError, OSError) as error:
+        dumped = dump_failed_result(result)
+        print(
+            f"error: could not write the results ({error}); saved them to {dumped}", file=sys.stderr
+        )
+        return 1
     print(f"wrote {written}", flush=True)
     return 0
 
 
+async def run_against(args: argparse.Namespace, base_url: str) -> int:
+    """``--base-url`` mode: the ``/health`` gate, then the sample and checks, then the sweep."""
+    async with httpx.AsyncClient() as client:
+        if await read_health(client, base_url) is None:
+            raise RuntimeError(f"{base_url}/health is not answering 200; the server is not ready")
+        model = await served_model(client, base_url)
+    items, workload = prepare(args, args.tokenizer or model)
+    return await sweep_and_write(args, base_url, items, workload, None)
+
+
 async def serve_and_run(args: argparse.Namespace) -> int:
+    """``--serve`` mode: every check that can fail runs before the server starts."""
     port = args.port or free_port()
     if args.port and port_in_use(port):
         raise ServerError(f"port {port} on {HOST} is already in use; pick another or use --port 0")
+    items, workload = prepare(args, args.tokenizer or args.serve)
     base_url = f"http://{HOST}:{port}"
-    log_path = args.out_dir / "server.log"
+    log_path = args.server_log
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = nanoserve_env()
+    shown = " ".join(f"{k}={v}" for k, v in env.items()) or "none"
     with start_server(args.serve, port, log_path) as proc:
-        print(f"serving {args.serve} on {base_url} (pid {proc.pid}, log {log_path})", flush=True)
+        print(
+            f"serving {args.serve} on {base_url} (pid {proc.pid}, log {log_path}, "
+            f"NANOSERVE_*: {shown})",
+            flush=True,
+        )
         await wait_until_ready(proc, base_url, args.startup_timeout, log_path)
-        return await run(args, base_url)
+        return await sweep_and_write(args, base_url, items, workload, env)
 
 
-def _on_sigterm(signum: int, frame: Any) -> None:
-    raise SystemExit(SIGTERM_EXIT)  # unwinds through ``start_server``'s finally
+def _on_signal(signum: int, frame: Any) -> None:
+    raise SystemExit(128 + signum)  # unwinds through ``start_server``'s finally
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.warmup < 0 or args.num_requests < 1:
-        print("error: --warmup must be 0 or more and --num-requests 1 or more", file=sys.stderr)
-        return 2
-    previous = None
+    previous: dict[int, Any] = {}
     try:
+        validate_settings(args)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         if args.serve is not None:
-            # A SIGTERM to this command must stop the server it started, so it unwinds.
-            with contextlib.suppress(ValueError):  # not the main thread: keep the default
-                previous = signal.signal(signal.SIGTERM, _on_sigterm)
+            # A signal to this command must stop the server it started, so each one unwinds
+            # (SIGINT already does, as KeyboardInterrupt). SIGHUP is a closed terminal.
+            for sig in HANDLED_SIGNALS:
+                with contextlib.suppress(ValueError):  # not the main thread: keep the default
+                    previous[sig] = signal.signal(sig, _on_signal)
             return asyncio.run(serve_and_run(args))
-        return asyncio.run(run(args, (args.base_url or DEFAULT_BASE_URL).rstrip("/")))
+        return asyncio.run(run_against(args, (args.base_url or DEFAULT_BASE_URL).rstrip("/")))
     except (RuntimeError, ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 128 + signal.SIGINT
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

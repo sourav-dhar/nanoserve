@@ -170,6 +170,7 @@ async def run_sweep(
     request_timeout: float,
     health_interval: float,
     model_label: str | None,
+    server_env_overrides: dict[str, str] | None = None,
     check_output: Callable[[str], None] | None = None,
     progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
@@ -177,7 +178,9 @@ async def run_sweep(
 
     ``items`` is the whole sample: ``warmup`` warmup items, then ``n`` items per rate, so its
     length must be ``warmup + n * len(rates)``; ``n`` is recorded as ``workload.num_requests``.
-    ``workload`` is ``workload_meta`` of the whole sample. ``check_output`` is called with the
+    ``workload`` is ``workload_meta`` of the whole sample. ``server_env_overrides`` is the
+    ``NANOSERVE_*`` environment the command gave the server it started (None when it did not
+    start the server and cannot know). ``check_output`` is called with the
     results file name after the stamp is read and before the warmup (the CLI refuses an existing
     file there, not after a long run). ``progress`` is called with each finished point.
 
@@ -204,6 +207,7 @@ async def run_sweep(
     server = {"engine": health.get("engine") or None, "env": health.get("env") or None}
     hardware = hardware_label(server["engine"], server["env"])
     label = model_label or model
+    client = client_env()  # with the stamp, before the load starts
     if check_output is not None:
         check_output(result_file_name(engine, hardware, label, workload["name"]))
 
@@ -242,7 +246,11 @@ async def run_sweep(
         "model_label": label,
         "hardware": hardware,
         "server": server,
-        "client_env": client_env(),
+        "client_env": client,
+        "client_settings": {
+            "request_timeout_s": request_timeout,
+            "health_interval_s": health_interval,
+        },
         "workload": {**workload, "num_requests": per_point},
         "request": {
             "endpoint": "/v1/completions",
@@ -252,6 +260,9 @@ async def run_sweep(
         "slo": {"ttft_ms": slo_ttft_ms, "tpot_ms": slo_tpot_ms},
         "warmup": warmup,
         "seed": seed,
+        "server_env_overrides": (
+            None if server_env_overrides is None else dict(sorted(server_env_overrides.items()))
+        ),
         "points": points,
         "headline": {
             "throughput_at_slo": throughput_at_slo(points, slo_ttft_ms),

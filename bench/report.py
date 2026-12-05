@@ -360,6 +360,19 @@ def _stamp_line(result: dict) -> str:
     return _text("Stamp: " + "; ".join(parts) + ".")
 
 
+# The KV columns need at least this many ``/health`` polls. The first poll lands at the start of
+# the point, before any request is admitted, so a short point's maximum would read as idle. A
+# chosen value; a file without ``health_samples`` is shown as it is.
+MIN_HEALTH_SAMPLES = 3
+
+
+def _kv_percent(point: dict, key: str) -> str:
+    samples = point.get("health_samples")
+    if isinstance(samples, int) and not isinstance(samples, bool) and samples < MIN_HEALTH_SAMPLES:
+        return DASH
+    return _percent(point.get(key))
+
+
 def _point_row(point: dict) -> str:
     return _row(
         [
@@ -371,8 +384,8 @@ def _point_row(point: dict) -> str:
             _cell(_num(point["tpot_ms_p50"])),
             _cell(_num(point["tpot_ms_p95"])),
             _cell(_num(point["goodput"])),
-            _cell(_percent(point.get("kv_pool_used_max"))),
-            _cell(_percent(point.get("kv_slot_utilization_max"))),
+            _cell(_kv_percent(point, "kv_pool_used_max")),
+            _cell(_kv_percent(point, "kv_slot_utilization_max")),
             _cell(_num(point.get("preemptions"))),
             _cell(_num(point.get("discarded_tokens"))),
         ]
