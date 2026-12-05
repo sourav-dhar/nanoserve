@@ -13,6 +13,7 @@ import random
 import threading
 
 import pytest
+from jinja2.exceptions import TemplateError
 
 from nanoserve.config import SamplingParams
 from nanoserve.engine import (
@@ -201,18 +202,24 @@ async def test_abort_is_applied_between_steps(qwen_path):
 
 async def test_abort_ends_the_stream(qwen_path):
     async with serving(qwen_path) as ae:
+        spy = AbortSpy(ae)
         group = await within(10, ae.submit([spec(P11, 100), spec(P5, 100)]))
-        seen = 0
+        seen: list = []
 
         async def read():
-            nonlocal seen
-            async for _ in group:
-                seen += 1
-                if seen == 2:
+            async for _, output in group:
+                seen.append(output)
+                if len(seen) == 2:
                     group.abort()
 
         await within(10, read())
-        assert 2 <= seen < 200
+        assert len(seen) >= 2
+        assert not any(o.finished for o in seen)
+        assert max(o.num_output_tokens for o in seen) < 100  # nowhere near the end
+        # The abort really reached the engine: both requests were live and are gone.
+        assert sorted((call[0], call[1]) for call in spy.calls) == sorted(
+            (request_id, True) for request_id in group.request_ids
+        )
         await assert_engine_drained(ae)
         assert ae.is_alive
 
@@ -297,6 +304,12 @@ async def test_bad_chat_template_kwargs_are_invalid_requests(qwen_path):
         with pytest.raises(InvalidRequestError):
             await within(10, ae.submit([spec(P5, 3), bad]))
         await assert_engine_drained(ae)
+
+
+async def test_request_spec_template_kwargs_need_messages():
+    with pytest.raises(ValueError, match="chat_template_kwargs"):
+        RequestSpec(greedy(3), prompt=P5, chat_template_kwargs={"enable_thinking": False})
+    RequestSpec(greedy(3), messages=CHAT, chat_template_kwargs={"enable_thinking": False})
 
 
 async def test_request_spec_needs_exactly_one_prompt():
@@ -430,13 +443,87 @@ async def test_stop_ends_streams_and_rejects_submits(qwen_path):
         await within(10, first_outputs.wait())
         await within(15, ae.aclose())
         for reader in readers:
-            outputs = await within(10, reader)
-            assert not any(o.finished for o in outputs)  # cut short, not run to the end
+            # R5: a stopped engine is an error, never a silently truncated stream.
+            with pytest.raises(EngineDeadError, match="the engine is stopped"):
+                await within(10, reader)
         with pytest.raises(EngineDeadError):
             await within(10, ae.submit([spec(P5, 4)]))
         assert not ae.is_alive
         await within(15, ae.aclose())  # a second close is fine
         assert_drained(ae.engine)
+
+
+async def wait_queued(ae: AsyncEngine, count: int) -> None:
+    """Wait until ``count`` commands wait in the engine's queue (the thread is gated)."""
+
+    async def poll():
+        while ae._queue.qsize() < count:
+            await asyncio.sleep(0.002)
+
+    await within(10, poll())
+
+
+async def test_pending_submit_fails_on_clean_stop(qwen_path):
+    async with serving(qwen_path) as ae:
+        gate = StepGate(ae.engine, at=1)
+        live = await within(10, ae.submit([spec(P11, 40)]))
+        await wait_for_event(gate.reached)
+        pending = asyncio.create_task(ae.submit([spec(P5, 4)]))  # queued behind the stuck step
+        call = asyncio.create_task(ae.run_on_engine_thread(lambda engine: "ran"))
+        await wait_queued(ae, 2)
+        closer = asyncio.create_task(ae.aclose())
+        while not ae._closed:
+            await asyncio.sleep(0.002)
+        gate.release.set()
+        with pytest.raises(EngineDeadError, match="the engine is stopped"):
+            await within(10, pending)
+        with pytest.raises(EngineDeadError, match="the engine is stopped"):
+            await within(10, call)
+        await within(15, closer)
+        with pytest.raises(EngineDeadError, match="the engine is stopped"):
+            await within(10, collect(live))
+        assert_drained(ae.engine)  # nothing was added by the pending submit
+
+
+class Boom(BaseException):
+    """Not an ``Exception``: what ``SystemExit`` or ``pytest.fail`` inside a call would be."""
+
+
+async def test_base_exception_in_a_command_fails_the_rest_of_the_batch(qwen_path):
+    async with serving(qwen_path) as ae:
+        gate = StepGate(ae.engine, at=1)
+        live = await within(10, ae.submit([spec(P11, 40)]))
+        await wait_for_event(gate.reached)
+
+        def explode(engine):
+            raise Boom("fn died")
+
+        call = asyncio.create_task(ae.run_on_engine_thread(explode))
+        await wait_queued(ae, 1)
+        pending = asyncio.create_task(ae.submit([spec(P5, 4)]))
+        await wait_queued(ae, 2)  # both are in the same batch, the call first
+        gate.release.set()
+        for task in (call, pending):
+            with pytest.raises(EngineDeadError) as caught:
+                await within(10, task)
+            assert isinstance(caught.value.__cause__, Boom)
+        with pytest.raises(EngineDeadError):
+            await within(10, collect(live))
+        await within(10, asyncio.to_thread(ae._thread.join, 10))
+        assert not ae.is_alive
+
+
+async def test_template_error_is_an_invalid_request(qwen_path):
+    async with serving(qwen_path) as ae:
+        await within(10, ae.run_on_engine_thread(_raising_template))
+        with pytest.raises(InvalidRequestError, match="no such thing") as caught:
+            await within(10, ae.submit([spec(P5, 3), RequestSpec(greedy(3), messages=CHAT)]))
+        assert isinstance(caught.value.__cause__, TemplateError)
+        await assert_engine_drained(ae)
+
+
+def _raising_template(engine: LLMEngine) -> None:
+    engine.tokenizer.hf.chat_template = "{{ raise_exception('no such thing') }}"
 
 
 async def test_stop_before_start_and_double_start(qwen_path):
@@ -498,8 +585,21 @@ def _text(rng: random.Random, low: int, high: int) -> str:
     return "".join(rng.choice(TABLE_CHARS) for _ in range(rng.randint(low, high)))
 
 
-def _random_spec(rng: random.Random) -> tuple[RequestSpec, bool]:
-    """A random spec and whether it is oversize (the engine refuses it)."""
+def _random_spec(rng: random.Random, *, long: bool = False) -> tuple[RequestSpec, bool]:
+    """A random spec and whether it is oversize (the engine refuses it).
+
+    A ``long`` spec cannot finish before its client aborts it: 100 tokens with ``ignore_eos``
+    and a short prompt (8 + 99 tokens = 36 blocks of the 40-block pool).
+    """
+    if long:
+        params = SamplingParams(
+            max_tokens=100,
+            temperature=0.0 if rng.random() < 0.5 else 0.8,
+            top_k=rng.choice([-1, 5]),
+            seed=rng.choice([None, 0, 31337]),
+            ignore_eos=True,
+        )
+        return RequestSpec(params, prompt=_text(rng, 3, 8)), False
     oversize = rng.random() < 0.06
     params = SamplingParams(
         max_tokens=500 if oversize else rng.randint(1, 10),
@@ -517,26 +617,38 @@ def _random_spec(rng: random.Random) -> tuple[RequestSpec, bool]:
     return RequestSpec(params, prompt=_text(rng, 3, 17)), oversize
 
 
-async def _client(ae: AsyncEngine, rng: random.Random, specs, oversize: bool) -> None:
-    await asyncio.sleep(rng.random() * 0.01)
+async def _client(
+    ae: AsyncEngine,
+    specs: list[RequestSpec],
+    *,
+    oversize: bool,
+    mode: str,
+    stop_at: int,
+    delay: float,
+    long_ids: list[str],
+) -> None:
+    """Submit, then stream per ``mode``; ``long_ids`` collects the ids that must be aborted."""
+    await asyncio.sleep(delay)
     try:
-        group = await ae.submit(specs)
+        group = await within(10, ae.submit(specs))
     except InvalidRequestError:
         assert oversize
         return
     assert not oversize
-    mode = rng.choice(["finish", "abort", "break", "abort-and-break"])
-    stop_at = rng.randint(1, 6)
+    if mode != "finish":
+        long_ids.extend(group.request_ids)
+    seen = []
     iterator = group.__aiter__()
     async with contextlib.aclosing(iterator):
-        count = 0
-        async for _ in iterator:
-            count += 1
-            if count == stop_at and mode in ("abort", "abort-and-break"):
+        async for _, output in iterator:
+            seen.append(output)
+            if len(seen) == stop_at and mode in ("abort", "abort-and-break"):
                 group.abort()
-            if count == stop_at and mode in ("break", "abort-and-break"):
+            if len(seen) == stop_at and mode in ("break", "abort-and-break"):
                 break
     group.abort()  # idempotent; also after the stream ended
+    if mode != "finish":  # an aborted request never runs to its length
+        assert not any(o.finished for o in seen), [o.finish_reason for o in seen if o.finished]
 
 
 async def _run_case(case: int, path) -> None:
@@ -544,16 +656,27 @@ async def _run_case(case: int, path) -> None:
     async with serving(
         path, max_num_seqs=rng.randint(1, 4), max_num_batched_tokens=rng.randint(4, 9)
     ) as ae:
+        spy = AbortSpy(ae)
+        long_ids: list[str] = []
         clients = []
         for _ in range(rng.randint(1, 6)):
-            drawn = [_random_spec(rng) for _ in range(rng.randint(1, 3))]
+            mode = rng.choice(["finish", "abort", "break", "abort-and-break"])
+            drawn = [_random_spec(rng, long=mode != "finish") for _ in range(rng.randint(1, 3))]
             task = asyncio.create_task(
-                _client(ae, rng, [s for s, _ in drawn], any(o for _, o in drawn))
+                _client(
+                    ae,
+                    [spec for spec, _ in drawn],
+                    oversize=any(oversize for _, oversize in drawn),
+                    mode=mode,
+                    stop_at=rng.randint(1, 6),
+                    delay=rng.random() * 0.01,
+                    long_ids=long_ids,
+                )
             )
             clients.append(task)
             if rng.random() < 0.3:  # a disconnect at a random awaited point
                 asyncio.get_running_loop().call_later(rng.random() * 0.03, task.cancel)
-        results = await asyncio.gather(*clients, return_exceptions=True)
+        results = await within(10, asyncio.gather(*clients, return_exceptions=True))
         for result in results:
             assert result is None or isinstance(result, asyncio.CancelledError), repr(result)
 
@@ -563,6 +686,10 @@ async def _run_case(case: int, path) -> None:
 
         await within(10, until_idle())
         await assert_engine_drained(ae)
+        # Every request that could not have finished was ended by an abort the engine applied
+        # (a lost abort would let it run to length, which until_idle alone would not notice).
+        aborted = {request_id for request_id, result, *_ in spy.calls if result}
+        assert set(long_ids) <= aborted, sorted(set(long_ids) - aborted)
         engine = ae.engine
     assert_drained(engine, POOL_BLOCKS)
     assert engine.generators.num_cached == 0
