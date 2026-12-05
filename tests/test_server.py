@@ -783,6 +783,34 @@ async def test_health_503_when_engine_dead(ckpt):
         assert again.status_code == 503 and error_of(again)["code"] == "engine_unavailable"
 
 
+async def test_models_503_when_engine_dead_or_stopped(ckpt):
+    """``/v1/models`` follows ``/health``: 503 once the engine died, and after a clean close."""
+
+    def prepare(engine: LLMEngine) -> None:
+        spy_step(engine, fail_at=1)
+
+    async with app_client(ckpt, prepare=prepare) as h:
+        assert (await within(10, h.client.get("/v1/models"))).status_code == 200
+        dying = await h.post(COMPLETIONS, comp(P11, 4))
+        assert dying.status_code == 503, dying.text
+        for resp in (
+            await within(10, h.client.get("/v1/models")),
+            await within(10, h.client.get("/v1/models")),  # and it stays that way
+        ):
+            assert resp.status_code == 503, resp.text
+            error = error_of(resp)
+            assert error["type"] == "server_error" and error["code"] == "engine_unavailable"
+        assert (await within(10, h.client.get("/health"))).status_code == 503
+
+    async with app_client(ckpt) as h:
+        assert (await within(10, h.client.get("/v1/models"))).status_code == 200
+        await within(30, h.async_engine.aclose())
+        assert not h.async_engine.is_alive
+        resp = await within(10, h.client.get("/v1/models"))
+        assert resp.status_code == 503, resp.text
+        assert error_of(resp)["code"] == "engine_unavailable"
+
+
 async def test_engine_failure_mid_stream_ends_with_error_event(ckpt):
     def prepare(engine: LLMEngine) -> None:
         spy_step(engine, fail_at=4)  # steps 1 and 2 prefill; step 3 emits the first token

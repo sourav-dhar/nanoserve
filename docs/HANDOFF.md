@@ -712,6 +712,11 @@ S08 blocks (which are not headings of their own):
     `compute_logits` and asserts the head calls of the whole test are `[1, 2, 1, 2]` rows (the
     first step and the mixed step, runner then oracle); with the old `oracle.step(...)` back it
     sees `[1, 2, 1, 3]`. Whether CI is quiet now needs several CI runs.
+  - `GET /v1/models` is 503 `engine_unavailable` when the engine died or was closed, as `/health`
+    is (risk 19, the HTTP contract "Errors" bullet, the S09 bench to-do, and the cleanup to-do are
+    updated to say so). Only `list_models` changed: the submit routes already failed through
+    `submit`. Test: `test_models_503_when_engine_dead_or_stopped`, RED first (200 where 503 was
+    expected); mutant: remove the `is_alive` check, the test fails and nothing else does.
 
 ## Design row to GitHub issue
 
@@ -2347,10 +2352,13 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   `server_error` with code `engine_unavailable` when the engine is dead or stopped, on the routes
   that submit and, as `{"status": "unavailable"}`, on `GET /health`
   (`test_health_503_when_engine_dead`).
-  **`GET /v1/models` is 503 only before the lifespan has run** (`app.state.async_engine` is None;
-  `test_no_engine_is_503`): `list_models` goes through `_running_engine`, which does not check
-  `is_alive`, so after the engine died or stopped it still answers 200 (read from the code; no test
-  asserts it). Read liveness from `/health` and the model id from `/v1/models`. A failure after a
+  **`GET /v1/models` was 503 only before the lifespan had run** (`app.state.async_engine` is None;
+  `test_no_engine_is_503`): `list_models` went through `_running_engine`, which does not check
+  `is_alive`, so after the engine died or stopped it still answered 200. Fixed on
+  `fix/s08-follow-ups` (see "S08 follow-ups"): `list_models` now also raises `EngineDeadError`
+  when `async_engine.is_alive` is false, so it is the same 503 `engine_unavailable` body as the
+  submit routes (`test_models_503_when_engine_dead_or_stopped`, after a death and after
+  `aclose()`). Read the model id from `/v1/models`; `/health` stays the liveness probe. A failure after a
   stream started is sent as `data: {"error": {...}}` then `data:
   [DONE]`, and a group that ends with an index unfinished is an error event too, never a
   truncated success. A client that disconnects aborts its request and the engine frees its blocks
@@ -2695,8 +2703,9 @@ Scripts and test helpers from S02 and S03:
 19. The served model name is the literal `MODEL_ID` string (a path such as
     `./models/Qwen__Qwen3-0.6B` in local runs), so a client that sends the Hub id
     (`Qwen/Qwen3-0.6B`) gets a 404 `model_not_found` unless it leaves `model` out or reads it from
-    `/v1/models`. The bench client must read `/v1/models` to learn the id (only the id: that route
-    stays 200 after the engine died, so liveness is `/health`).
+    `/v1/models`. The bench client must read `/v1/models` to learn the id (only the id; liveness
+    is `/health`. The route answered 200 after the engine died until `fix/s08-follow-ups`, which
+    made it 503 like `/health`).
 20. A `BaseException` out of `engine.abort_request` inside the engine thread (`_apply_abort`,
     `_dispatch`) could strand a group: no command future is involved, so `_shutdown` has nothing
     to fail it through. Pathological (`abort_request` raises only on a bug), found by the Task 3
@@ -3175,8 +3184,8 @@ New to-dos from S08, by session:
    apart. Open an issue first if Sourav wants one (none exists).
 2. S09 (bench): the client and the server.
    - The bench client reads the model name from `GET /v1/models` (risk 19), never from a flag
-     default, and checks liveness with `GET /health`, not `/v1/models` (which stays 200 after the
-     engine died). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so
+     default, and checks liveness with `GET /health`, not `/v1/models` (which stayed 200 after the
+     engine died until `fix/s08-follow-ups` made it 503; `/health` is still the probe). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so
      on;
      see D8). It should set `temperature`, `max_tokens`, and (for fixed-length outputs)
      `ignore_eos` explicitly, because the server defaults are temperature 1.0 and `max_tokens`
@@ -3229,9 +3238,10 @@ New to-dos from S08, by session:
      torch, and transformers; R9). Declare them if the lock ever changes for another reason.
    - `examples/serve.py` and `api.main` read `PORT` with `int(...)`, so a non-numeric `PORT`
      raises while building the parser or starting; left alone on purpose (Task 12a).
-   - `GET /v1/models` answers 200 after the engine died or stopped, while `/health` and the submit
-     routes answer 503: make it 503 too (check `async_engine.is_alive` in `list_models`) and add a
-     test next to `test_health_503_when_engine_dead`. Not done in S08 (found in the PR #53 review).
+   - DONE on `fix/s08-follow-ups`: `GET /v1/models` answered 200 after the engine died or stopped,
+     while `/health` and the submit routes answer 503; `list_models` now checks
+     `async_engine.is_alive`, with `test_models_503_when_engine_dead_or_stopped` next to
+     `test_health_503_when_engine_dead` (found in the PR #53 review, not done in S08).
    - `tests/test_server_disconnect.py` keeps its own `P11`, `P5`, `COMPLETIONS`, and `comp`.
    - The optional offline Hub-id smoke test was skipped (Task 12a); the Hub-id default of `make
      smoke` was not run by hand (risk 26).
