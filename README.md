@@ -84,7 +84,7 @@ flowchart LR
 | S05 | Gemma 3 1B with real sliding window | ✅ done | [#44](https://github.com/sourav-dhar/nanoserve/pull/44), [#45](https://github.com/sourav-dhar/nanoserve/pull/45) |
 | S06 | Scheduler and sampler | ✅ done | [#46](https://github.com/sourav-dhar/nanoserve/pull/46), [#47](https://github.com/sourav-dhar/nanoserve/pull/47), [#48](https://github.com/sourav-dhar/nanoserve/pull/48) |
 | S07 | Engine step loop and golden regression | ✅ done | [#49](https://github.com/sourav-dhar/nanoserve/pull/49), [#50](https://github.com/sourav-dhar/nanoserve/pull/50) |
-| S08 | OpenAI-compatible server, examples, smoke test, first demo | 🚧 in progress | [#51](https://github.com/sourav-dhar/nanoserve/pull/51) |
+| S08 | OpenAI-compatible server, examples, smoke test, first demo | 🚧 in progress | [#51](https://github.com/sourav-dhar/nanoserve/pull/51), [#52](https://github.com/sourav-dhar/nanoserve/pull/52) |
 | S09 | Benchmark harness and Mac MPS benchmark row | ⏳ todo | — |
 | S10 | CUDA path, Triton decode kernel, Kaggle runner | ⏳ todo | — |
 | S11 | Container, Modal runner, A100 baseline | ⏳ todo | — |
@@ -143,6 +143,12 @@ with the real Qwen3-0.6B, fetched once with
 The responses shown are trimmed to their shape. This section states no throughput or latency
 figure: none was measured here.
 
+![nanoserve streaming a chat reply from Qwen3-0.6B on Apple MPS](docs/media/stream.gif)
+
+The recording is real: Qwen3-0.6B on the Apple M6 chip's GPU (MPS), served by nanoserve and read
+by `examples/stream_client.py`, produced by `make demo` (`docs/media/tapes/stream.tape`). It shows
+no performance figure.
+
 Start the server. `MODEL_ID` is read by `EngineConfig.from_env` (the other `NANOSERVE_*`
 variables work as well), `HOST` defaults to `127.0.0.1` and `PORT` to `8000`:
 
@@ -151,6 +157,10 @@ MODEL_ID=./models/Qwen__Qwen3-0.6B uv run python -m nanoserve.server.api
 curl -s localhost:8000/health        # {"status":"ok","model":"./models/Qwen__Qwen3-0.6B"}
 curl -s localhost:8000/v1/models     # one entry, whose id is the MODEL_ID string
 ```
+
+To listen on all interfaces instead of only this machine, set `HOST=0.0.0.0` (or pass
+`--host 0.0.0.0` to `examples/serve.py`). The server has no authentication, so do not expose it
+to an untrusted network.
 
 The served model's name is the `MODEL_ID` string, so a request that sets `model` must send exactly
 that string, or leave `model` out. Any other `model` is HTTP 404 with code `model_not_found`.
