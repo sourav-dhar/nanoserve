@@ -1,5 +1,6 @@
 """The engine package: the step loop, the offline ``LLM`` front end and the batched sampler."""
 
+from nanoserve.engine.errors import InvalidRequestError
 from nanoserve.engine.llm_engine import LLM, EngineError, EngineGenerators, LLMEngine
 from nanoserve.engine.model_runner import ModelRunner, ModelRunnerOutput
 from nanoserve.engine.sampler import (
@@ -14,6 +15,7 @@ __all__ = [
     "LLM",
     "EngineError",
     "EngineGenerators",
+    "InvalidRequestError",
     "LLMEngine",
     "ModelRunner",
     "ModelRunnerOutput",
