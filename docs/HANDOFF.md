@@ -1,6 +1,31 @@
 # Handoff
 
-State as of 2026-12-05: S01 to S07 are done and merged. Next is S08.
+State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
+
+Starting a session? Read `## Next session` first.
+
+Contents. The line numbers are valid at the commit that last touched this list (the S08
+close-out PR #53's last commit); they go stale on the next edit. The `##` sections and the main
+S08 blocks (which are not headings of their own):
+
+- line   30: State
+- line   59: State: what merged in S08, open issues, CI, test counts
+- line  474: State: S08 evidence (mutants per task, probes, flaky CI test, CI times)
+- line  700: Design row to GitHub issue
+- line  724: Decisions
+- line 1367: Decisions: S08 plan rulings D1 to D13
+- line 1490: Decisions: S08 session (Sourav's instructions, rulings R1 to R11, reviews)
+- line 1647: Interfaces now frozen for S09 to S11
+- line 2213: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
+- line 2262: Interfaces: S08 HTTP contract (routes, streaming, errors)
+- line 2366: Interfaces: S08 examples, smoke script, Makefile
+- line 2415: Interfaces: test helpers
+- line 2539: Interfaces: test-run commands
+- line 2592: Known risks and to-dos
+- line 2655: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
+- line 3143: New to-dos from S08, by session
+- line 3221: Earlier to-dos that S08 resolved
+- line 3245: Next session (S09)
 
 ## State
 
@@ -29,12 +54,76 @@ State as of 2026-12-05: S01 to S07 are done and merged. Next is S08.
 - S07 merged as PR #49 (squash commit `c05b735`, 2026-12-05) and closed issue #10: the engine
   step loop (`ModelRunner`, `OutputProcessor` with stop-string hold-back, `LLMEngine`, and the
   offline `LLM`), the widened `check_stop`, `AttentionMetadata.from_context_slots`, and golden
-  greedy ids for both real models on CPU and MPS. This close-out PR #50 (`Refs #10`) rewrites this
-  file and sets S07 to done in `docs/progress.yml`.
-- Test counts on `main` at `c05b735` (this branch adds docs only), run for this PR on the Apple M6
-  (torch 2.15.0, transformers 5.22.2), next to the S06 baseline at `4bde3ff` (the S06 close-out
-  commit), which was run in a scratch worktree with `uv run --extra dev` (pytest lives in the
-  `dev` extra):
+  greedy ids for both real models on CPU and MPS. Its close-out PR #50 (`Refs #10`) rewrote this
+  file and set S07 to done in `docs/progress.yml`.
+- S08 merged as two PRs. PR #51 (squash commit `93d074c`, "feat: OpenAI-compatible server (S08,
+  #11)") closed issue #11: `AsyncEngine` (the engine on its own thread), the OpenAI wire models,
+  the FastAPI app, `chat_template_kwargs`, and `EngineError.texts`. PR #52 (squash commit
+  `b4170ab`, "feat: examples, smoke script and first demo (S08, #12)") closed issue #12: the three
+  examples, the smoke script, the tiny-checkpoint writer script, and the first demo GIF. This
+  close-out PR #53 (`Refs #11, #12`) rewrites this file and sets S08 to done in
+  `docs/progress.yml`. The S08 plan is `docs/superpowers/plans/2026-12-05-s08-server.md`
+  (committed in `4070a31` on PR #51's branch; a note amending D8 followed in `601257e`). Size of
+  the two squash commits (`git diff --shortstat` against their parents, measured for this
+  close-out): PR #51 25 files, 5786 insertions and 70 deletions; PR #52 14 files, 2418
+  insertions and 3 deletions.
+- Open issues after S08: #13 to #33 (21 open; #1 to #12 are closed). The next one is #13
+  "[S09] Benchmark harness" (milestone v0.1-baseline; see "Next session").
+- CI after the merges: on `main` at `b4170ab` the `ci` run (lint, test, readme) and the `secrets`
+  run succeeded. The `test` job is flaky at the moment, through one test that is not S08's (see
+  the S08 evidence and risk 17):
+  `tests/test_model_runner.py::test_runner_matches_paged_runner_and_hf`
+  failed on the ubuntu runner in three runs of this session and passed on a re-run of the same
+  commit each time.
+- Test counts, measured on the Apple M6 (torch 2.15.0, transformers 5.22.2). The "before" column
+  is the ledger's baseline on `main` at `59008a1` (S07's close-out, the commit S08 was cut from);
+  its numbers equal the S07 table that stood here (1662 passed and 1 skipped is 1663 collected;
+  280 and 1 skipped is 281; 12 golden plus 24 parity is 36). The "PR 2 gates" column comes from
+  the PR 2 gates report (`.superpowers/sdd/2026-12-05-s08-server/pr2-gates-report.md`) and is the
+  S08 result. The last column was measured again for this close-out on `main` at `b4170ab` with
+  `uv run pytest -m "<selection>" --co -q -o addopts=""` (collection only), and differs from the
+  PR 2 gates (2049) by 39 collected tests (derived: 2088 minus 2049), the ones the PR 2 fix wave
+  (`757bd8e`, `8b20ddc`, `dc1aca9`) added after those gates were run (`mps` and `parity` did not
+  change):
+
+  | Selection (collected) | Before S08 (`59008a1`) | PR 1 gates (`feat/11-server`) | PR 2 gates (S08 result) | Now (`b4170ab`, collected) |
+  |---|---|---|---|---|
+  | `make test` (`not mps and not cuda and not parity`) | 1663 | 1926 | 2049 | 2088 |
+  | `make test-mps` (`mps and not parity`) | 281 | 283 | 283 | 283 |
+  | `parity and not cuda` (parity 24 and golden 12 before; plus 3 server tests from S08) | 36 | 39 | 39 | 39 |
+
+  - Results of the runs, from the ledger and the two gates reports (each on the Mac):
+
+    | Command | Before S08 | After PR 2 (gates) |
+    |---|---|---|
+    | `make test` selection | 1662 passed, 1 skipped, about 12 s (12.4 s, ledger) | 2048 passed, 1 skipped; `make check` took 74 s (the pytest part 72.9 s) |
+    | `make test-mps` | 280 passed, 1 skipped (S07: 5.37 s) | 282 passed, 1 skipped, 7 s |
+    | `make test-golden` | 12 passed in 32.34 s (S07) | 12 passed in about 46 s, `tests/golden` unchanged against `main` (PR 1 gates: 30.88 s) |
+    | `make test-server` (new) | does not exist | 3 passed in about 8 s (PR 1 gates: 5.71 s) |
+    | `make smoke-tiny` (new) | does not exist | SMOKE OK, 6 s |
+    | `MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke` (new) | does not exist | SMOKE OK, 8 s; the stream's usage was `prompt_tokens=11 completion_tokens=16 total_tokens=27` |
+
+    The golden and `test-server` times were 31 to 46 s and 5 to 8 s across the gate runs of both
+    PRs (30.88 s to 46 s, and 5.71 s to 8 s). `make test-parity` was not re-run in S08 (S07: 24
+    passed in 37.03 s).
+  - The PR 2 fix wave's last fast run (`pr2-fix-wave-report.md`, gates): all passed, 87.8 s wall on
+  a busy
+    machine; the `test_smoke.py` part (86 tests) took 70.95, 72.27 and 73.46 s in three runs. The
+    fast gate is now slow on the Mac because `tests/test_smoke.py` runs real `bash` and `curl`
+    subprocesses (see risk 24).
+  - Measured again for this close-out: `uv run pytest -m "not mps and not cuda and not parity"
+    -o addopts="" -q -p no:cacheprovider` on `b4170ab` (this branch adds docs only): 2087 passed,
+    1 skipped, 322 deselected in 91.57 s (1 min 33 s wall), exit 0; the load on the Mac was not
+    controlled. The 2087 plus 1 skipped is the 2088 collected above.
+  - The CPU skip is still the sampler's wrong-device-generator case and the MPS skip the float64
+    sampler case. On the Linux CI runner the same selection collected 2088 tests at the PR 2
+    head and 6 skipped (2082 passed, 6 skipped, 322 deselected in 157.89 s at `dc1aca9`, from the
+    CI log); the Linux runner skips 6 where the Mac skips 1 (the four gitleaks rule tests, which
+    need the gitleaks binary, are among them, risk 7; the other two are not itemised here).
+- S07 test counts, kept as the S07 record (S08's are above and supersede them as the baseline):
+  on `main` at `c05b735`, run for the S07 close-out PR on the Apple M6 (torch 2.15.0, transformers
+  5.22.2), next to the S06 baseline at `4bde3ff` (the S06 close-out commit), which was run in a
+  scratch worktree with `uv run --extra dev` (pytest lives in the `dev` extra):
 
   | Command | S06 baseline (`4bde3ff`) | S07 (`c05b735`) |
   |---|---|---|
@@ -382,6 +471,199 @@ State as of 2026-12-05: S01 to S07 are done and merged. Next is S08.
   - CI on PR #49 (the final state seen): `lint`, `test`, `readme`, and `gitleaks` green, and the
     `ci` and `secrets` runs on `main` after the merge succeeded. Not run in S07: CUDA, and BF16
     or FP16 on the real models outside the golden recordings.
+- S08 evidence, from the session ledger, the task, fix-wave, and gates reports, the two PR
+  reviews, and my own CI-log reads for this close-out (Apple M6, torch 2.15.0, transformers
+  5.22.2; the Linux CI runner runs the tiny-checkpoint tests only). The ledger and reports live in
+  `.superpowers/sdd/2026-12-05-s08-server/` and are not committed.
+  - What merged, by PR. PR #51: `nanoserve/engine/async_engine.py` and `errors.py` (new);
+    `nanoserve/server/{__init__,protocol,api}.py` (new); `nanoserve/engine/__init__.py` (exports);
+    `nanoserve/tokenizer.py` (`chat_template_kwargs`, `RESERVED_TEMPLATE_KWARGS`);
+    `nanoserve/engine/llm_engine.py` (`LLM.chat(..., chat_template_kwargs)`, `EngineError.texts`);
+    `pyproject.toml` (`faulthandler_timeout = 120`, an ini option, `uv.lock` unchanged); `Makefile`
+    (`test-server`); the README "Serve it" section; the tests `tests/test_{async_engine,
+    server_protocol,server,server_disconnect,server_mps,server_real}.py`, additions to
+    `tests/test_{tokenizer,llm,golden}.py` and `tests/tiny_tokenizer.py`, and the helper modules
+    `tests/server_helpers.py` and `tests/golden_helpers.py`. PR #52: `examples/{__init__,
+    offline_generate,serve,stream_client}.py`, `scripts/{smoke.sh,smoke_check.py,
+    make_tiny_checkpoint.py}`, `docs/media/tapes/stream.tape`, `docs/media/stream.gif`,
+    `Makefile` (`smoke`, `smoke-tiny`, `demo`), the README, and `tests/test_examples.py` and
+    `tests/test_smoke.py`. Files outside the roadmap row's list, and why: `async_engine.py` and
+    `errors.py` (the roadmap's cross-session list names `nanoserve.engine.AsyncEngine`), the
+    `tokenizer.py` and `llm_engine.py` one-parameter changes (the server's chat path needs them),
+    `scripts/make_tiny_checkpoint.py` (the smoke script needs a CPU-tiny checkpoint and the writer
+    lives in `tests/`), `tests/golden_helpers.py` (shared by the golden and server tests),
+    `pyproject.toml` (a hang prints every thread's traceback after 120 s).
+  - Gates, as the issues state them (all run on the Mac): issue #11, the engine loop runs off the
+    event loop (`test_event_loop_is_not_blocked_by_a_step`, `test_engine_runs_off_the_loop_thread`),
+    `test_disconnect_frees_blocks` (`tests/test_server_disconnect.py`, with a real-socket variant),
+    `test_include_usage_exact` (four cases against an engine oracle), and `tests/test_server.py`
+    covers stream, non-stream, chat, disconnect, and abort; an oversize request is a 400 at
+    admission even with `stream: true` (`test_oversize_is_400_even_when_streaming`). Issue #12:
+    the smoke passes on MPS (the controller's and the author's hand runs, SMOKE OK), and with the
+    tiny model in CI (`tests/test_smoke.py::test_smoke_tiny_passes`, in the required `test` job);
+    the demo GIF is in the README.
+  - Mutants (each applied alone, seen failing, reverted), by task, from the task reports (counts
+    are the table rows of each report; a row can hold more than one change):
+    - Task 1 (protocol): 21 killed (ledger; 19 table rows), among them the `n` check dropped
+      (`test_unsupported_fields_are_rejected`), the `max_tokens` default 16, `temperature` 0.7, and
+      `top_p` 0.9 (`test_n_two_is_rejected_and_n_one_accepted`), `top_k` 0 not mapped
+      (`test_top_k_zero_means_disabled`), `stop` string not wrapped (`test_stop_str_or_list`), a
+      bool counted as a number (`test_a_bool_is_not_a_numeric_default`), the `guided_` prefix
+      dropped, `stream_options` without `stream` allowed, an empty prompt list allowed, usage key
+      never written or never excluded (`test_chunk_serialises_choices_empty_with_usage`,
+      `test_chunk_usage_null_or_absent_on_request`), `extra="forbid"`. Fix round 1: 7 rows (8
+      changes) killed, among them "the message names only the first field"
+      (`test_all_offending_fields_are_named`) and "any string accepted for `tool_choice`"
+      (`test_unsupported_fields_are_rejected[function_call-completion]`).
+    - Task 2 (`chat_template_kwargs`): 6 killed (kwargs not forwarded, reserved keys pass,
+    `LLM.chat`
+      drops them, no upfront validation, non-dict accepted, `add_generation_prompt` not
+      reserved; killers `test_template_kwargs_reach_the_template`,
+      `test_reserved_template_kwargs_raise`, `test_template_kwargs_must_be_a_dict`,
+      `test_llm_chat_rejects_bad_template_kwargs_before_queuing`; M4 survived until the empty-batch
+      case was added). Fix round 1: 4 killed (constant missing `padding`, post-check removed,
+      str-key
+      check removed, post-check accepting a bool). Fix round 2: 3 killed (`self` dropped from the
+      constant, `TypeError` wrapping removed, wrapped without client kwargs).
+    - Task 3 (`AsyncEngine`): 14 killed and 1 checked by inspection only (`_closed` set outside the
+      lock, timing-dependent): abort applied on the loop thread and drain only when idle
+      (`test_abort_is_applied_between_steps`), cancelled submit not aborted, two variants
+      (`test_cancelled_submit_leaks_nothing`), encode or template rendering on the loop
+      (`test_engine_runs_off_the_loop_thread`), partial submit not rolled back
+      (`test_submit_is_atomic`), iterator `finally` without abort
+      (`test_early_exit_of_the_iterator_aborts`), failure not delivered, two variants
+      (`test_engine_failure_ends_every_stream`), abort not ending the stream
+      (`test_abort_ends_the_stream`), dispatch to a closed loop
+      (`test_closed_loop_aborts_requests`),
+      stop not ending streams (`test_stop_ends_streams_and_rejects_submits`), `steps_started` bumped
+      after the step. Fix round 1: 10 killed (no `_closed` check in submit or call
+      `test_pending_submit_fails_on_clean_stop`, the rest of the batch or the current command not
+      failed `test_base_exception_in_a_command_fails_the_rest_of_the_batch`, R5 reverted, lost
+      abort `test_random_interleavings_leak_nothing[0]`, abort not reaching the engine, template
+      error unmapped `test_template_error_is_an_invalid_request`, `chat_template_kwargs` with a
+      prompt `test_request_spec_template_kwargs_need_messages`, and a hard-timeout case).
+    - Task 4 (the app): 22 killed, 1 survivor that is an equivalent mutant (`reason =
+      output.finish_reason` for non-final outputs, already None). Among them: `n` ignored
+      (`test_validation_error_names_the_field`), the response created before `submit` returned
+      (`test_oversize_is_400_even_when_streaming`), usage by re-encoding or from the first prompt
+      only (`test_chat_non_stream`, `test_include_usage_exact[list]`), a role-only first chunk or
+      the role on every chunk (`test_stream_event_shape`), empty-delta chunks
+      (`test_stop_string_across_chunks`), `InvalidRequestError` or `RequestValidationError`
+      unmapped, a bare `ValueError` mapped to 400 (`test_internal_bug_is_500_not_400`),
+      `on_event` used (`test_no_on_event_handlers`), model check removed
+      (`test_unknown_model_is_404`), `/health` ignoring `is_alive`
+      (`test_health_503_when_engine_dead`),
+      error finish ignored, `[DONE]` dropped, `completion_tokens` as `max` or off by one.
+    - Task 5 (disconnect): 4 killed: the `finally` abort of `GroupStreamingResponse` removed
+      (`test_abort_before_first_chunk[send-raises-2.4]` and four cases of
+      `test_group_streaming_response_aborts_and_closes`), the non-stream disconnect race dropped
+      (`test_nonstream_disconnect_aborts`), the abort applied only on the next client message (all
+      the disconnect tests and 11 in `test_async_engine.py`), and fix (a) reverted
+      (`test_nonstream_receive_error_is_a_500_and_aborts`; RED was a false 499).
+    - Task 6 (MPS and real model): 4 killed (stream drops the finished chunk, the template kwargs
+      dropped, `completion_tokens - 1`, `_abort_group` returning at once) and 1 survivor by design:
+      removing only `self.group.abort()` in `GroupStreamingResponse.__call__` is not caught where
+      the body iterator has started, because `RequestGroup.__aiter__`'s own `finally` aborts too.
+    - Task 7a (cleanup pass): 8 killed (T1 message without the field name; T4's old wording, the
+      stream that keeps going after an error, `_gather` skipping an error finish, `headers=None`
+      on the 405, the unfinished-index check removed; T5's `GroupStreamingResponse` swallowing
+      `ClientDisconnect`, T6's constant `new_id`). Two of them (T5 item 8 and T6 item 5) survived
+      the OLD tests and are killed by the new ones.
+    - Task 7b: 1 killed (the `EngineError.texts` list built in finish order instead of prompt order:
+      `test_generate_error_carries_the_finished_texts`).
+    - PR 1 fix wave (`d36aefa`): 8 killed (a dropped table entry, the dropped `structured_` prefix,
+      the dropped `continuous_usage_stats` check, a null prefixed key rejected again,
+      a dropped chat-only entry, `skip_special_tokens` accepting false, the empty-prompt pre-check,
+      and an HTTP-only case), by `test_the_probe_tables_cover_the_whole_rejected_table`,
+      `test_defaults_pass_the_rejected_table`,
+      `test_empty_prompt_message_names_prompt_not_token_ids`
+      and others.
+    - Task 9 (stream client): 5 killed (ignoring `[DONE]`, printing the raw line, swallowing a
+      non-200, `serve.py` forgetting `PORT`, not sending `stream_options`). Task 12a added 7 (the
+      `InvalidURL` catch, the event-object check, the `choices` check, the usage `.get` guard,
+      `return` at `[DONE]` turned into `continue`, a fallback model name, the client ignoring
+      `TIMEOUT`).
+    - Task 10 (smoke script): 4 killed (server never started, usage check removed in
+      `check_stream`, the EXIT trap removed, the process-exit test removed from the health wait).
+      Task 12a added 4 (the harness killing only bash on a timeout, a tick-counting health loop,
+      `kill -9` replaced by `true`, the relative `MODEL_ID` resolution disabled).
+    - Task 11 (demo): none; it is a tape and a GIF, with no code to break (the whole-branch review
+      covered it).
+    - PR 2 fix wave (`757bd8e`, `8b20ddc`, `dc1aca9`): 11 killed (the server log tail removed from
+      `fail`, an `if false` in `fail`, the role check and the `object` check of the chat stream
+      check, the chat stream checked without `--chat`, `check_chat` accepting empty content,
+      `check_stream` accepting no text, three stream-client checks, and the EXIT trap replaced by
+      an INT trap for the script-alone signal tests). It also found that
+      `test_smoke_fails_when_the_server_dies` was vacuous (the echoed "server command" line
+      satisfied it) and tightened it.
+  - Probes and measurements, from the plan review, the task and final reviews, and the hand runs:
+    - Plan probes (Task 0): `httpx.ASGITransport` buffers the whole response; uvicorn 0.55 passes
+      ASGI `spec_version` 2.3 and takes the `listen_for_disconnect` path; a NaN in a JSON body
+      parses; the Starlette paths are as the plan assumed. A real uvicorn socket test asserts the
+      `spec_version` it sees is "2.3", so the premise is checked.
+    - Disconnect probes under uvicorn (PR 1 review): `abort_request` returned True about one step
+      after the close for a mid-stream, a before-first-chunk, a non-stream list, a non-stream chat,
+      and a chat stream, and the pool was back to 40 of 40 blocks each time. A stress probe (6
+      seeds by 60 clients, with cuts, cancellations, oversize prompts, and a mid-run `aclose`) and
+      a real-socket fuzz of 80 concurrent requests (24 raw-socket disconnects) ended drained, with
+      clean `[DONE]`s.
+    - Prompt cost (PR 1 review, risk 18): the Qwen3 tokenizer took 1.57 s on a 10 MB prompt and
+      0.14 s on 1 MB, and `_Submit` tokenizes every prompt of a list on the engine thread in one
+      command.
+    - Hand run of "Serve it" (Task 7b report; `MODEL_ID=./models/Qwen__Qwen3-0.6B`, MPS, bfloat16,
+      `max_model_len` 40960, 1053 KV blocks in `engine_ready`): `GET /health` gave
+      `{"status":"ok","model":"./models/Qwen__Qwen3-0.6B"}`; a completion of "The capital of
+      France is" (16 tokens, temperature 0) gave `usage` 5/16/21; a chat with
+      `chat_template_kwargs {"enable_thinking": false}` gave "Hello!" with `usage` 18/3/21 (3 is
+      "Hello", "!" and the end token, so `completion_tokens` counts the ending token), and without
+      it the reply began `<think>\nOkay, the user wants me to say hello ...` with a prompt length
+      of 14; a stream with `include_usage` gave a usage chunk of 5/6/11 before `[DONE]`; the
+      oversize request was a 400 with "request 'async-5' is too large: prompt (1) + max_tokens
+      (100000) = 100001 exceeds max_model_len (40960)"; `model: "gpt-4o"` was a 404
+      `model_not_found`; `n: 2` was a 400 with `param` `n`; a seeded request (seed 7,
+      temperature 1.0) run twice on an idle server gave the same text. The README states no
+      throughput or latency number.
+    - The PR 2 gate stream check (`MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke`): usage
+      `prompt_tokens=11 completion_tokens=16 total_tokens=27`.
+    - The demo GIF (Task 11 and the fix wave): 1200 by 600, Menlo 18, Catppuccin Mocha, 25 fps,
+      port 8765, Qwen3-0.6B on MPS; after the fix wave 117931 bytes (115 KB), 315 frames, 12.6 s.
+      The PR 2 fix-wave implementer extracted the frames of the final GIF with ffmpeg and read
+      them (`pr2-fix-wave-report.md`): the typed command, the reply growing over several frames,
+      the final reply and `usage: prompt_tokens=23 completion_tokens=28 total_tokens=51`; no
+      username, home path, hostname, secret, or timing figure. Earlier looks: the controller
+      read the last frame of the first recording (Task 11), and the PR 2 reviewer read frames of
+      the pre-fix-wave GIF. The reply wraps mid-word at the
+      right edge ("needed f" / "or retrieving") and is sampled at temperature 0.7, so a re-record
+      changes the text. The tape now refuses to record over a stale server on port 8765
+      (`PORT_BUSY`, proven by hand with a listener there) and cleans up on failure.
+  - The flaky CI test (risk 17), from the CI logs (read for this close-out with `gh run view
+    <id> --attempt 1 --log-failed`): `tests/test_model_runner.py::
+    test_runner_matches_paged_runner_and_hf[qwen3]` failed with `AssertionError:
+    7.152557373046875e-07` and `[gemma3]` with `9.5367431640625e-07` (line 182, `assert_close(
+    out.logits[row], expected[seq_id], VS_PAGED[device])`, with `VS_PAGED = {"cpu": 0, "mps":
+    0}`, so an exact `torch.equal` of the runner against `PagedRunner`) on three runs, each with
+    the same two differences and nothing else failing: run 47502224793 at `4070a31` (PR #51's
+    first CI, a commit that only added the plan file, so it changes no code; 2 failed, 1655
+    passed, 6 skipped, 317 deselected in 26.56 s), run 47518751364 at `69cb5f4` (PR #52, attempt 1;
+    2 failed, 2041 passed, 6 skipped), and run 47514496642 at `93d074c` (the push CI on `main`
+    after PR #51 merged; attempt 1; 2 failed, 1952 passed, 6 skipped). The same commit passed on
+    a re-run at `69cb5f4` and `93d074c` (the latter: 1954 passed, 6 skipped in 45.75 s), and the
+    S07 merge (`c05b735`), `59008a1`, `601257e`, `844445f`, `dc1aca9`, and `main` at `b4170ab`
+    passed first time (attempt 1). The
+    PR 2 review called this a flaky S07 test on heterogeneous runner CPUs; that is a reading of
+    the evidence, not a proof. What is proven here: the failure happens on a commit whose diff
+    holds no code, and S08 changes no torch global state (the reviewer's grep was clean). No
+    issue was opened (see the S08 to-dos).
+  - CI on the S08 PRs (final states): PR #51 at `601257e`: `lint`, `test` (58 s), `readme`,
+    `gitleaks` green; PR #52 at `dc1aca9`: all green; `main` at `93d074c` and `b4170ab`: green
+    (`93d074c` after a re-run, see above). Job durations of the `test` job, from the run data
+    (`gh run view <id> --json jobs`, started to completed): 41 s on `main` at `c05b735`, 49 s at
+    `59008a1`, 58 s at `601257e` (PR 1's head), 1 min 42 s at `844445f`, 2 min 57 s at `dc1aca9`
+    (PR 2's head; its pytest step alone was 157.89 s: 2082 passed, 6 skipped), and 3 min 22 s on
+    `main` at `b4170ab` (pytest step 185.64 s, run 47524799914). The pytest step on `main` at
+    `59008a1` was 31.38 s (1657 passed, 6
+    skipped). Not run in S08: CUDA, Hub-id `make smoke` by hand, BF16 or FP16 on the real models
+    outside the golden recordings, `make test-parity`.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
   (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
   `LICENSE`, `NOTICE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the design and plans under
@@ -396,7 +678,13 @@ State as of 2026-12-05: S01 to S07 are done and merged. Next is S08.
   `tests/test_{tiny_model,loader,layers,qwen3,gemma3,parity}.py`,
   `tests/test_{scheduler_policy,sequence,scheduler,scheduler_schedule,sampler}.py`, and
   `tests/test_{engine,engine_pressure,engine_setup,engine_helpers,llm,model_runner,
-  output_processor,golden}.py`. The real
+  output_processor,golden}.py`. S08 added `nanoserve/engine/{async_engine,errors}.py`,
+  `nanoserve/server/{__init__,protocol,api}.py`, `examples/{__init__,offline_generate,serve,
+  stream_client}.py`, `scripts/{smoke.sh,smoke_check.py,make_tiny_checkpoint.py}`,
+  `docs/media/{stream.gif,tapes/stream.tape}`, `tests/{server_helpers,golden_helpers}.py`,
+  `tests/test_{async_engine,server_protocol,server,server_disconnect,server_mps,server_real,
+  examples,smoke}.py`, a "Serve it" section in the README, and the plan
+  `docs/superpowers/plans/2026-12-05-s08-server.md`. The real
   weights live in `./models/` (`Qwen__Qwen3-0.6B`, and `google__gemma-3-1b-it` at about 2.04
   GB), which is gitignored; `.env` is gitignored too.
 - Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
@@ -406,7 +694,8 @@ State as of 2026-12-05: S01 to S07 are done and merged. Next is S08.
 - The repo description (changed by the owner): "A PyTorch LLM serving engine: paged KV cache,
   continuous batching, streaming. Benchmarks against vLLM are planned."
 - 33 issues (#1 to #33) exist in four milestones: v0.1-baseline 18, v0.2-fast 8, v0.3-production 1,
-  v1.0-companion 6.
+  v1.0-companion 6. Issues #1 to #12 are closed (S01 to S08) and #13 to #33 are open (`gh issue
+  list --state all`, checked for the S08 close-out).
 
 ## Design row to GitHub issue
 
@@ -420,8 +709,10 @@ Use ISSUE numbers, not design row numbers, in branch names (`feat/<issue#>-<slug
 
 Sessions done so far, with their design rows and issues: S06 is rows #7 and #8, so issues #8
 (PR #46) and #9 (PR #47); S07 is row #9, so issue #10, merged by PR #49 (squash commit `c05b735`,
-issue closed), with its close-out PR #50 (`Refs #10`). S08 is rows #10 and #11, so issues #11 and
-#12 (checked with `gh issue view`); S09 is row #12.
+issue closed), with its close-out PR #50 (`Refs #10`); S08 is rows #10 and #11, so issues #11
+(PR #51, squash commit `93d074c`) and #12 (PR #52, squash commit `b4170ab`), both closed, with its
+close-out PR #53 (`Refs #11, #12`). S09 is row #12, so issue #13 "[S09] Benchmark harness" (checked
+with `gh issue view 13`: its body cites design section 7 row #12).
 
 Later milestones have no design row number:
 
@@ -1073,7 +1364,291 @@ Decisions made during the S07 session:
     again for this close-out by comparing the files, and by the final gate run). Only Qwen3's
     `short-1` and `long-chunked` differ across devices.
 
-## Interfaces now frozen for S08 to S10
+Rulings from the S08 plan (D1 to D13), as they landed in the code. The plan is
+`docs/superpowers/plans/2026-12-05-s08-server.md`; where a review changed a decision, the entry
+says so (the code and the README are the source of truth):
+
+- D1 `AsyncEngine` lives in `nanoserve/engine/async_engine.py` and is exported from
+  `nanoserve.engine`, because the roadmap's cross-session list and the reference both name
+  `nanoserve.engine.AsyncEngine`; it is not in the roadmap row's `nanoserve/server/*`. S07 D2
+  reserved the name. `nanoserve/__init__.py` does not export it (the server imports torch anyway).
+- D2 The engine thread is the only thread that touches the engine, the tokenizer included: chat
+  templates and prompt encoding run on the engine thread, because HF fast tokenizers can raise
+  `Already borrowed` when two threads encode at once (`test_engine_runs_off_the_loop_thread`
+  records the thread id of every tokenizer call). The event loop reads nothing from the engine, so
+  `/health` says `ok` and the model name only; KV utilisation and the environment stamp are S09's.
+- D3 `await async_engine.submit(specs)` is atomic: it validates first and returns a
+  `RequestGroup` or raises. A list of prompts is one command applied in one engine-thread
+  iteration, so if spec k fails, specs 0 to k-1 are aborted before anything steps. A streaming
+  response is created only after `submit` returned, so an oversize or invalid request is a plain
+  HTTP 400 with no SSE byte sent. A submit whose awaiter was cancelled (the client left) aborts
+  its group, including when the future already holds the group at the moment `CancelledError` is
+  raised. As landed, `submit` raises `InvalidRequestError` with the original message and the
+  original exception (`RequestTooLargeError`, another `ValueError`, or a jinja `TemplateError`)
+  as `__cause__`; the Task 3 brief had said it raises `RequestTooLargeError` itself.
+- D4 `group.abort()` is thread-safe, non-blocking, and idempotent; the engine thread applies it at
+  the top of its next iteration, calls `LLMEngine.abort_request`, and ends that request's stream.
+  `GroupStreamingResponse.__call__` ends in `finally: group.abort()` plus a shielded `aclose()` of
+  the body generator, and a non-stream handler also races the collection against
+  `http.disconnect` (a client that left gets 499, which nobody reads). **Honest wording
+  (ledger, Task 5):** under uvicorn 0.55 (ASGI spec 2.3) the response-level `finally` is defence
+  in depth, because `RequestGroup.__aiter__`'s own `finally` aborts too; the response-level abort
+  is the only protection when the body iterator never started (spec 2.4: the first send fails, or
+  a cancel before the first iteration). The plan's sentence "removing the finally kills three
+  tests" overstated it: removing only the abort fails five cases (the 2.4 first-send test and four
+  cases of `test_group_streaming_response_aborts_and_closes`), and the other disconnect tests
+  still pass.
+- D5 An exception out of `step()` is fatal: the thread marks the engine dead, delivers
+  `EngineDeadError` to every live group and every pending submit, drains the queue, and exits;
+  later submits raise `EngineDeadError` (HTTP 503 `engine_unavailable`; `/health` is 503 too). An
+  error finish (`finish_reason == "error"`) is an ordinary output that fails that request only:
+  non-stream HTTP 500 `server_error` with code `request_failed`; stream: an `error` event, then
+  `[DONE]`. An exception other than `ValueError` on the add path fails only that submit (rolled
+  back, HTTP 500). This answers the S07 question "tell the two apart": `step()` never raises for an
+  error finish, so no `EngineError` split is needed.
+  - Review amendments: a clean `aclose()` also delivers `EngineDeadError("the engine is stopped")`
+    to live groups and pending submits (Task 3 ruling R5), so a stream never ends as a silent
+    truncated success; a `BaseException` out of a command handler fails that command, the rest of
+    its drained batch, and everything queued (Task 3 review, Important 2). A list-prompt request
+    in which one prompt hits an error finish fails as a whole and its siblings are aborted; the
+    message says "this request failed inside the engine (non-finite logits)" (Task 7a).
+- D6 Server defaults, on purpose: `temperature` 1.0 (the OpenAI and vLLM default), `max_tokens`
+  128 (the engine's `SamplingParams` default; the legacy OpenAI default of 16 would cut chat
+  replies), `top_k` 0 means disabled as in vLLM (mapped to -1; a negative value other than -1 is a
+  400), `top_p` 1.0, `seed` null (the request shares the engine's random stream; the engine seed
+  is 0). A server-level "same seed, same text" claim says "given the same logits row" (risk 13).
+  Review amendment: the plan said "engine seed 0 unless `NANOSERVE_*` changes it", but
+  `EngineConfig.from_env` reads no seed variable (the PR 1 review's finding 3), so the README says
+  "the engine seed is 0".
+- D7 `Tokenizer.apply_chat_template` and `LLM.chat` take `chat_template_kwargs`, a dict forwarded
+  to the template. The server default passes none, so Qwen3 keeps its template default (thinking
+  on: the reply can start with `<think>`); a client sends `"chat_template_kwargs":
+  {"enable_thinking": false}`. Chat prompts are the template's ids passed as `prompt_token_ids`
+  (no doubled Gemma BOS). A jinja `TemplateError` or a missing template is HTTP 400.
+  - Review amendments (Task 2, ruling R4): the plan reserved four keys; the reserved set is now
+    `RESERVED_TEMPLATE_KWARGS`, `messages` plus every named parameter of HF's
+    `PreTrainedTokenizerBase.apply_chat_template` including `self` (a JSON body carrying `self`
+    made the HF call raise `TypeError: multiple values for argument 'self'`); a test compares the
+    constant with the installed signature, so a transformers upgrade that adds a parameter fails
+    it. Keys must be `str`. The HF result is post-checked to be a `list` of `int` (a Tensor, a
+    padded or truncated result, a replaced template cannot leak through). A `TypeError` from the
+    template call becomes `ValueError` only when client kwargs were passed (message "the chat
+    template call did not accept chat_template_kwargs: ...", the original as `__cause__`); with
+    none it propagates, as a bug.
+- D8 What is a 400: client errors are `InvalidRequestError(ValueError)` at the known sites
+  (`sampling_params()`, the `submit` add path, template rendering), and only that type plus
+  `RequestValidationError` map to 400, so a bug in `api.py` stays a 500. Every such error is HTTP
+  400 with the OpenAI error body `{"error": {"message", "type", "param", "code"}}` (FastAPI's 422
+  is replaced). A request for another model is 404 `model_not_found`; `model` is optional
+  (null means the served model). Fields that would change the output if honoured are rejected
+  when they differ from their default, never silently ignored; SDKs send the defaults, so
+  `n: 1`, `best_of: 1`, `logprobs: false`, `echo: false`, `tools: []`, zero penalties, and `{}`
+  pass. Other unknown fields are ignored. Prompts are `str` or `list[str]`; token-id prompts are
+  rejected, which keeps the S02 "prompt ends mid-glyph" item closed by non-exposure. An empty chat
+  `content` is allowed.
+  - Review amendments (PR 1 review finding 1, the Important one; fix wave `d36aefa`): the rejected
+    set grew by `structured_outputs`, `use_beam_search`, `allowed_token_ids`, `bad_words`,
+    `skip_special_tokens: false`, `truncate_prompt_tokens`, `logits_processors`,
+    `reasoning_effort`, `prediction`, `modalities` other than text, the `structured_` prefix next to
+    `guided_`, and `stream_options.continuous_usage_stats: true` (named by its dotted path). The
+    chat-only fields `chat_template`, `add_generation_prompt: false`,
+    `continue_final_message: true`, and top-level `documents` are rejected on chat requests only
+    (`CHAT_ONLY_UNSUPPORTED_FIELDS`; a completions request ignores them). A prefixed key
+    (`guided_*`, `structured_*`) passes only as null. Defaults still pass (`modalities: ["text"]`,
+    `documents: []`, `stream_options: {"include_usage": true}`), and the re-review probed that no
+    common `openai` or LangChain default request gets a 400. As landed: `logprobs: 0` is rejected
+    (in `/v1/completions` it means "return logprobs"); `true` is not accepted for an integer field
+    (Strict types), while an int is accepted for a float field; `stream` and `ignore_eos` accept
+    null as false; `tool_choice` and `function_call` accept null or `"none"`; an empty prompt (a
+    string or inside a list) is a 400 naming `prompt`, not `prompt_token_ids`.
+- D9 Usage: `prompt_tokens` is the length of the ids the engine received
+  (`RequestGroup.prompt_tokens`, never a re-encode); `completion_tokens` is the last output's
+  `num_output_tokens`, which counts the token that ended the request (EOS or a stop token id);
+  `total_tokens` is their sum; with a list of prompts all three are sums. The streaming usage
+  chunk (`choices: []`) is sent only when `stream_options.include_usage` is true (then every other
+  chunk carries `"usage": null`, as OpenAI does), after every choice's final chunk and before
+  `[DONE]`.
+- D10 Stream shape: a chunk is sent for an output only when its `delta_text` is non-empty or it
+  is the last one of its request, and an index's last chunk carries `finish_reason`. Chat sends
+  `{"role": "assistant"}` in the first chunk that is sent for an index (merged with its first
+  content; it can be a content-less finish chunk), never earlier, so the first chunk's arrival
+  time is a real time to first token for S09. Chunks of a list prompt interleave in arrival
+  order and carry `index`. One `id` and one `created` per stream.
+- D11 Deferred S07 minors: landed, `EngineError.texts` (the per-prompt texts, `None` for a failed
+  prompt). Not landing, with the reason: the cap on a held U+FFFD window (a tokenizer behaviour
+  change; a request is bounded by `max_tokens`; S18's hardening), a lazy `nanoserve.__getattr__`
+  (the server imports torch anyway), and the `LLM.generate`-steps-everything caveat (the server
+  never shares an engine with `LLM.generate`).
+- D12 The demo needs VHS. The plan said to ask Sourav before `brew install vhs` and, if he
+  declined, to ship the tape and the `make demo` target without a README image and with "Refs
+  #12". He approved (see below), so the GIF landed and PR #52 closed #12.
+- D13 Carried items: the CUDA smoke (design row #11 says "MPS and CUDA") moves to S10 (Kaggle);
+  the smoke script is device-agnostic. R1 (b) of the S06 plan is still flagged for Sourav (see
+  the S06 decisions): it merged under the PR text that flagged it, PR #51's description repeated
+  the flag, and this file keeps it.
+
+Decisions made during the S08 session:
+
+- Sourav's standing instruction held: reviews and rechecks on Opus at high effort, implementers
+  and readers on Sonnet at high effort.
+- Sourav's own instructions and approvals, as recorded in the ledger (these are not rulings made
+  on his behalf):
+  - He approved installing VHS ("yes, install all"): `brew install vhs` was run on this Mac and
+    brought vhs 0.12.1, ffmpeg 9.1, and ttyd 1.7.7_15.
+  - He approved the merge of PR #51 ("yes") and of PR #52 ("yes, merge it"). The first merge
+    attempt of PR #52 failed because the PR was still a draft (nothing changed on `main`); the PR
+    was marked ready and the merge was retried. The standing rule stays for later sessions (an
+    earlier approval does not carry over to a later PR). For this close-out PR the position is
+    different, see the next bullet and R11.
+  - He said "yes, merge it" a second time while this close-out PR (#53) was still being written
+    (the ledger's last entry before the PR 3 review). That is his own advance approval, given
+    before the diff was finished; the controller read it as conditional (R11 below), so it is not a
+    plain approval of whatever the PR ended up containing.
+  - His instruction after the PR 2 fix wave: skip the scoped re-review of the PR 2 fix wave, and
+    keep the full HANDOFF rewrite (not a condensed note). So the PR 2 fix wave
+    (`757bd8e`, `8b20ddc`, `dc1aca9`) was never re-reviewed by Opus; it was checked by its own
+    gates and mutants only.
+- Every `Ruling:` line in the session ledger (made by the controller, the main session, on
+  Sourav's behalf unless a line above says otherwise), with what it costs if it is wrong. The
+  ledger numbers its rulings R1 to R11 (R1 to R6 and R8 to R11 exist; there is no R7, the
+  numbering skips from R6 to R8):
+  - R1 Task 1 also edits `nanoserve/engine/__init__.py` to export `InvalidRequestError`: the
+    task's file list omitted it though its text says it is re-exported. Cost if wrong: trivial.
+  - R2 Task 3 edits `pyproject.toml` (the ini option `faulthandler_timeout = 120` only; `uv lock
+    --check` still passes), because the plan wanted a hang to print every thread's traceback and
+    no task owned the edit. Cost if wrong: trivial.
+  - R3 Task 1's minors 1 to 3 went into its fix round, because they sit in the same file and are
+    cheap. Cost if wrong: a slightly larger fix diff.
+  - R4 Task 2: the reserved set is every named HF `apply_chat_template` parameter, checked by a
+    test against the signature, not the plan's four keys; the result is post-checked to be a
+    `list[int]` and keys must be `str`; the plan's minors folded in. Cost if wrong: a legitimate
+    template variable named like an HF parameter (for example `tools`) is rejected. That is the
+    intended trade.
+  - Task 3 concerns, ruled when the task came back (the ledger records no cost for them): (1)
+  `submit` raising `InvalidRequestError`
+    and not `RequestTooLargeError` is fine per D8; (2) a clean `aclose` that ended streams
+    silently was to be treated by Task 4 as a truncated response, which R5 below replaced; (3) a
+    `RequestSpec` with a prompt and `chat_template_kwargs` was left to the reviewer (it now
+    raises `ValueError`); (4) `jinja2` is imported directly and is a hard dependency of
+    transformers, so no `pyproject.toml` change; (5) consumers use `try/finally group.abort()`
+    (D4).
+  - R5 A clean `aclose` delivers `EngineDeadError("the engine is stopped")` to live groups and
+    pending submits (the review's Important 1: a submit queued before `aclose` had succeeded
+    with an empty group that ended silently; the first report's claim that it was failed was
+    wrong). Cost if wrong (my reading): clients see an error event at a graceful shutdown where
+    they would have seen a short stream.
+  - R6 The small Task 3 minors (4, 5, 6, 7, 10, 11) went into the same fix round. Cost if wrong
+    (my reading): none beyond a larger diff. Minors 8, 9, and 12 were noted; 12 (the closed-loop
+    test's
+    `run_until_complete` in `to_thread` has no timeout of its own) stayed open.
+  - R8 Task 7a (the cleanup pass over the Task 1 to 6 minors) and Task 7b are reviewed once,
+    together, to save a round trip. The ledger records no separate Task 7 review verdict: the next
+    entries are the PR 1 gates and the whole-branch review. Cost if wrong (my reading): a defect in
+    7a would surface at the whole-branch review instead.
+  - R9 PR 1 review finding 2 (no cap on list-prompt length or prompt size; a large list can stall
+    other streams) is NOT fixed: bounded queues, 503 backpressure, and body limits are S18; the
+    README states the limit and this file keeps it as risk 18. Finding 7 (`anyio` and `jinja2` are
+    imported directly but reach the project only through starlette and torch; `uv.lock`
+    unchanged) is not fixed either. Cost if wrong (my reading): a large request delays other
+    streams; a future starlette or torch without those packages would break two imports.
+  - R10 PR 2 review finding 1 (the red `test` check on `test_runner_matches_paged_runner_and_hf`)
+    is not an S08 regression: a flaky S07 exact-equality test on heterogeneous CI CPUs. The failed
+    jobs were re-run, a separate issue with a measured tolerance for the CI platform was proposed,
+    and Sourav was to be asked. No issue was opened. Cost if wrong (my reading): a real S08
+    regression would be
+    waved through as flaky; the evidence against that is in the S08 evidence (the same failure,
+    to the digit, on a commit that changed no code, and two passing re-runs).
+  - R11 Sourav's second "yes, merge it" (above), said while PR #53 was still being written, is
+    treated as an advance approval to merge PR #53 only after the Opus review of its diff is
+    clean and CI is green; if the review finds anything substantive, the controller stops and
+    tells him. This is a ruling on his behalf, not his instruction. Cost if wrong: a docs PR
+    merged earlier than he intended. The condition (a clean Opus review of the diff) FAILED at the
+    first review of PR #53 ("Request changes": 2 Important findings and 9 minors and nits; the
+    Important ones were fixed in `3ac98c5`), so the advance approval lapsed and the controller
+    asks Sourav again before PR #53 merges. This file records that the controller will ask; it
+    records no answer.
+  - D12 resolved: the demo GIF goes ahead after Sourav's approval of VHS, and PR #52 says "Closes
+    #12".
+  - Not ruling lines, but decisions that cost something if wrong: the Task 4 minor 7 skip (the
+    oversize message shows the engine's internal request id, `async-N`; cosmetic, risk 22); Task
+    11 had no task review (a tape and a GIF; the whole-branch review covered it); the Task 12a
+    cleanup pass had no task review either.
+- Other decisions, not ledger rulings:
+  - `model` is `str | None` in the request (the Task 1 brief had a required `model`); the
+    sampling fields carry no defaults on the wire and `sampling_params()` holds them, so a client
+    sending `null` gets the same as one omitting the field.
+  - `RequestSpec` raises `ValueError` for `chat_template_kwargs` with `prompt`.
+  - The disconnect tests use a 5-token prompt, not 17: `tiny_config` has
+    `max_num_batched_tokens=7`, so a 17-token prompt prefills over three steps and only one chunk
+    would exist when step 4 is held.
+  - `tests/test_server_real.py` runs the server and then the oracle on the SAME engine in two
+    phases (the app is closed and the engine drained between them), not on a second engine: no
+    second 1.2 GB load (arithmetic: 0.6e9 parameters times 2 bytes, `FACTS.md` section 4), and a
+    drained engine keeps no state of the last request. The real tests take the engine fields
+    from the golden file, so re-recording the golden file changes them in step.
+  - The helpers `Run`, `oracle_run`, `comp`, `P11`, `COMPLETIONS`, `CHAT_PATH` moved to
+    `tests/server_helpers.py`, and `QWEN`, `GEMMA`, `DTYPE_OF`, `REPO_ROOT`, `RECORD`,
+    `checkpoint`, `read_golden`, `engine_config` to the new `tests/golden_helpers.py`: no test
+    module imports another test module (`grep -rn "from tests.test_" tests/` is empty).
+    `tests/test_server_disconnect.py` kept its own `P11`, `P5`, `COMPLETIONS`, and `comp` (its
+    `comp` has different defaults). A parity test id changed on the way
+    (`test_server_text_equals_llm_generate`
+    became `test_server_text_equals_engine_run`; the count did not).
+  - The smoke script has 8 steps (environment stamp, model, offline generation, start the server
+    and wait for `/health`, models and completion and chat, streaming completion, streaming chat,
+    oversize); the streaming chat step was added in the PR 2 fix wave, with
+    `chat_template_kwargs {"enable_thinking": false}` (harmless on the tiny model and Qwen3).
+    `scripts/smoke_check.py` does all response checking so the shell parses no JSON.
+  - `examples/stream_client.py` defaults to temperature 0.7 and `max_tokens` 64, always sends
+    `stream_options.include_usage`, prints the usage line on stderr, and prints no timing.
+  - `make_tiny_checkpoint.py` puts the repository root on `sys.path` and imports the writer from
+    `tests/engine_helpers.py`, rather than duplicating it into the package.
+- Review outcomes (all Opus at high effort; implementers on Sonnet at high effort):
+  - The ledger records the plan reviewer's Task 0 probes (in the S08 evidence) and no list of
+    plan-review findings.
+  - PR #51, per task: Task 1 (protocol), 1 Important (the "error names the field" asserts were
+    vacuous) and 5 minors; one fix round, re-review clean; one minor deferred and fixed in 7a.
+    Task 2 (`chat_template_kwargs`): approved but with 1 Important (untrusted keys could return a
+    Tensor, pad, truncate, replace the template, or raise a `TypeError` as a 500) and 3 minors; two
+    fix rounds (round 1 widened the reserved set; round 2 reserved `self` and wrapped the
+    `TypeError`); clean. Task 3 (`AsyncEngine`): needs fixes, 3 Important (a pending submit
+    succeeded with an empty group on a clean `aclose`; commands drained before a `BaseException`
+    in a handler were lost; the random test's `gather` had no hard timeout) and minors; one fix
+    round; clean; 3 minors deferred. Task 4 (the app): approved, 0 Critical and 0 Important, 8
+    minors (2 and 4 went to Task 5, 6 to the cleanup, 1 skipped by ruling). Task 5 (disconnect):
+    approved, 0 Critical and 0 Important, 9 minors to the cleanup; it also fixed Task 4's minor
+    that a raising `request.receive()` was answered as a false 499 (now a 500). Task 6 (MPS and
+    real model): approved, 0 Critical and 0 Important, 7 minors to the cleanup. Task 7: see R8.
+  - PR #51 whole-branch review (given the diff, issue #11's criteria, and the Review Focus):
+    "Approve with minors", posted on PR #51. Finding 1 Important (output-changing fields were
+    ignored with a 200) and findings 3 to 6 fixed in one wave (`d36aefa`, plus a plan note in
+    `601257e`); findings 2 and 7 recorded, not fixed (R9). The scoped re-review found all
+    addressed and left 3 nits (risk 26). The reviewer's checks that found nothing wrong are in
+    the S08 evidence.
+  - PR #52, per task: Task 9 (examples) approved, 0 Critical and 0 Important, 8 minors to the
+    cleanup; Task 10 (smoke script) approved, 0 Critical and 0 Important, 7 minors to the
+    cleanup; Task 11 and Task 12a: no task review (see above).
+  - PR #53 (this close-out) review, Opus high: "Request changes", 2 Important (the missing R11
+    and an approval sentence it contradicted; a wrong claim that `/v1/models` is 503 when the
+    engine is dead) and 9 minors and nits, fixed in one wave (`3ac98c5`) and re-reviewed; the
+    re-review found one
+    wording error in R11, fixed in the next commit.
+  - PR #52 whole-branch review: "Approve with minors", posted on PR #52. Acceptance: criterion 1
+    (smoke on MPS) the reviewer did not run (told not to) and relied on the author's and the
+    controller's runs; criterion 2 (CI) met; criterion 3 (GIF) met. Finding 1 Important (process,
+    not caused by the diff): the red `test` check (R10). Findings 2 to 9 were fixed in one wave
+    (`757bd8e`, `8b20ddc`, `dc1aca9`); finding 8 (the CI-cost sentence) had nothing to fix in the
+    repo, because the claim lived only in the review text. The re-review was skipped on Sourav's
+    instruction (above). The review's finding 8 corrected a note that the new shell tests add about
+    40 s to CI: the reviewer put the pytest step at about 112 s at `69cb5f4` against 32 s on
+    `main` (the logs say 112.55 s and 31.38 s), and the later measurements are in the S08
+    evidence (risk 24).
+
+## Interfaces now frozen for S09 to S11
+
+The sections below carry every earlier session's interfaces unchanged unless a line says an S08
+change; the S08 interfaces (the async engine, the HTTP contract, the examples, and the scripts)
+are in the block that starts "Async engine, server, examples, and scripts".
 
 Config (`nanoserve/config.py`), frozen in S02:
 
@@ -1100,7 +1675,8 @@ Utils (`nanoserve/utils`, all exported in `__all__` together with `now`):
 Tokenizer (`nanoserve/tokenizer.py`):
 
 - `Tokenizer(model_id_or_path, trust_remote_code=False)` with `hf`, `eos_token_id`,
-  `pad_token_id`, `encode`, `apply_chat_template` (returns `list[int]`), `decode`.
+  `pad_token_id`, `encode`, `apply_chat_template` (returns `list[int]`; S08 added a
+  `chat_template_kwargs` parameter, see the S08 interfaces), `decode`.
 - `Tokenizer.new_detokenizer(prompt_token_ids) -> IncrementalDetokenizer`.
 - `IncrementalDetokenizer(hf_tokenizer, prompt_token_ids)` with `add_token(token_id,
   finished=False) -> str`, `flush() -> str`, and property `finished`. `add_token` after finishing
@@ -1474,7 +2050,8 @@ Sampler (`nanoserve.engine`, exports `SamplingMetadata`, `build_sampling_metadat
 Engine (`nanoserve.engine`, frozen in S07; also exports `EngineError`, `EngineGenerators`,
 `LLM`, `LLMEngine`, `ModelRunner`, `ModelRunnerOutput`, `OutputProcessor`, and `RequestOutput`
 next to the sampler names above). `nanoserve` itself exports `LLM`, `LLMEngine`, `EngineConfig`,
-`SamplingParams`, `RequestOutput`, and `__version__` (`AsyncEngine` is S08). The code is in
+`SamplingParams`, `RequestOutput`, and `__version__` (`AsyncEngine` is S08: exported from
+`nanoserve.engine` only, see its interfaces below). The code is in
 `nanoserve/engine/{llm_engine,model_runner,sequence}.py`.
 
 `nanoserve/engine/llm_engine.py`:
@@ -1522,7 +2099,8 @@ next to the sampler names above). `nanoserve` itself exports `LLM`, `LLMEngine`,
   `num_batched_tokens`, `num_sampled`, `num_finished`, `num_preempted`, `num_waiting`,
   `num_running`, and `num_free_blocks` (Python ints only, behind `isEnabledFor`).
 - `class EngineError(RuntimeError)`: the engine cannot continue from this state (an empty
-  schedule with work queued); `LLM` also raises it after an error finish.
+  schedule with work queued); `LLM` also raises it after an error finish (S08: it carries `texts`,
+  see the S08 interfaces).
 - `EngineGenerators(engine_seed: int, device: str)`: `shared` (the engine generator, seeded with
   `engine_seed`; 0 is a seed), property `num_cached`, `for_rows(rows: Sequence[tuple[str,
   SamplingParams]]) -> list[torch.Generator]` (the shared generator for a row whose `seed` is
@@ -1535,7 +2113,8 @@ next to the sampler names above). `nanoserve` itself exports `LLM`, `LLMEngine`,
   sampling_params: SamplingParams | list[SamplingParams] | None = None) -> list[str]` returns one
   text per prompt in prompt order; a bare `str` for `prompts` raises `TypeError`, a list of the
   wrong length raises `ValueError` before anything is queued. `chat(messages_list:
-  list[list[dict[str, str]]], sampling_params=None) -> list[str]` renders each chat with
+  list[list[dict[str, str]]], sampling_params=None) -> list[str]` (S08 adds
+  `chat_template_kwargs=None`) renders each chat with
   `Tokenizer.apply_chat_template` straight to ids (no second BOS). Both are atomic on the way in
   (a prompt that fails to queue aborts the ones already queued and re-raises), run the engine
   until it is idle (so also requests added through `llm.engine`, whose outputs are dropped), and
@@ -1631,7 +2210,209 @@ Golden ids (`tests/golden/<model with "/" as "__">.<device>.<dtype>.json`: four 
   only: every case present, stored prompts equal the recorder's specs, the `engine` block equals
   the recorder's constants, and each Gemma prompt starts with exactly one BOS id.
 
-Test helpers (S08 and later sessions may reuse them):
+Async engine, server, examples, and scripts, frozen in S08. `nanoserve/engine/errors.py` and
+`nanoserve/engine/async_engine.py`; `nanoserve.engine` also exports `AsyncEngine`,
+`EngineDeadError`, `InvalidRequestError`, `RequestGroup`, and `RequestSpec` (`nanoserve` itself
+still exports only `LLM`, `LLMEngine`, `EngineConfig`, `SamplingParams`, `RequestOutput`, and
+`__version__`):
+
+- `class InvalidRequestError(ValueError)`: a request the client got wrong (HTTP 400), as opposed to
+  a bug in the server (500). The server maps only this type and a Pydantic validation error to 400.
+- `class EngineDeadError(RuntimeError)`: the engine thread stopped; `__cause__` is the failure when
+  there was one (message "the engine failed and stopped"), else the message is "the engine is
+  stopped".
+- `RequestSpec(sampling_params: SamplingParams, prompt: str | None = None, messages:
+  list[dict[str, str]] | None = None, chat_template_kwargs: dict[str, object] | None = None)`, a
+  frozen dataclass: exactly one of `prompt` and `messages` (else `ValueError`), and
+  `chat_template_kwargs` only with `messages`.
+- `AsyncEngine(engine: LLMEngine)`: attributes `engine` and `model_name` (`engine.config.model`).
+  - `start() -> None` spawns the daemon thread `nanoserve-engine` (a second call, or a call after
+    `aclose`, raises `RuntimeError`); property `is_alive` (the thread runs and the engine is not
+    closed); property `steps_started` (how many `step()` calls the thread has started).
+  - `await submit(specs: Sequence[RequestSpec]) -> RequestGroup`: adds the specs as one group, all
+    or none. Raises `InvalidRequestError` for a client error on the add path (a `ValueError` such
+    as `RequestTooLargeError`, a bad stop id, a missing chat template, a jinja `TemplateError`;
+    the original is `__cause__`), `EngineDeadError` when the thread stopped, `RuntimeError` before
+    `start()`, `ValueError` for an empty list and `TypeError` for a non-`RequestSpec`; any other
+    exception from the add path is raised as is. In every case nothing was added and the engine
+    stays alive. Prompts are encoded and chats rendered on the engine thread (never on the loop).
+  - `await run_on_engine_thread(fn: Callable[[LLMEngine], object]) -> object`: runs `fn(engine)`
+    between steps; for tests, the server does not use it.
+  - `await aclose(timeout: float = 30.0) -> None`: aborts everything live, fails every live
+    stream and pending command with `EngineDeadError("the engine is stopped")`, and joins the
+    thread in a worker thread (the loop is never blocked). Idempotent. Raises `RuntimeError` if
+    the thread does not exit within `timeout` or left requests behind after a clean stop.
+  - Threading rules: the engine thread is the only thread that touches the engine; commands
+    (submit, abort, call, stop) are applied at the top of its loop, never inside a step; one lock
+    makes "closed" and "enqueued" one decision. An exception out of `step()`, or any
+    `BaseException` out of a command, is fatal: every live group and pending command gets
+    `EngineDeadError`, later submits raise it, and the thread exits.
+- `RequestGroup` (returned by `submit`; not constructed by callers): `request_ids` (the engine's
+  ids, `async-<n>`, one per spec) and `prompt_tokens` (the prompt length of each request as the
+  engine got it), both tuples; `abort_at_step` (the value of `steps_started` when `abort` was first
+  called, or None); `abort() -> None` (thread-safe, non-blocking, idempotent; the engine thread
+  applies it between steps and ends the stream); and `async for index, output in group` yields
+  `(index of the spec, RequestOutput)` in the order the engine produced them, ends when every
+  request delivered a finished output or was ended by an abort, and raises `EngineDeadError` when
+  the engine dies or is stopped with requests live. Use one consumer. Leaving the loop early
+  aborts what is unfinished; a consumer that may stop early iterates under
+  `contextlib.aclosing(group.__aiter__())`, and one that never starts iterating calls `abort()`
+  itself.
+
+HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), frozen in S08:
+
+- `create_app(config: EngineConfig | None = None, *, engine: LLMEngine | None = None) -> FastAPI`:
+  nothing is loaded until the lifespan runs. The lifespan builds the `LLMEngine` from `config`
+  (default `EngineConfig.from_env()`) in a worker thread unless `engine` is given, starts an
+  `AsyncEngine`, stores it on `app.state.async_engine` (the served name on `app.state.model_name`),
+  and closes it on shutdown (`lifespan`, never `on_event`; a test pins that). `app = create_app()`
+  at import (importing loads no model), and `main()` runs it with uvicorn on `HOST` (default
+  `127.0.0.1`) and `PORT` (default 8000); `uv run python -m nanoserve.server.api`. The model and
+  the rest come from the environment through `EngineConfig.from_env` (`MODEL_ID`, `MODEL_DIR`,
+  `NANOSERVE_*`; there is no seed variable). `ApiError(status_code, message, *, type, param,
+  code)`, `GroupStreamingResponse`, and the encoders are internal.
+- Routes (the contract S09 drives):
+  - `GET /health`: 200 `{"status": "ok", "model": <served name>}` while the engine thread is
+    alive; 503 `{"status": "unavailable"}` otherwise. It holds no KV utilisation and no
+    environment stamp (S09 adds both; D2 forbids reading engine state on the loop today).
+  - `GET /v1/models`: `{"object": "list", "data": [{"id": <served name>, "object": "model",
+    "created", "owned_by": "nanoserve"}]}`. **The served name is the literal `MODEL_ID` string**
+    (a path such as `./models/Qwen__Qwen3-0.6B` in local runs, not the Hub id), so a client must
+    read it from here; a `model` that differs is 404 `model_not_found` (null or missing means the
+    served model).
+  - `POST /v1/completions` (`prompt`: a string or a non-empty list of strings, one choice per
+    prompt with `index` the prompt's index; token-id prompts are rejected) and
+    `POST /v1/chat/completions` (`messages`: non-empty, `role` one of system, user, assistant,
+    tool, `content` a string; `max_completion_tokens` wins over `max_tokens`;
+    `chat_template_kwargs`: a dict forwarded to the template, for example `{"enable_thinking":
+    false}` on Qwen3). Shared fields: `model`, `max_tokens`, `temperature`, `top_p`, `top_k`,
+    `stop` (string or list), `stop_token_ids`, `seed`, `ignore_eos`, `stream`, `stream_options`
+    (`include_usage`).
+  - Defaults, applied for a missing or null field: `temperature` 1.0, `top_p` 1.0, `max_tokens`
+    128, `top_k` 0 (disabled, mapped to -1), `seed` null (the engine's shared stream, seed 0).
+    Fields that would change the output are rejected with a 400 naming them, unless they hold
+    their default (see D8 above for the list; `UNSUPPORTED_FIELDS`,
+    `CHAT_ONLY_UNSUPPORTED_FIELDS`, `UNSUPPORTED_PREFIXES = ("guided_", "structured_")`,
+    `CONTINUOUS_USAGE_STATS`, and `unsupported_fields_in(data, *, chat=False) -> list[str]` in
+    `protocol.py`); other unknown fields are ignored.
+- Non-stream answers: `{"id": "cmpl-..."|"chatcmpl-...", "object": "text_completion"|
+  "chat.completion", "created", "model", "choices": [{"index", "text"|"message": {"role":
+  "assistant", "content"}, "finish_reason"}], "usage": {"prompt_tokens", "completion_tokens",
+  "total_tokens"}}`. The text is the concatenation of the engine's `delta_text` values, so the
+  stream and non-stream paths agree.
+- Usage semantics: `prompt_tokens` is the length of the ids the engine received (for chat, the
+  rendered template's ids, so a template that adds an empty think block changes it);
+  `completion_tokens` is the last output's `num_output_tokens`, which includes the token that ended
+  the request (an EOS or a stop token id: 3 for "Hello", "!", and the end token); with a list of
+  prompts the counts are sums. `finish_reason` is `stop` or `length`.
+- Streaming (`"stream": true`): `text/event-stream`, headers `Cache-Control: no-cache` and
+  `X-Accel-Buffering: no`, one `data: <json>` line plus a blank line per event, a last `data:
+  [DONE]`. A chunk is sent for an output only when its text is non-empty or it is the request's
+  last (so **count tokens from `usage`, never from the number of chunks**); the last chunk of an
+  index carries `finish_reason`, all earlier ones `null`. One `id` and `created` per stream. Chat
+  chunks (`object` `chat.completion.chunk`, `choices[].delta`): the first chunk sent for an index
+  has `delta.role == "assistant"` (merged with its content; it can be content-less if the request
+  ends at once), later ones carry `content` only, and the finish chunk's delta is `{}` unless the
+  request's last
+  output carries text (a `length` finish, or held text flushed on a `stop`). With
+  `stream_options.include_usage` every chunk carries `"usage": null` and one extra chunk with
+  `"choices": []` and the counts follows the last choice chunk, before `[DONE]`; without it no
+  `usage` key is written. The first chunk's arrival is a real time to first token.
+- Errors: every client error is HTTP 400 with `{"error": {"message", "type":
+  "invalid_request_error", "param", "code"}}` (`param` is the rejected field when known), and it
+  is a plain JSON body even with `stream: true` (nothing is sent as SSE before `submit` answers):
+  validation failures (FastAPI's 422 is replaced), a malformed body, `SamplingParams` refusals, an
+  out-of-vocabulary id, `RequestTooLargeError` (message "request 'async-N' is too large: prompt (P)
+  + max_tokens (M) = ... exceeds max_model_len (...)", naming the engine's internal id), a missing
+  chat template or a template error, an empty prompt. Other statuses: 404 `model_not_found`; 405
+  keeps its `Allow` header; 499 for a non-stream client that left (nobody reads it); 500
+  `server_error` with code `request_failed` ("this request failed inside the engine (non-finite
+  logits)", the other prompts of a list are aborted with it) or `internal_error`; 503
+  `server_error` with code `engine_unavailable` when the engine is dead or stopped, on the routes
+  that submit and, as `{"status": "unavailable"}`, on `GET /health`
+  (`test_health_503_when_engine_dead`).
+  **`GET /v1/models` is 503 only before the lifespan has run** (`app.state.async_engine` is None;
+  `test_no_engine_is_503`): `list_models` goes through `_running_engine`, which does not check
+  `is_alive`, so after the engine died or stopped it still answers 200 (read from the code; no test
+  asserts it). Read liveness from `/health` and the model id from `/v1/models`. A failure after a
+  stream started is sent as `data: {"error": {...}}` then `data:
+  [DONE]`, and a group that ends with an index unfinished is an error event too, never a
+  truncated success. A client that disconnects aborts its request and the engine frees its blocks
+  within one step.
+- `nanoserve/server/protocol.py` models: `CompletionRequest`, `ChatCompletionRequest`,
+  `ChatMessage`, `StreamOptions`, `UsageInfo`, the response and chunk models, `ModelCard`,
+  `ModelList`, `ErrorBody`, `error_body(message, *, type="invalid_request_error", param=None,
+  code=None) -> dict`, `new_id(prefix)`, and `DEFAULT_MAX_TOKENS = 128`, `DEFAULT_TEMPERATURE =
+  1.0`. `sampling_params()` on a request builds the `SamplingParams` and raises
+  `InvalidRequestError` for a value it refuses. A chunk's `to_json(include_usage=None|True|False)`
+  decides whether the `usage` key is written (`True` always, `False` never, `None` only when the
+  chunk carries usage).
+
+Changed frozen interfaces (S08):
+
+- `Tokenizer.apply_chat_template(messages: list[dict[str, str]], add_generation_prompt: bool =
+  True, chat_template_kwargs: dict[str, object] | None = None) -> list[int]`: the kwargs are
+  forwarded to the template (see D7 for the reserved keys, the type checks, and the `TypeError`
+  rule); the result is always a `list[int]`. `RESERVED_TEMPLATE_KWARGS` is a module constant and
+  `Tokenizer.check_template_kwargs(chat_template_kwargs) -> dict` a static method.
+- `LLM.chat(messages_list, sampling_params=None, chat_template_kwargs: dict[str, object] | None =
+  None) -> list[str]`: the same kwargs for every chat, validated up front (even for an empty
+  batch). `LLM` itself still has no `enable_thinking` default.
+- `EngineError(message: str, texts: list[str | None] | None = None)`: `texts` is set by
+  `LLM.generate` and `LLM.chat` when some requests ended with `"error"`: one entry per prompt in
+  prompt order, the text of every request that ran to its end and `None` for each failed one. It
+  is `None` for the empty-schedule error of `step()`. The message is unchanged.
+
+Examples and scripts (S08):
+
+- `examples/offline_generate.py` (`main(argv=None) -> int`; `--model` default `Qwen/Qwen3-0.6B`,
+  `--max-tokens` 64, `--temperature` 0.0): `LLM.generate` on three prompts and one `LLM.chat` with
+  `enable_thinking` false.
+- `examples/serve.py` (`main(argv=None) -> int`): `--model`, `--host`, `--port` default to
+  `MODEL_ID`, `HOST`, `PORT`, then `Qwen/Qwen3-0.6B`, `127.0.0.1`, `8000`; it writes them back to
+  the environment and calls `nanoserve.server.api.main()`. No other flags.
+- `examples/stream_client.py`: `stream_completion(base_url, model, prompt, *, max_tokens=64,
+  temperature=0.7, chat=False, chat_template_kwargs=None, include_usage=True, client=None) ->
+  Iterator[str]` yields the text pieces; `class StreamError(RuntimeError)` (`message`, `status`)
+  for a non-200, an `error` event, a malformed event (a payload that is not an object, wrong-typed
+  fields, a missing usage object), a body that ends before `[DONE]`, or a stream with no choice
+  chunk at all; `served_model(base_url) -> str` reads the first id of `/v1/models`;
+  `main(argv=None) -> int` (`--base-url` default `http://127.0.0.1:8000`, `--model` default the
+  served model, `--prompt`, `--chat`, `--no-thinking` (needs `--chat`), `--max-tokens`,
+  `--temperature`): prints each piece as it arrives, the usage line on stderr (`usage:
+  prompt_tokens=.. completion_tokens=.. total_tokens=..`, or "unavailable" for an incomplete
+  usage chunk, which still exits 0), exit 1 with `error: ...` on stderr for any failure. It prints
+  no timing and the read timeout is 120 s (`TIMEOUT`).
+- `scripts/smoke.sh` (run through `uv run bash scripts/smoke.sh`; shellcheck clean): environment
+  variables `PYTHON` (default `python`), `MODEL_ID` (default `Qwen/Qwen3-0.6B`; an existing
+  directory is resolved to an absolute path before the script changes directory and skips the
+  download), `HOST` (default `127.0.0.1`), `PORT` (default 8000), `SMOKE_TINY` (1 writes a tiny
+  random checkpoint into a temp dir and serves it on CPU: no network, no weights),
+  `SMOKE_SERVER_CMD` (the command that starts the server; the tests replace it),
+  `SMOKE_HEALTH_TIMEOUT` (seconds, default 120, a `$SECONDS` deadline) and `SMOKE_KILL_GRACE`
+  (seconds, default 10: after SIGTERM the cleanup waits that long, then SIGKILLs the server and
+  its children, listed before the first signal). Eight steps; prints `SMOKE OK` only when all
+  pass; on a failure after the server started it prints the tail of the server log; an EXIT trap
+  stops the server on every path (a SIGTERM or SIGHUP sent to the script alone is tested).
+  The Hub-id default path (download, then `LLM(hub id)`) was not run by hand.
+- `scripts/smoke_check.py`: `check_models(body, served)`, `check_completion(body)`,
+  `check_chat(body)`, `check_stream(sse_text, *, chat=False)`, `check_oversize(status, body)`,
+  `SmokeCheckError(AssertionError)`, and `main(argv=None) -> int` with the subcommands `models FILE
+  --served ID`, `completion FILE`, `chat FILE`, `stream FILE [--chat]`, `oversize STATUS FILE`
+  (prints `FAILED: <check>: <message>` on stderr and exits 1). Strict on purpose: non-blank text,
+  one usage chunk whose counts add up, one id on every chunk, a finish reason, a last `[DONE]`;
+  `--chat` needs the role on the first chunk and `chat.completion.chunk` everywhere.
+- `scripts/make_tiny_checkpoint.py DIR [--arch qwen3|gemma3]`: writes the tests' tiny checkpoint
+  with its tokenizer (`tests/engine_helpers.write_tiny_engine_checkpoint`) and prints the path; it
+  puts the repository root on `sys.path` first.
+- Makefile: `smoke` (`uv run bash scripts/smoke.sh`), `smoke-tiny` (`SMOKE_TINY=1`), `demo`
+  (`vhs docs/media/tapes/stream.tape`: needs vhs, ffmpeg, and ttyd, which `brew install vhs`
+  brings, and `./models/Qwen__Qwen3-0.6B`; it runs the real model on MPS and records
+  `docs/media/stream.gif` on port 8765), `test-server`
+  (`uv run pytest -m "parity and not cuda" -rs tests/test_server_real.py`: needs the Qwen3 weights,
+  not Gemma, and the golden file for Qwen3 on MPS).
+
+Test helpers (later sessions may reuse them):
 
 - `tests/tiny_model.py`: `TINY_DIMS` (vocab 97, hidden 48, intermediate 80, 5 layers, 6 query
   heads, 2 KV heads, `head_dim` 16, max positions 256, `rms_norm_eps` 1e-5, `rope_theta` 54321.0;
@@ -1720,15 +2501,52 @@ Test helpers (S08 and later sessions may reuse them):
     request, no blocks, no processor or generator state left).
   - `tests/model_helpers.py`'s `PagedRunner` keys are `Hashable` now (the engine tests use string
     request ids).
+- `tests/server_helpers.py` (S08; its own module because `conftest.py` stays self-contained):
+  - Waiting: `within(seconds, awaitable)` (a timeout fails the test with a clear message; use it on
+    every await of hang-prone code), `wait_for_event(event, seconds=10.0)`, `poll(condition,
+    seconds=10.0, what=...)`, and `wait_until_idle(async_engine, seconds=20.0)`. `within` cannot
+    fire when the loop itself is blocked, so every `threading.Event.wait` in a spy carries a
+    timeout, and `faulthandler_timeout = 120` prints every thread's traceback on a hang.
+  - Engines and apps: `tiny_async_engine(path, **config_overrides) -> AsyncEngine` (started; the
+  test
+    closes it), `tiny_app(path, *, prepare=None, **config_overrides) -> (FastAPI, LLMEngine)`,
+    `app_client(path, *, raise_app_exceptions=True, prepare=None, **config_overrides)` (an async
+    context manager yielding an `AppHandle` with `app`, `client` (an `httpx.AsyncClient` over
+    `ASGITransport`), `engine`, `async_engine`, `post(path, body, seconds=30.0)`,
+    `assert_drained()`, and `call(path, body, **options)`).
+  - Spies: `StepGate(engine, at, fail=None)` (blocks the engine thread inside its `at`-th step until
+    `release` is set; `reached`, `calls`, `outputs`), `AbortSpy(async_engine)` (records every
+    `abort_request` as `(request_id, result, thread, steps_started)`),
+    `record_groups(async_engine)`,
+    and `inject_nan_row(engine, call, row=0)` (NaN in one logits row of the `call`-th sampling).
+  - Clients: `AsgiCall(app, path, body, *, spec_version, disconnect_after_body_messages=None,
+    fail_send_at=None, fail_receive_with=None, ...)`, a raw ASGI client with scripted disconnects
+    (`httpx.ASGITransport` buffers the whole response and cannot disconnect, risk 21), and
+    `UvicornServer(app, ...)` (a context manager: real uvicorn on `127.0.0.1` and a free port in a
+    daemon thread, `server.url`).
+  - Shared bodies and oracles: `DONE`, `P11`, `COMPLETIONS`, `CHAT_PATH`, `Run`,
+    `oracle_run(engine, prompt, params) -> Run` (what the engine itself produces, to compare a
+    server answer with), `comp(prompt=P11, max_tokens=8, **extra) -> dict` (a greedy completions
+    body
+    with `ignore_eos`), and `parse_sse(body)` (asserts the wire format and returns the events).
+- `tests/golden_helpers.py` (S08): `REPO_ROOT`, `QWEN`, `GEMMA`, `DTYPE_OF`, `RECORD`,
+  `checkpoint(model)`, `read_golden(model, device)`, and `engine_config(model, device, golden)`,
+  shared by the golden and the real-model server tests.
+- `tests/tiny_tokenizer.py` (S08 additions): `KWARG_CHAT_TEMPLATE` and
+  `use_kwarg_chat_template(path)`, a template that appends one extra id when `enable_thinking` is
+  defined and false, so tests can see `chat_template_kwargs` reach the template.
 
 Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, so each spells out
 `not parity` unless it runs parity on purpose):
 
 - Fast gate (CPU, CI): `uv run pytest -m "not mps and not cuda and not parity"` (`make test`);
-  at S07, 1662 passed, 1 skipped, 317 deselected in 13.01 s.
+  at S08, 2048 passed, 1 skipped, 322 deselected at the PR 2 gates (`make check` 74 s), and 2087
+  passed, 1 skipped, 322 deselected in 91.57 s at `b4170ab` (it was 1662 passed, 1 skipped, 317
+  deselected in 13.01 s at S07: `tests/test_smoke.py` and `tests/test_examples.py` now start real
+  servers and shell scripts, risk 24).
 - MPS gate: `uv run pytest -m "mps and not parity"` (`make test-mps`); add `-rs` to see skips
   (the one skip since S06 is the float64 sampler case); at S07, 280 passed, 1 skipped, 1699
-  deselected in 5.37 s.
+  deselected in 5.37 s; at the S08 PR 2 gates, 282 passed, 1 skipped, 2088 deselected (7 s).
 - Parity gate: needs BOTH checkpoints in `./models/`. First `uv run python
   scripts/download_model.py --model Qwen/Qwen3-0.6B` (ungated, 1.5 GB), then `uv run --env-file
   .env python scripts/download_model.py --model google/gemma-3-1b-it` (gated, about 2.04 GB;
@@ -1741,6 +2559,15 @@ Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, s
   (30 to 35 s in the earlier runs). Run it whenever the engine, the runner, the sampler, the
   scheduler, or a model changes. The golden ids must not change except on purpose, with
   `scripts/record_golden.py`, one model and device pair at a time.
+- Server gate (S08): `make test-server` is `uv run pytest -m "parity and not cuda" -rs
+  tests/test_server_real.py` (3 tests: the server's text equals the engine's own run, chat with
+  `enable_thinking` off, and four concurrent streams, all on the real Qwen3-0.6B on MPS). It needs
+  only the Qwen3 weights in `./models/` and the Qwen3 MPS golden file; 3 passed in about 5 to 8 s.
+  Run it whenever the server, `AsyncEngine`, or the engine changes.
+- Smoke (S08): `make smoke-tiny` (a tiny random checkpoint on CPU, no network or weights, SMOKE OK
+  in 6 s at the PR 2 gates; this is what CI runs through `tests/test_smoke.py`) and
+  `MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke` (the real model on this machine's device, 8 s at
+  the PR 2 gates).
 - One test by node id: add the marker the test carries, for example
   `uv run pytest -m "not parity" tests/test_gemma3.py::test_name`, or `-m parity` for a parity
   test.
@@ -1825,6 +2652,83 @@ Scripts and test helpers from S02 and S03:
     re-record only on purpose, one pair at a time, with `scripts/record_golden.py`.
 16. On CPU and MPS the KV pool comes from the constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a
     chosen number and not a measurement of free memory (S07 decision D5); see the S09 to-do.
+17. FLAKY CI TEST (open, no issue opened): `tests/test_model_runner.py::
+    test_runner_matches_paged_runner_and_hf[qwen3]` and `[gemma3]` assert an exact `torch.equal`
+    of the engine's `ModelRunner` logits against `PagedRunner` on CPU (`VS_PAGED = {"cpu": 0,
+    "mps": 0}`, S07). On the ubuntu CI runner they failed by 7.15e-7 and 9.54e-7 in three runs
+    (PR #51's first CI at `4070a31`, a plan-only commit; PR #52 at `69cb5f4`; the push CI on
+    `main` at `93d074c`), with identical numbers each time. The last two passed on a re-run of the
+    same commit, and PR #51 passed on its later commits; the other runs checked (see the S08
+    evidence) passed first time. It is not an S08 regression: the first failure is on a
+    commit with no code change, and S08 changes no torch global state. A plausible cause is a
+    different CPU or BLAS kernel path on some runner machines (a reading, not a measurement). It
+    can turn any PR's required `test` check red; the fix is a re-run until then. To do, in the next
+    session that touches `tests/test_model_runner.py` (or earlier if it bites again): measure the
+    runner-versus-`PagedRunner` difference on the CI platform (S04 plan rule R11, not the ledger's
+    R11: record the measurement, set the
+    tolerance to the smallest one-digit number at least 10 times larger, keep `torch.equal` on the
+    Mac where it measures 0), and say in the comment that the CPU value is platform-specific. No
+    issue was opened (Sourav was to decide).
+18. The server has no bound on the number of prompts in a list, the prompt size, or the body
+    size, and one `_Submit` tokenizes every prompt of a list on the engine thread in one command,
+    so a large list stalls every other stream while it is tokenized (the PR 1 reviewer measured
+    the Qwen3 tokenizer at 1.57 s on a 10 MB prompt and 0.14 s on 1 MB). The README says so.
+    Bounded queues, 503 backpressure, and body limits are S18 (R9). S09's benchmark must not send
+    such a request.
+19. The served model name is the literal `MODEL_ID` string (a path such as
+    `./models/Qwen__Qwen3-0.6B` in local runs), so a client that sends the Hub id
+    (`Qwen/Qwen3-0.6B`) gets a 404 `model_not_found` unless it leaves `model` out or reads it from
+    `/v1/models`. The bench client must read `/v1/models` to learn the id (only the id: that route
+    stays 200 after the engine died, so liveness is `/health`).
+20. A `BaseException` out of `engine.abort_request` inside the engine thread (`_apply_abort`,
+    `_dispatch`) could strand a group: no command future is involved, so `_shutdown` has nothing
+    to fail it through. Pathological (`abort_request` raises only on a bug), found by the Task 3
+    review, and left on purpose (the Task 7 cleanup list skipped it). Fix if it ever shows: fail
+    the group of an abort that raised.
+21. Test-transport limits (what the server tests can and cannot see): `httpx.ASGITransport`
+    buffers the whole response and cannot test a disconnect, so the disconnect tests use the raw
+    `AsgiCall` client and the real-socket `UvicornServer` of `tests/server_helpers.py`. Under
+    uvicorn 0.55 (ASGI `spec_version` 2.3) only Starlette's `listen_for_disconnect` path is taken:
+    the `OSError` path of `StreamingResponse` is reachable only from the raw client with spec 2.4,
+    where a first-send failure never starts the body iterator. So `GroupStreamingResponse`'s
+    `finally: group.abort()` is defence in depth under uvicorn (`RequestGroup.__aiter__`'s own
+    `finally` also aborts); it is the only protection for the 2.4 first-send case and for a cancel
+    before the first iteration. The plan's wording ("kills three tests") overstated it (D4). A
+    server other than uvicorn, or a new uvicorn or starlette, could take another path: re-run
+    `tests/test_server_disconnect.py` after any such upgrade.
+22. The oversize 400's message shows the engine's internal request id (`request 'async-5' is too
+    large: ...`). Harmless and cosmetic; skipped on purpose (Task 4 minor 7).
+23. The demo GIF is not a deterministic artifact: the reply wraps mid-word at the right edge (the
+    terminal wraps by column), and it is sampled at the client's default temperature 0.7, so
+    re-recording changes the text (the GIF has 28 reply tokens and shows no timing). `make demo`
+    needs vhs, ffmpeg, and ttyd (installed on this Mac with Sourav's approval through `brew
+    install vhs`) and the local Qwen3 weights, and runs the real model on MPS; it is not run in
+    CI, and a machine without them cannot re-record it.
+24. The required `test` job got slower: `tests/test_smoke.py` and `tests/test_examples.py` start
+    real servers and run real `bash` and `curl` subprocesses. Measured from the CI data (see the
+    S08 evidence): the pytest step was 31.38 s on `main` at `59008a1` and 157.89 s at PR 2's head
+    `dc1aca9` (job 49 s against 2 min 57 s), and the job took 3 min 22 s on `main` at `b4170ab`.
+    On the Mac the `test_smoke.py` part alone was 71 to 73 s in three runs. If the cost matters,
+    the options are to mark the slowest shell tests so a pull request runs a subset, or to share
+    one tiny checkpoint between them (each needs about 4 s of setup, a Task 12a report estimate).
+25. `tests/test_smoke.py` runs real `bash` and `curl` in the required job, so a CI image without
+    `curl` or with a different `pgrep` would fail it. `pgrep -P` portability was verified on macOS
+    bash 3.2 (the reviewer probed every signal path) and on the Linux CI runner (green); no other
+    platform. The script needs `curl`, `pgrep`, and bash (it checks `curl` itself).
+26. Unresolved nits left after the PR 1 re-review and the PR 2 fix wave (no issue opened):
+    `structured_outputs` is named twice in its 400 message (the table and the prefix both match);
+    the `chat=` argument of the 400 handler has no HTTP test that asserts `param` for a chat-only
+    field; one no-op line at `tests/test_server.py:638`; the plan's default `make smoke` path
+    (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand, while the
+    `MODEL_ID=<directory>` form was; the closed-loop test (`run_until_complete` in `to_thread`) has
+    no timeout of its own (Task 3 minor 12); when a client sends non-empty `chat_template_kwargs`,
+    any `TypeError` from the template call, including a template bug unrelated to the kwargs,
+    becomes a 400 whose message says the call "did not accept chat_template_kwargs" (an empty `{}`
+    adds nothing, so there the `TypeError` stays a 500). The original `TypeError` is the
+    `__cause__` of the `ValueError`, which is the `__cause__` of the 400's `InvalidRequestError`
+    (`nanoserve/tokenizer.py`, deferred from Task 2).
+    Note that "the smoke passes on MPS" was shown by hand
+    runs; nothing in CI runs it on a GPU (the CI smoke is the tiny model on CPU).
 
 New to-dos from S02, by session:
 
@@ -1863,8 +2767,9 @@ New to-dos from S02, by session:
      as well as from a server path such as `/v1/completions` if it accepts token ids.
    - `log_json` and `log_step` reserve the keyword names `level`, `event`, and `logger`; do not
      use them as field names.
-4. S08 (server), still open: a tokenizer without a chat template makes `apply_chat_template` raise
-   transformers' `ValueError`; map it to HTTP 400.
+4. S08 (server), done in S08: a tokenizer without a chat template makes `apply_chat_template` raise
+   transformers' `ValueError`; it is mapped to HTTP 400 (a jinja `TemplateError` too; see "Earlier
+   to-dos that S08 resolved").
 5. S09 (bench): add a `git_commit` key to the env stamp (from `git rev-parse HEAD`) before the
    results-JSON schema is fixed, because the S19 chart has one point per merged commit. This
    changes `ENV_STAMP_KEYS` on purpose, so the "exactly those keys" line above is amended there.
@@ -1959,7 +2864,7 @@ New to-dos from S04, by session:
 6. CI platform: the tiny-model CPU `torch.equal` cases passed on the Linux CI runner as well as
    on the Mac: the layer functions, the BF16 RMSNorm, and the 1-token prefill (S04), plus the
    cases listed under S05 to-do 7. If a later torch or BLAS change breaks one, re-measure it
-   (R11) and record the new number in the comment; do not loosen a tolerance without a
+   (S04 plan rule R11) and record the new number in the comment; do not loosen a tolerance without a
    measurement.
 7. Tolerances come from one run per device on one machine (S04's fix wave saw two identical MPS
    runs on this Mac; MPS values can vary in the last digit, and the 10 times margin is there for
@@ -2006,7 +2911,7 @@ New to-dos from S05, by session:
    `ALL_FULL_VS_HF_TOL` in `tests/test_gemma3.py`, and `PREFILL_TOL[("cpu", 1 | 5 | 17)]`,
    `EQUAL_HEAD_TOL`, and `BUILD_MODEL_TOL` in `tests/test_qwen3.py`. The real-model parity cases
    do not run in CI. On another machine or a new torch or transformers version, a CPU failure
-   means re-measure and record a labelled bound (R11), never loosen by guess.
+   means re-measure and record a labelled bound (S04 plan rule R11), never loosen by guess.
 8. The parity gate loads two models (2 to 4 GB in FP32 each, one at a time), so it needs the RAM
    and about 39 to 41 s on the Apple M6 (36 s at S05).
 9. Parked minors from S05 (see the S05 decisions for the list): abstract base hooks, the Qwen3
@@ -2071,9 +2976,9 @@ New to-dos from S06, by session:
      engine should fail that step or its requests, not return a token.
    - Any seeded-reproducibility test at engine level must say "given the same logits row" (risk
      13), and golden ids stay per device and dtype (S04 to-do 2).
-5. S08 (server), still open: map `RequestTooLargeError` (a `ValueError`) to HTTP 400 with the other
+5. S08 (server), done in S08: map `RequestTooLargeError` (a `ValueError`) to HTTP 400 with the other
    validation errors; its message names the request, the quantity, the limit, and which of the
-   three checks fired.
+   three checks fired (the server wraps it as `InvalidRequestError`, keeping the message).
 6. S09 and S13 (bench, profile): measure the preempt and re-admit waste (risk 12) before
    changing it. Count preemptions (`SchedulerOutput.num_preempted`) and the prefill tokens
    computed and then discarded on the bench workloads; the reviewer's repro wasted 40 prefill
@@ -2089,7 +2994,8 @@ New to-dos from S06, by session:
    one reduction if the profile shows it.
 8. S10 (CUDA): the sampler tests run on CPU and MPS only. Add a `cuda` parameter to the `device`
    fixture of `tests/test_sampler.py` (the tolerance tables `TEMP_TOL`, `TOPK_TOL`, `TOPP_TOL`,
-   and `THIRDS_TOL` are keyed `cpu` and `mps`, so a `cuda` key is needed, measured per R11), and
+   and `THIRDS_TOL` are keyed `cpu` and `mps`, so a `cuda` key is needed, measured per S04 plan rule
+   R11), and
    check that the FP16 logits path and a CUDA generator behave as on MPS.
 9. S18 (prefix caching, speculative decoding, copy-on-write):
    - Admission rule (b) uses `P + M - 1` tokens because the last sampled token's KV is never
@@ -2125,7 +3031,8 @@ preemption mode, and `preemption_mode="swap"` raises in both `EngineConfig` and
 
 New to-dos from S07, by session:
 
-1. S08 (server and `AsyncEngine`):
+1. S08 (server and `AsyncEngine`), done in S08 except where "Earlier to-dos that S08 resolved"
+   says otherwise (the bullets are kept as they were written at the end of S07):
    - Build `AsyncEngine` (S07 decision D2): the engine thread, the queue of adds and aborts that
      is applied between steps (never during one), and `test_disconnect_frees_blocks`. An abort
      must also drop the request's generator and processor state, which `abort_request` does.
@@ -2233,83 +3140,220 @@ tests check it; the Gemma stream is built from deltas), and S06 to-dos 1 to 4 (t
 lengths, stopping, aborts, and the sampler wiring: `LLMEngine` and `EngineGenerators`). S06 to-do
 5 and the S02 to-do 4 move to S08 (above).
 
+New to-dos from S08, by session:
+
+1. Next session that touches `tests/test_model_runner.py` (S10 adds `block_tables` and `seq_lens`
+   to the runner, so probably S10; earlier if the flake bites again): replace the exact
+   `torch.equal`
+   of `test_runner_matches_paged_runner_and_hf` on CPU by a bound measured on the CI platform (risk
+   17). Measure first, on the ubuntu runner (for example by printing the difference in a CI run;
+   7.15e-7 and 9.54e-7 are what the three failed runs saw), set the tolerance to the smallest
+   one-digit
+   number at least 10 times larger (S04 plan rule R11), and record the measurement in the
+   comment. Do not loosen
+   by guess, and keep `torch.equal` where the Mac measures 0 if the test can tell the platforms
+   apart. Open an issue first if Sourav wants one (none exists).
+2. S09 (bench): the client and the server.
+   - The bench client reads the model name from `GET /v1/models` (risk 19), never from a flag
+     default, and checks liveness with `GET /health`, not `/v1/models` (which stays 200 after the
+     engine died). It must not send fields the server rejects (`n`, `logprobs`, penalties, and so
+     on;
+     see D8). It should set `temperature`, `max_tokens`, and (for fixed-length outputs)
+     `ignore_eos` explicitly, because the server defaults are temperature 1.0 and `max_tokens`
+     128.
+   - Token counts come from `usage` (`stream_options.include_usage`), never from the number of SSE
+     chunks: a chunk is sent only when its text is non-empty or it is the request's last, so a
+     held stop-string prefix or an incomplete UTF-8 byte sequence produces no chunk for that token.
+     `completion_tokens` includes the token that ended the request.
+   - Time to first token is the arrival of the first chunk of a stream. For completions a chunk is
+     sent only when there is text (or the request ends), so an output whose first token is held
+     back arrives later; for chat the role rides on the first chunk sent, so a role-only chunk
+     never fires early (D10).
+   - `/health` returns `status` and `model` only. S09 adds KV utilisation and the environment
+     stamp (design row #12, issue #13). D2 forbids reading engine state from the event loop, so
+     S09 needs a way for the engine thread to publish it (a new command, or a snapshot the thread
+     updates after each step); that is the plan's decision. `ENV_STAMP_KEYS` and `env_stamp()`
+     exist (S02) and S02 to-do 5 (`git_commit`) is S09's too.
+   - The request `seed` and the wording "given the same logits row" (risk 13): requests with
+     `seed` null share the engine's stream (engine seed 0), so a benchmark's sampled text is not
+     reproducible across concurrency levels; use `temperature: 0` where text must be compared.
+   - The server binds 127.0.0.1 by default and has no authentication; the benchmark client and
+     server on one Mac need nothing else. Docker, Kaggle, and Modal runs (S10, S11) need
+     `HOST=0.0.0.0` (or `--host 0.0.0.0` to `examples/serve.py`).
+   - Risk 18: do not send a huge prompt or a long prompt list; one submit tokenizes a whole list on
+     the engine thread and stalls the other streams.
+   - The `engine_ready` INFO log carries `num_kv_blocks` and `kv_budget_bytes`; a benchmark row
+     must record them (S07 to-do 2). The hand run of the README (Qwen3-0.6B, MPS, bfloat16,
+     defaults) logged 1053 KV blocks and `max_model_len` 40960.
+3. S10 (CUDA, Kaggle): the CUDA smoke (design row #11 says MPS and CUDA) was deferred here (D13).
+   `scripts/smoke.sh` is device-agnostic; on a host without `uv` run it as `PYTHON=python bash
+   scripts/smoke.sh` (the `make` targets go through `uv run bash`). Remember `HOST=0.0.0.0` if the
+   client is on another machine, and S02 to-do 6 (pass `dtype=torch.float16` on the T4). The
+   server and `AsyncEngine` were run on the Mac only: CUDA was not run in S08.
+4. S11 (container, Modal, vLLM): the server needs `HOST=0.0.0.0` in a container; S07 D7's note
+   stands (a token that ends a request is not decoded into the text; reported to match OpenAI and
+   vLLM, not verified here, so S11's text diffs must watch it); vLLM's request fields that
+   nanoserve rejects (D8) must stay out of the shared sweep.
+5. S13 (profile): the engine thread posts one `call_soon_threadsafe` per group per step and
+   tokenizes on the engine thread; neither was measured in S08 (the only prompt-cost number is the
+   reviewer's tokenizer measurement in risk 18). Profile them with the rest.
+6. S18 and S20 (hardening): bounds on the list length, prompt size, and body size, a bounded queue
+   with 503 backpressure, request timeouts, graceful drain, JSON request logs, and Prometheus
+   metrics were kept out of S08 on purpose (plan constraint and R9). The held-U+FFFD window cap
+   (S02 to-do 3 and S07 to-do 1) is S18's too, and a token-id prompt endpoint would reopen the
+   "prompt ends mid-glyph" item, so do not add one without it.
+7. Cleanup, any session that touches these files:
+   - The nits of risk 26 and Task 3 minor 12.
+   - `anyio` and `jinja2` are imported directly by `nanoserve/server/api.py` and
+     `nanoserve/engine/async_engine.py` but are not in `pyproject.toml` (they come with starlette,
+     torch, and transformers; R9). Declare them if the lock ever changes for another reason.
+   - `examples/serve.py` and `api.main` read `PORT` with `int(...)`, so a non-numeric `PORT`
+     raises while building the parser or starting; left alone on purpose (Task 12a).
+   - `GET /v1/models` answers 200 after the engine died or stopped, while `/health` and the submit
+     routes answer 503: make it 503 too (check `async_engine.is_alive` in `list_models`) and add a
+     test next to `test_health_503_when_engine_dead`. Not done in S08 (found in the PR #53 review).
+   - `tests/test_server_disconnect.py` keeps its own `P11`, `P5`, `COMPLETIONS`, and `comp`.
+   - The optional offline Hub-id smoke test was skipped (Task 12a); the Hub-id default of `make
+     smoke` was not run by hand (risk 26).
+8. The S07 to-dos for S09 and S10 that S08 did not touch stay as they are (see "New to-dos from
+   S07"); S06 to-do 6 (measure the preempt and re-admit waste, risk 12) is S09's.
+
+Earlier to-dos that S08 resolved:
+
+- S02 to-do 4 (a tokenizer without a chat template, or a template that raises, is HTTP 400): the
+  jinja `TemplateError` and the transformers `ValueError` are wrapped as `InvalidRequestError` on
+  the engine thread (D3, D7, D8).
+- S06 to-do 5 (`RequestTooLargeError` is HTTP 400): `test_oversize_is_400_even_when_streaming`,
+  and the 400 comes back as a JSON body before any SSE byte.
+- S07 to-do 1 (the S08 list), by bullet: `AsyncEngine` is built (the engine thread, the queue of
+  adds and aborts applied between steps, `test_disconnect_frees_blocks`; an abort drops the
+  request's generator and processor state through `abort_request`); the `ValueError`s of
+  `add_request` and `RequestTooLargeError` and the chat-template errors map to 400;
+  `chat_template_kwargs` and `enable_thinking` exist (`LLM.chat` and the server; the server's
+  default still passes none, so Qwen3 thinks unless the client turns it off, which the README says);
+  `EngineError.texts` exists; the `EngineError` split is answered (none
+  is needed: `step()` never raises for an error finish, D5); the token-id prompt item is closed by
+  non-exposure (token-id prompts are rejected, D8). Left on purpose, still open: the held-window
+  cap for U+FFFD (D11), the lazy `import nanoserve` (about 1.35 s; D11), the `LLM.generate` steps
+  everything caveat (the server never shares an engine with `LLM.generate`), the leftmost stop
+  string rule, `fail()` emitting no held text, and the unverified "the ending token's text is not
+  decoded" claim (S11). `enable_chunked_prefill` is still not exposed and the engine seed is 0;
+  the server's defaults are chosen on purpose (D6).
+- The two S02 detokenizer items that S07 deferred stay deferred (see D11).
+- Still flagged for Sourav (not resolved): R1 (b) of the S06 plan (see the S06 decisions).
+
 ## Next session
 
-S08: OpenAI-compatible server, examples, smoke, and the first demo (design rows #10 and #11, so
-issues #11 "[S08] Server" and #12 "[S08] Examples + smoke"; both numbers were checked with `gh
-issue view`). The roadmap row lists two issues, and S02, S03, and S06 each shipped two issues as
-two PRs, so expect the server first (`Closes #11`) and examples with the smoke script second
-(`Closes #12`), then a close-out PR (`Refs #11, #12`); the S08 plan decides the split. Branches
-are `feat/11-<slug>` and `feat/12-<slug>`. The row's files are `nanoserve/server/*` (issue #11
-names `server/api.py` and `server/protocol.py`), `examples/*`, `scripts/smoke.sh`,
-`tests/test_server.py`, and `docs/media/tapes/stream.tape`. The row's gates: the engine loop runs
-off the asyncio event loop; `test_disconnect_frees_blocks`; `stream_options.include_usage`
-returns exact token counts; the smoke script passes on MPS and, with the tiny model, on CPU in CI;
-a demo GIF is in the README. Issue #11 also asks for `tests/test_server.py` to cover stream,
-non-stream, chat, disconnect, and abort, for list prompts to yield one choice per prompt, for
-`lifespan` instead of `on_event`, and for an oversize request to be rejected with HTTP 400 (not
-500, not a hang). Compute: the Mac (MPS). First read this file, the S08 row of the roadmap
-(`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`), design section 7 rows #10 and #11,
-issues #11 and #12, the S07 to-dos below, the S07 plan's decisions D2, D7, and D8
-(`docs/superpowers/plans/2026-12-05-s07-engine-step-loop.md`), and the code of
-`nanoserve/engine/llm_engine.py` and `nanoserve/engine/sequence.py`. Then write the S08 plan with
-`superpowers:writing-plans`.
+S09: benchmark harness and the Mac MPS benchmark row (design section 7 row #12, so issue #13
+"[S09] Benchmark harness", label `feature`, milestone v0.1-baseline; checked with `gh issue view
+13` for this close-out: its body cites design section 7 row #12 and the roadmap's session S09).
+The roadmap row (`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`) lists one issue, so
+expect one feature PR (`Closes #13`, branch `feat/13-<slug>`) and then a close-out PR (`Refs
+#13`); the S09 plan decides the split, as S02, S03, S06, and S08 did when they shipped two. The
+row's files are `bench/*`, `bench/workloads/sharegpt.py`, `tests/test_metrics.py`, and
+`tests/test_report.py`. Issue #13's acceptance criteria: a real ShareGPT sample, seeded; token
+counts taken from `usage`, not the SSE chunk count; the environment stamp taken on the server via
+`/health`; the headline computed as throughput at equal p95 TTFT; metrics unit tests and a
+report-generator test with fixture JSON; the first measured table (Apple M6) in the README,
+labelled with its hardware. Design row #12 adds that `/health` reports KV utilisation and that the
+reference's 16 hand-written prompts are not ShareGPT. Compute: the Mac (MPS); anything that could
+cost money or run long is asked first (the compute policy in memory: Mac MPS, then Kaggle T4,
+then Modal under a $5 run approval). `bench/results/*.json` is committed (not ignored), and
+`render_results` in `scripts/readme_sync.py` is S09's to extend (the README results section shows
+only "measure with the harness" rows until then).
 
-Starting facts from S07 (all verified in the merged code):
+First read this file, the S09 row of the roadmap, design section 7 row #12 and sections 10 and 12,
+issue #13, `FACTS.md` section 0 (no number that was not measured), the S08 sections of this file
+(the HTTP contract under "Interfaces now frozen", risks 17 to 26, the S08 to-dos), the S08 plan
+(`docs/superpowers/plans/2026-12-05-s08-server.md`, decisions D2, D6, D8, D9, D10),
+`nanoserve/server/api.py` (`/health`, `_event_stream`), `nanoserve/engine/async_engine.py`,
+`examples/stream_client.py` (a working reader of the stream and of `usage`), `scripts/env_report.py`
+and `nanoserve/utils` (`env_stamp`, `ENV_STAMP_KEYS`), and `scripts/readme_sync.py`. Then write the
+S09 plan with `superpowers:writing-plans`.
 
-- `LLMEngine` is single-threaded: `add_request` and `abort_request` are for use between `step()`
-  calls only. `AsyncEngine` does not exist (S07 decision D2). S08 builds it: an engine thread
-  that owns the `LLMEngine`, a queue of adds and aborts applied at the top of each loop
-  iteration, and a way to hand each `RequestOutput` to the event loop.
-- `step()` returns one `RequestOutput` per sequence that sampled in that step. A response text
-  is the concatenation of the `delta_text` values, so the stream and the non-stream paths agree.
-  `token_id` is None only on an error finish. Usage counts come from `num_output_tokens` and the
-  prompt length. An error finish (`finish_reason == "error"`) fails that request only; the engine
-  stays usable.
-- `EngineError` from `step()` means the scheduler scheduled nothing with work queued: the engine
-  is not reusable after it.
-- `add_request` raises `ValueError` (both or neither of `prompt` and `prompt_token_ids`, an empty
-  prompt, an id at or above the vocabulary size in the prompt or in `stop_token_ids`, a request id
-  that is still queued or running) or `RequestTooLargeError` (a `ValueError`), atomically. All of
-  these are HTTP 400 material (S06 to-do 5).
-- For chat, pass the ids of `Tokenizer.apply_chat_template(messages)` as `prompt_token_ids`:
-  rendering to text and passing `prompt` doubles Gemma's BOS. A tokenizer without a chat template
-  raises transformers' `ValueError` (S02 to-do 4).
-- `SamplingParams()` defaults are temperature 1.0 and `max_tokens` 128, and the engine seed is 0.
-  Choose the server's defaults on purpose.
-- A seeded request gets its own generator, created once and released on finish, abort, and error;
-  seed 0 is a seed. The model's logits are not batch-invariant (risk 13), so a server-level
-  "same seed, same text" claim must say "given the same logits row".
-- Linux CI runs the tiny-checkpoint tests only. `tests/engine_helpers.py`
-  (`write_tiny_engine_checkpoint`, `tiny_config`) is the CPU-tiny model for the CI smoke; its
-  tokenizer encodes only the characters space to `z` (see the interfaces).
-- Commands: `make check`, `make test-mps`, and `make test-golden` (about 32 s) whenever the
-  engine, the runner, the sampler, or the scheduler changes; golden ids must not change.
+Starting facts from S08 (all verified in the merged code or the evidence above):
 
-To-dos for S08 from the earlier sessions:
+- The server is `MODEL_ID=<dir or Hub id> uv run python -m nanoserve.server.api` or
+  `uv run python examples/serve.py --model <dir or id>`; `HOST` defaults to `127.0.0.1` and `PORT`
+  to 8000. `/health` answers `{"status": "ok", "model": <name>}` or 503, and carries no KV
+  utilisation and no environment stamp yet. `/v1/models` lists one model whose id is the literal
+  `MODEL_ID` string (read it; do not assume the Hub id).
+- The engine runs on its own daemon thread (`AsyncEngine`); prompts are tokenized there, so
+  request cost shows up in the first-chunk latency. The event loop reads no engine state (D2).
+- Streaming sends a chunk only for non-empty text or a request's last output; `usage` (with
+  `stream_options.include_usage`) is the only exact token count; `completion_tokens` counts the
+  token that ended the request. A client that disconnects aborts its request within one step and
+  the blocks are freed.
+- The defaults are temperature 1.0, `max_tokens` 128, `top_k` disabled, `seed` null (the shared
+  stream of engine seed 0). Fields the server does not implement are 400s (D8). Chat on Qwen3
+  thinks unless the request sends `chat_template_kwargs: {"enable_thinking": false}`.
+- Preemption and re-admit waste (risk 12) is still unmeasured; `SchedulerOutput.num_preempted` is
+  in the DEBUG `log_step`. The KV pool on CPU and MPS comes from the constant
+  `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a chosen number (risk 16); a benchmark row must record
+  `num_kv_blocks`.
+- The fast gate is slow now (about 74 to 92 s on the Mac; the pytest step on CI took 157.89 s at PR
+2's head `dc1aca9` and
+  185.64 s on `main` at `b4170ab`, both 2082 passed, 6 skipped, 322 deselected) because
+  `tests/test_smoke.py` runs real shell scripts; run a single file while developing and the whole
+  gate before a PR. The `test` check can fail on `test_runner_matches_paged_runner_and_hf`
+  (risk 17): re-run the failed job, and do not read it as your regression until you checked that
+  the same two failures with 7.15e-7 and 9.54e-7 are the whole failure.
+- Commands: `make check`, `make test-mps`, and `make test-golden` (golden ids must not change)
+  whenever the engine, the runner, the sampler, the scheduler, or a model changes;
+  `make test-server`, `make smoke-tiny`, and `MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke`
+  whenever the server, the examples, or the smoke script changes.
 
-- The S07 to-dos for S08, S09, and S10 above (item 1 of "New to-dos from S07" is S08's list).
-- S06 to-do 5 (map `RequestTooLargeError` to HTTP 400), S02 to-do 4 (the chat-template
-  `ValueError` is a 400), and the S02 detokenizer items that S07 deferred (the cap on held
-  U+FFFD windows, and a token-id prompt that ends mid-glyph).
-- R1 (b) of the S06 plan is still flagged for Sourav (see the S06 decisions): it was merged
-  under the PR text that flagged it.
+To-dos for S09 from the earlier sessions:
+
+- S02 to-do 5: add `git_commit` to the env stamp (from `git rev-parse HEAD`, with a way to pass it
+  in on hosts that have no `.git`) before the results-JSON schema is fixed, and amend the "exactly
+  those keys" line in the interfaces.
+- S06 to-do 6: measure the preempt and re-admit waste (risk 12) before changing it; count
+  `num_preempted` and the prefill tokens computed and then discarded on the bench workloads. S09
+  also compares sampling against vLLM (top-k is applied before top-p here, as in Hugging Face and
+  vLLM).
+- S07 to-do 2 (bench): `log_step` carries Python ints only and no phase counts; the KV pool is
+  sized from a constant on CPU and MPS (record `num_kv_blocks` and `kv_budget_bytes`); the
+  runner rebuilds each context's slots in Python every step (S13's).
+- S08's list above ("New to-dos from S08", item 2), and risks 17 to 19 and 24.
+- R1 (b) of the S06 plan is still flagged for Sourav (see the S06 decisions): it merged under the
+  PR text that flagged it.
 - S11 to-do 8 and the other later-session items stay where they are.
 
 Standing rules for the session:
 
 - Reviewers and rechecks run on Opus at high effort, not extra-high (Sourav's instruction since
-  S04, held through S07; it overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on
-  Sonnet at high effort. Reading (PR comments and the like) runs on Sonnet at high effort.
+  S04, held through S08; it overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on
+  Sonnet at high effort. Reading (PR comments, CI logs, and the like) runs on Sonnet at high
+  effort.
 - Every pytest command spells out `not parity` (a command-line `-m` replaces the default). The
-  real-model gates are run by name: `make test-parity` and `make test-golden`, after both
-  checkpoints are downloaded.
+  real-model gates are run by name: `make test-parity`, `make test-golden`, and `make test-server`
+  after the checkpoints are downloaded.
 - Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
   then commits (a stale README fails the `readme` check).
-- Ask Sourav before every merge.
+- Ask Sourav before every merge; an earlier approval never carries over to a later PR (for PR #53
+  he gave an advance, conditional approval, R11, which lapsed when the first review found 2
+  Important findings, so the controller asks again; the rule itself stays). Ask before installing
+  anything or running anything that costs money or runs long.
 - `tests/conftest.py` stays self-contained (`tests/test_conftest_markers.py` copies it into a
-  `pytester` run); shared test helpers go in their own module, as `tests/engine_helpers.py`
-  does.
+  `pytester` run); shared test helpers go in their own module, as `tests/engine_helpers.py`,
+  `tests/server_helpers.py`, and `tests/golden_helpers.py` do, and no test module imports another.
+- `FACTS.md` section 0: no number in code, docs, README, GIF, or PR text that was not measured or
+  taken from a cited source; derived arithmetic is labelled; every test tolerance is measured and
+  an exact 0 is `torch.equal`.
+- Do not pull later work forward; branches are `feat/<issue#>-<slug>` from `main`, never stacked,
+  squash-merged, with `Closes #<issue>` (close-out PRs say `Refs`).
+- The subagent-driven protocol, as S08 ran it (the ledger is
+  `.superpowers/sdd/<date>-<slug>/progress.md`, with a brief and a report per task, not
+  committed): a plan reviewed by Opus before any code; a pre-flight scan of task pairs that share
+  a file or an interface; per task, RED first and mutants (each applied alone, seen failing,
+  reverted), then an Opus task review, then fix rounds (the ledger counts them out of 5) with a
+  clean re-review; deferred minors collected in a cleanup list and fixed by one cleanup pass;
+  every ruling written in the ledger as a `Ruling:` line with what it costs if wrong; PR gates run
+  as a measurement-only report; one whole-branch Opus review posted on the PR as "Automated review
+  (Claude Opus)", one fix wave, and a scoped re-review. Hang-prone code gets a hard timeout on
+  every wait. After mutant runs, check for leftover processes (`pgrep`): S08 found a pytest
+  that a mutant had hung for 2 h 43 min.
 - The model objects call `paged_attention_reference(query, key, value, kv_cache, layer, meta,
   scale, sliding_window=...)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`.
   Gemma passes `config.sliding_window` on its sliding layers and `None` on the full ones; Qwen3
