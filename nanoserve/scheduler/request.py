@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import enum
 import itertools
+from collections.abc import Collection
 
 from nanoserve.config import SamplingParams, _is_int
 from nanoserve.kv.block_table import BlockTable
@@ -54,6 +55,22 @@ def _check_prompt(prompt_token_ids: object) -> list[int]:
         if not _is_int(token) or token < 0:
             raise ValueError(f"prompt_token_ids must hold non-negative integers, found {token!r}")
     return [int(token) for token in prompt_token_ids]
+
+
+def _normalize_eos(eos_token_ids: object) -> frozenset[int]:
+    """Return the EOS argument of ``check_stop`` as a frozenset, or raise ``ValueError``."""
+    if eos_token_ids is None:
+        return frozenset()
+    if _is_int(eos_token_ids):
+        return frozenset((int(eos_token_ids),))
+    if isinstance(eos_token_ids, (list, tuple, set, frozenset)) and all(
+        _is_int(token) for token in eos_token_ids
+    ):
+        return frozenset(int(token) for token in eos_token_ids)
+    raise ValueError(
+        "eos_token_ids must be None, an int, or a list, tuple, set or frozenset of ints "
+        f"(bool is not an int), got {eos_token_ids!r}"
+    )
 
 
 class Sequence:
@@ -166,13 +183,21 @@ class Sequence:
         self.output_token_ids.append(token_id)
 
     # --- stopping ---
-    def check_stop(self, eos_token_id: int | None) -> bool:
+    def check_stop(self, eos_token_ids: int | Collection[int] | None) -> bool:
         """Set a finished status if a stop condition is met, and return whether it was.
+
+        ``eos_token_ids`` is the model's end-of-sequence ids: ``None`` (none), one ``int``,
+        or a ``list``, ``tuple``, ``set`` or ``frozenset`` of ints. Anything else raises
+        ``ValueError`` before the sequence is touched, a ``str``, ``bytes`` or ``bytearray``
+        included (each is a collection, so a loose check would let ``"13"`` through).
+        ``ignore_eos`` turns off the whole list;
+        ``stop_token_ids`` apply either way.
 
         A sequence that is already finished is left as it is and the call returns False,
         so an abort that lands between scheduling and the engine's post-processing is not
         overwritten by ``FINISHED_LENGTH``.
         """
+        eos = _normalize_eos(eos_token_ids)
         if self.status.is_finished:
             return False
         sp = self.sampling_params
@@ -182,12 +207,7 @@ class Sequence:
             self.status = SequenceStatus.FINISHED_STOPPED
             self.finish_reason = "stop"
             return True
-        if (
-            last is not None
-            and not sp.ignore_eos
-            and eos_token_id is not None
-            and last == eos_token_id
-        ):
+        if last is not None and not sp.ignore_eos and last in eos:
             self.status = SequenceStatus.FINISHED_STOPPED
             self.finish_reason = "stop"
             return True
@@ -196,6 +216,18 @@ class Sequence:
             self.finish_reason = "length"
             return True
         return False
+
+    def mark_stop_string(self) -> None:
+        """Finish as ``FINISHED_STOPPED`` / ``"stop"`` because a stop string matched.
+
+        A stop string that completes on the last allowed token beats ``length``, so a
+        sequence already ``FINISHED_LENGTH`` is switched. An aborted sequence is left alone,
+        as in :meth:`check_stop`.
+        """
+        if self.status is SequenceStatus.FINISHED_ABORTED:
+            return
+        self.status = SequenceStatus.FINISHED_STOPPED
+        self.finish_reason = "stop"
 
     def reset_for_recompute(self) -> None:
         """Preemption in recompute mode: drop the KV progress and keep the generated tokens.

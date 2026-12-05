@@ -1,10 +1,26 @@
-"""The engine package. For now it holds the batched sampler; the step loop comes later."""
+"""The engine package: the step loop, the offline ``LLM`` front end and the batched sampler."""
 
+from nanoserve.engine.llm_engine import LLM, EngineError, EngineGenerators, LLMEngine
+from nanoserve.engine.model_runner import ModelRunner, ModelRunnerOutput
 from nanoserve.engine.sampler import (
     SamplingMetadata,
     build_sampling_metadata,
     make_generator,
     sample,
 )
+from nanoserve.engine.sequence import OutputProcessor, RequestOutput
 
-__all__ = ["SamplingMetadata", "build_sampling_metadata", "make_generator", "sample"]
+__all__ = [
+    "LLM",
+    "EngineError",
+    "EngineGenerators",
+    "LLMEngine",
+    "ModelRunner",
+    "ModelRunnerOutput",
+    "OutputProcessor",
+    "RequestOutput",
+    "SamplingMetadata",
+    "build_sampling_metadata",
+    "make_generator",
+    "sample",
+]

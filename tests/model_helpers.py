@@ -13,6 +13,7 @@ test file: importing a fixture into a module trips ruff's F401 and F811.
 from __future__ import annotations
 
 import math
+from collections.abc import Hashable
 
 import torch
 
@@ -63,12 +64,12 @@ class PagedRunner:
         blocks = [self.allocator.allocate() for _ in range(num_blocks)]
         for index in order.tolist():
             self.allocator.free(blocks[index])
-        self.tables: dict[int, BlockTable] = {}
+        self.tables: dict[Hashable, BlockTable] = {}
 
     def _on_device(self, values: list[int]) -> torch.Tensor:
         return torch.tensor(values, dtype=torch.int64, device=self.model.device)
 
-    def run(self, work: dict[int, list[int]]) -> torch.Tensor:
+    def run(self, work: dict[Hashable, list[int]]) -> torch.Tensor:
         """Run one step over the flat batch and return the hidden states, ``(T, hidden)``.
 
         ``work`` maps a sequence id to its new token ids; the batch follows the dict's order.
@@ -97,7 +98,7 @@ class PagedRunner:
                 self._on_device(input_ids), self._on_device(positions), self.kv, meta
             )
 
-    def step(self, work: dict[int, list[int]]) -> dict[int, torch.Tensor]:
+    def step(self, work: dict[Hashable, list[int]]) -> dict[Hashable, torch.Tensor]:
         """Run one step and return float32 CPU logits of each sequence's last new token."""
         hidden = self.run(work)
         last_rows = torch.tensor(
