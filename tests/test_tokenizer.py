@@ -92,11 +92,7 @@ def test_template_kwargs_reach_the_template(tmp_path):
 
 def test_reserved_template_kwargs_match_the_hf_signature():
     params = inspect.signature(PreTrainedTokenizerBase.apply_chat_template).parameters
-    named = {
-        name
-        for name, p in params.items()
-        if name != "self" and p.kind is not inspect.Parameter.VAR_KEYWORD
-    }
+    named = {name for name, p in params.items() if p.kind is not inspect.Parameter.VAR_KEYWORD}
     # `messages` is our own name for HF's `conversation`
     assert RESERVED_TEMPLATE_KWARGS == named | {"messages"}, (
         "transformers changed the parameters of apply_chat_template; review "
@@ -125,6 +121,7 @@ def test_reserved_template_kwargs_raise(kwarg_tok, key):
 @pytest.mark.parametrize(
     "kwargs",
     [
+        {"self": 1},
         {"return_tensors": "pt"},
         {"padding": "max_length", "max_length": 30},
         {"truncation": True, "max_length": 2},
@@ -158,6 +155,20 @@ def test_a_result_that_is_not_a_list_of_ints_raises(kwarg_tok, bad):
     kwarg_tok.hf.apply_chat_template = lambda *a, **k: bad
     with pytest.raises(ValueError, match="did not produce a list of token ids"):
         kwarg_tok.apply_chat_template([{"role": "user", "content": "hi"}])
+
+
+def test_a_type_error_from_the_hf_call_is_a_value_error_only_with_client_kwargs(kwarg_tok):
+    def boom(*args, **kwargs):
+        raise TypeError("unexpected thing")
+
+    kwarg_tok.hf.apply_chat_template = boom
+    messages = [{"role": "user", "content": "hi"}]
+    with pytest.raises(ValueError, match="did not accept chat_template_kwargs: unexpected thing"):
+        kwarg_tok.apply_chat_template(messages, chat_template_kwargs={"enable_thinking": False})
+    with pytest.raises(TypeError, match="unexpected thing"):  # no client kwargs: a bug, stays
+        kwarg_tok.apply_chat_template(messages)
+    with pytest.raises(TypeError, match="unexpected thing"):
+        kwarg_tok.apply_chat_template(messages, chat_template_kwargs={})
 
 
 @pytest.mark.parametrize("bad", [[("enable_thinking", False)], "enable_thinking", 3])

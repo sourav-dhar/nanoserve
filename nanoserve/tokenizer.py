@@ -18,6 +18,7 @@ PROMPT_CONTEXT_TOKENS = 5
 
 RESERVED_TEMPLATE_KWARGS = frozenset(
     {
+        "self",
         "messages",
         "conversation",
         "tools",
@@ -37,7 +38,7 @@ RESERVED_TEMPLATE_KWARGS = frozenset(
     }
 )
 """Keys ``chat_template_kwargs`` may not carry: ``messages`` plus every named parameter of
-``PreTrainedTokenizerBase.apply_chat_template`` (a test compares this set with its signature).
+``PreTrainedTokenizerBase.apply_chat_template``, ``self`` included (a test compares this set with its signature).
 They either change the shape of the result (tensors, padding, truncation), replace the model's
 template, or are set by this wrapper; only template variables such as ``enable_thinking`` pass."""
 
@@ -93,13 +94,20 @@ class Tokenizer:
         extra = self.check_template_kwargs(chat_template_kwargs)
         # return_dict=False keeps the plain list of ids; transformers 5 otherwise returns a
         # BatchEncoding.
-        ids = self.hf.apply_chat_template(
-            messages,
-            add_generation_prompt=add_generation_prompt,
-            tokenize=True,
-            return_dict=False,
-            **extra,
-        )
+        try:
+            ids = self.hf.apply_chat_template(
+                messages,
+                add_generation_prompt=add_generation_prompt,
+                tokenize=True,
+                return_dict=False,
+                **extra,
+            )
+        except TypeError as error:
+            if not extra:
+                raise  # nothing from the client was passed, so this is a bug, not bad input
+            raise ValueError(
+                f"the chat template call did not accept chat_template_kwargs: {error}"
+            ) from error
         # Defence in depth: whatever the template call returned must be a plain list of ids,
         # since the engine takes it as prompt_token_ids.
         if not isinstance(ids, list) or not all(
