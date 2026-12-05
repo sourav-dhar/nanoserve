@@ -11,6 +11,7 @@ from nanoserve.model import build_model
 from nanoserve.model.loader import load_config
 from nanoserve.tokenizer import Tokenizer
 from tests.engine_helpers import (
+    PRINTABLE_ASCII,
     build_engine_tokenizer,
     hf_greedy_ids,
     tiny_config,
@@ -27,11 +28,10 @@ from tests.tiny_model import (
 
 VOCAB = int(TINY_DIMS["vocab_size"])
 DEFAULT_SPECIALS = {0, 1, 9, 11, 12, 13}
-PRINTABLE = [chr(code) for code in range(32, 127)]
 
 
 def test_printable_table_is_95_characters():
-    assert PRINTABLE == sorted(string.printable[:-5]) and len(PRINTABLE) == 95
+    assert PRINTABLE_ASCII == sorted(string.printable[:-5]) and len(PRINTABLE_ASCII) == 95
 
 
 def test_tokenizer_has_97_ids_and_every_id_decodes(tmp_path):
@@ -54,7 +54,7 @@ def test_tokenizer_ids_follow_the_sorted_printable_table(tmp_path):
     tokenizer = Tokenizer(str(build_engine_tokenizer(tmp_path)))
     remaining = [i for i in range(VOCAB) if i not in DEFAULT_SPECIALS]
     assert len(remaining) == 91
-    for token_id, char in zip(remaining, PRINTABLE):
+    for token_id, char in zip(remaining, PRINTABLE_ASCII):
         assert tokenizer.encode(char, add_special_tokens=False) == [token_id]
 
 

@@ -113,6 +113,13 @@ class LLMEngine:
     """
 
     def __init__(self, config: EngineConfig) -> None:
+        """Load the model, size the pool, wire the parts and log ``engine_ready``.
+
+        The model is loaded before ``max_model_len`` is checked (the limit comes from the
+        checkpoint's own config), so an invalid ``max_model_len`` raises ``ValueError`` only after
+        the weights are resident. ``engine_ready`` always carries ``kv_budget_bytes``; it is
+        ``None`` when ``num_kv_blocks`` was given explicitly.
+        """
         self.logger = get_logger()
         # The model is built first: free memory is measured after the weights are resident.
         self.model, self.model_config, self.model_path = build_model(
@@ -149,7 +156,7 @@ class LLMEngine:
                 * self.model.num_layers
                 * self.model.num_kv_heads
                 * self.model.head_dim
-                * (torch.finfo(config.dtype).bits // 8)
+                * config.dtype.itemsize
             )
             num_blocks = compute_num_kv_blocks(
                 kv_budget_bytes, config.gpu_memory_utilization, bytes_per_token, config.block_size
@@ -176,7 +183,6 @@ class LLMEngine:
         self.generators = EngineGenerators(config.seed, config.device)
         self._seqs: dict[str, Sequence] = {}
 
-        fields = {} if kv_budget_bytes is None else {"kv_budget_bytes": kv_budget_bytes}
         log_json(
             self.logger,
             "engine_ready",
@@ -186,7 +192,7 @@ class LLMEngine:
             max_model_len=max_model_len,
             device=config.device,
             dtype=str(config.dtype),
-            **fields,
+            kv_budget_bytes=kv_budget_bytes,  # None when num_kv_blocks was given explicitly
         )
 
     # --- request lifecycle ---
@@ -382,14 +388,19 @@ class LLM:
     - The engine seed defaults to 0, so ``LLM().generate(prompt)`` samples but is repeatable
       within one process (requests that share the engine generator draw from one stream, so a
       request's text also depends on what ran before it). Pass ``temperature=0.0`` for greedy.
-    - The device and dtype are picked automatically: a Mac gets MPS and BF16. Pass ``device``
-      and ``dtype`` to choose.
+    - The device and dtype are picked automatically: MPS and BF16 where supported (BF16 only
+      if the MPS probe passes; otherwise FP32). ``NANOSERVE_DEVICE`` overrides the device, and
+      ``device`` and ``dtype`` arguments win over both.
     - ``generate`` encodes each prompt as text with the tokenizer's special tokens. A chat that
       was rendered to text with ``tokenize=False`` and passed to ``generate`` would get a second
       BOS on a Gemma model. Use :meth:`chat`, which feeds the template's own ids to the engine.
 
     The returned text is what a streaming client would have received: the concatenation of the
     ``delta_text`` of every step, so it never contains a stop string or the stop token.
+
+    ``generate`` and ``chat`` step the engine until it is idle, so they run every request in the
+    engine to completion, including requests added directly through ``llm.engine``, and drop
+    those requests' outputs (only this call's requests are returned).
     """
 
     def __init__(self, model: str = "Qwen/Qwen3-0.6B", **engine_kwargs: object) -> None:
@@ -457,6 +468,18 @@ class LLM:
             )
         return list(sampling_params)
 
+    def _abort_all(self, request_ids: list[str]) -> None:
+        """Abort each request; a failing abort is logged and never replaces the caller's error.
+
+        Called from an ``except`` block that re-raises the original exception, so nothing here
+        may raise: every abort is tried, and each failure is logged with its request id.
+        """
+        for request_id in request_ids:
+            try:
+                self.engine.abort_request(request_id)
+            except Exception:
+                self.engine.logger.exception("abort of request %s failed", request_id)
+
     def _run(self, requests: list[dict[str, object]]) -> list[str]:
         """Queue every request, run the engine dry, and return the texts in request order."""
         engine = self.engine
@@ -465,8 +488,7 @@ class LLM:
             for request in requests:
                 request_ids.append(engine.add_request(**request).request_id)
         except BaseException:
-            for request_id in request_ids:
-                engine.abort_request(request_id)
+            self._abort_all(request_ids)
             raise
 
         pieces: dict[str, list[str]] = {request_id: [] for request_id in request_ids}
@@ -482,8 +504,7 @@ class LLM:
                     if output.finish_reason == "error":
                         failed.append(output.request_id)
         except BaseException:
-            for request_id in request_ids:
-                engine.abort_request(request_id)
+            self._abort_all(request_ids)
             raise
         if failed:
             raise EngineError(

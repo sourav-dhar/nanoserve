@@ -32,14 +32,15 @@ from nanoserve.engine.llm_engine import EngineError, LLMEngine
 from nanoserve.scheduler.scheduler import SchedulerOutput
 from tests.engine_helpers import (
     CHECKPOINT_SEED,
-    POOL_BLOCKS,
-    PRINTABLE_ASCII,
+    TABLE_CHARS,
+    assert_drained,
     greedy,
     greedy_run,
     hf_greedy_ids,
     run_all,
     run_request,
     tiny_config,
+    write_gate_checkpoint,
     write_tiny_engine_checkpoint,
 )
 from tests.tiny_model import load_hf_gemma_reference, load_hf_reference, random_token_ids
@@ -47,7 +48,6 @@ from tests.tiny_model import load_hf_gemma_reference, load_hf_reference, random_
 GATE_PROMPT = random_token_ids(11, seed=10)
 ORACLE_PROMPT_SEED = 122  # prompt i of the oracle tests is random_token_ids(length_i, seed=122 + i)
 SPECIAL_IDS = {0, 1, 9, 11, 12, 13}  # decode to "" (the default special set of the tiny tokenizer)
-TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]  # space..z
 
 
 @pytest.fixture(scope="module", params=["qwen3", "gemma3"])
@@ -64,22 +64,7 @@ def arch_ckpt(request, tmp_path_factory):
 def gate_ckpt(request, tmp_path_factory):
     """``(arch, path)`` for the gates, the oracle and chunking: like ``arch_ckpt``, Gemma untied."""
     arch = request.param
-    path = write_tiny_engine_checkpoint(
-        tmp_path_factory.mktemp(f"gate-{arch}"),
-        arch=arch,
-        seed=CHECKPOINT_SEED,
-        tie_word_embeddings=False if arch == "gemma3" else None,
-    )
-    return arch, path
-
-
-def assert_drained(engine: LLMEngine) -> None:
-    """Nothing is left behind: no request, no blocks, no processor or generator state."""
-    assert not engine.has_unfinished()
-    assert engine._seqs == {}
-    assert engine.output_processor.num_registered == 0
-    assert engine.generators.num_cached == 0
-    assert engine.allocator.num_free_blocks == POOL_BLOCKS
+    return arch, write_gate_checkpoint(tmp_path_factory.mktemp(f"gate-{arch}"), arch)
 
 
 # --- step protocol -----------------------------------------------------------------------------
@@ -223,7 +208,7 @@ def test_step_logs_python_ints_at_debug(arch_ckpt, caplog, monkeypatch):
 # --- the two gates -----------------------------------------------------------------------------
 
 
-def test_stops_on_any_eos_id(gate_ckpt, tmp_path):
+def test_stops_on_any_eos_id(gate_ckpt, tmp_path_factory):
     arch, plain_path = gate_ckpt
     T, texts = greedy_run(LLMEngine(tiny_config(plain_path)), GATE_PROMPT, 8)
     # Preconditions of the discovery: four distinct ordinary ids, so "stop at T[3]" is first
@@ -234,13 +219,7 @@ def test_stops_on_any_eos_id(gate_ckpt, tmp_path):
     assert all(len(text) == 1 for text in texts)
     a = next(i for i in range(2, 97) if i not in T and i not in SPECIAL_IDS)
 
-    path = write_tiny_engine_checkpoint(
-        tmp_path,
-        arch=arch,
-        seed=CHECKPOINT_SEED,
-        eos_ids=[a, T[3]],
-        tie_word_embeddings=False if arch == "gemma3" else None,
-    )
+    path = write_gate_checkpoint(tmp_path_factory.mktemp("eos"), arch, eos_ids=[a, T[3]])
     engine = LLMEngine(tiny_config(path))
     assert engine.eos_token_ids == (a, T[3])  # the tokenizer's own id 1 is not in play
 
@@ -264,13 +243,7 @@ def test_stops_on_any_eos_id(gate_ckpt, tmp_path):
     assert_drained(engine)
 
     # "Any" EOS id: the same list in the other order stops at T[3], now the FIRST entry.
-    path2 = write_tiny_engine_checkpoint(
-        tmp_path / "reversed",
-        arch=arch,
-        seed=CHECKPOINT_SEED,
-        eos_ids=[T[3], a],
-        tie_word_embeddings=False if arch == "gemma3" else None,
-    )
+    path2 = write_gate_checkpoint(tmp_path_factory.mktemp("eos-reversed"), arch, eos_ids=[T[3], a])
     engine2 = LLMEngine(tiny_config(path2))
     assert engine2.eos_token_ids == (T[3], a)
     outputs = run_request(engine2, GATE_PROMPT, greedy(8))

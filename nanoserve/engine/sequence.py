@@ -73,12 +73,23 @@ class OutputProcessor:
     """Detokenizes and applies stop conditions, one sampled token at a time.
 
     State per registered sequence, keyed by ``seq_id``: its incremental detokenizer and the
-    text held back because it could still become a stop string.
+    text held back because it could still become a stop string. The state is dropped by
+    :meth:`cleanup` (or :meth:`fail`): the caller calls ``cleanup(seq)`` after an output with
+    ``finished=True``, or the state stays registered for good.
+
+    Stop strings are searched in ``pending = held + delta``, where ``delta`` is whatever the
+    detokenizer released for this token. Usually that is the text of one token, but the
+    detokenizer holds text back around incomplete UTF-8 and can release several tokens' worth at
+    once. The search runs over that whole released chunk, and the leftmost start wins (D7), so a
+    stop string that starts early in a long chunk beats one that starts later even if the later
+    one ends first.
 
     Args:
         tokenizer: Hands out one detokenizer per sequence.
-        eos_token_ids: The model's EOS ids, a non-empty collection of ints. The tokenizer's own
-            single EOS id is never consulted.
+        eos_token_ids: The model's EOS ids: a non-empty ``list``, ``tuple``, ``set`` or
+            ``frozenset`` of ints (``bool`` is not an int; any other type, a ``str`` or a
+            ``dict`` among them, is rejected). The tokenizer's own single EOS id is never
+            consulted.
 
     Raises:
         ValueError: If ``eos_token_ids`` is empty or is not a collection of ints.

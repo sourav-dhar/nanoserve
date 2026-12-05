@@ -27,18 +27,17 @@ from nanoserve.engine.llm_engine import LLMEngine
 from nanoserve.engine.sampler import build_sampling_metadata, make_generator, sample
 from nanoserve.scheduler import SequenceStatus
 from tests.engine_helpers import (
-    CHECKPOINT_SEED,
-    POOL_BLOCKS,
-    PRINTABLE_ASCII,
+    TABLE_CHARS,
+    assert_drained,
     greedy,
     run_all,
     run_request,
     tiny_config,
+    write_gate_checkpoint,
     write_tiny_engine_checkpoint,
 )
 from tests.tiny_model import random_token_ids
 
-TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]  # space..z
 STEP_CAP = 400
 
 
@@ -46,22 +45,7 @@ STEP_CAP = 400
 def gate_ckpt(request, tmp_path_factory):
     """``(arch, path)`` of a tiny checkpoint with varied greedy output (Gemma untied)."""
     arch = request.param
-    path = write_tiny_engine_checkpoint(
-        tmp_path_factory.mktemp(f"pressure-{arch}"),
-        arch=arch,
-        seed=CHECKPOINT_SEED,
-        tie_word_embeddings=False if arch == "gemma3" else None,
-    )
-    return arch, path
-
-
-def assert_drained(engine: LLMEngine, pool: int = POOL_BLOCKS) -> None:
-    """Nothing is left behind: no request, no blocks, no processor or generator state."""
-    assert not engine.has_unfinished()
-    assert engine._seqs == {}
-    assert engine.output_processor.num_registered == 0
-    assert engine.generators.num_cached == 0
-    assert engine.allocator.num_free_blocks == pool
+    return arch, write_gate_checkpoint(tmp_path_factory.mktemp(f"pressure-{arch}"), arch)
 
 
 def live_sequences(engine: LLMEngine):

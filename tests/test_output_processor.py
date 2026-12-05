@@ -461,3 +461,87 @@ def test_stop_string_fuzz(case):
         assert final.startswith(cumulative)
     # And no stop string is ever visible in what was emitted.
     assert not any(stop in final for stop in stops)
+
+
+def chunk_oracle(
+    table: dict[int, str],
+    hold_ids: frozenset[int],
+    stops: list[str],
+    tokens: list[int],
+    max_tokens: int,
+    stop_ids: frozenset[int],
+) -> tuple[str, str]:
+    """``(text, finish_reason)`` by re-simulating what the detokenizer releases, token by token.
+
+    A token that is an EOS or ``stop_token_ids`` id is never decoded and only flushes. A held-back
+    id releases nothing until the next token, the end of the request, or a stop id. After every
+    release, the stop strings are searched over the whole text so far for matches that end inside
+    the new chunk; the leftmost start cuts the text.
+    """
+    text = ""
+    buffer = ""
+    for i, token in enumerate(tokens):
+        is_stop_id = token in stop_ids
+        last = i + 1 == max_tokens
+        if not is_stop_id:
+            buffer += table[token]
+        if is_stop_id or token not in hold_ids or last:
+            chunk, buffer = buffer, ""
+        else:
+            chunk = ""
+        previous = len(text)
+        text += chunk
+        starts = [
+            start
+            for stop in stops
+            for start in range(len(text))
+            if text.startswith(stop, start) and start + len(stop) > previous
+        ]
+        if starts:
+            return text[: min(starts)], "stop"
+        if is_stop_id:
+            return text, "stop"
+        if last:
+            return text, "length"
+    raise AssertionError("every case ends at max_tokens at the latest")
+
+
+@pytest.mark.parametrize("case", range(150))
+def test_stop_string_fuzz_with_stop_ids_and_held_chunks(case):
+    rng = random.Random(10_000 + case)
+    num_ids = rng.randint(2, 6)
+    table = {
+        token: "".join(rng.choice("ab") for _ in range(rng.randint(0, 3)))
+        for token in range(num_ids)
+    }
+    stops = list(
+        {
+            "".join(rng.choice("ab") for _ in range(rng.randint(1, 5)))
+            for _ in range(rng.randint(1, 3))
+        }
+    )
+    length = rng.randint(1, 20)
+    tokens = [rng.randrange(num_ids) for _ in range(length)]
+    # EOS and stop_token_ids ids land at sampled positions, in about half of the cases each.
+    if rng.random() < 0.5:
+        tokens[rng.randrange(length)] = EOS
+    if rng.random() < 0.5:
+        tokens[rng.randrange(length)] = STOP_ID
+    hold_ids = frozenset(token for token in range(num_ids) if rng.random() < 0.4)
+    max_tokens = rng.randint(1, length)
+
+    tokenizer = FakeTokenizer(table, hold_ids=hold_ids)
+    seq = make_seq(stop=stops, stop_token_ids=[STOP_ID], max_tokens=max_tokens)
+    _, outputs = run(tokenizer, seq, tokens)
+    final = emitted(outputs)
+    expected, reason = chunk_oracle(
+        tokenizer.table, hold_ids, stops, tokens, max_tokens, frozenset({EOS, STOP_ID})
+    )
+    assert final == expected
+    assert outputs[-1].finished and outputs[-1].finish_reason == reason
+    assert tokenizer.detokenizers[0].finished  # always flushed at the end
+    cumulative = ""
+    for output in outputs:
+        cumulative += output.delta_text
+        assert final.startswith(cumulative)
+    assert not any(stop in final for stop in stops)

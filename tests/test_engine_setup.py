@@ -90,17 +90,19 @@ def test_max_model_len_resolution(arch_path):
 # --- KV pool sizing ----------------------------------------------------------------------------
 
 
-def test_kv_pool_sizing(qwen_path, monkeypatch):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16], ids=str)
+def test_kv_pool_sizing(qwen_path, monkeypatch, dtype):
     budget = 1024**2
     monkeypatch.setattr(llm_engine, "NON_CUDA_KV_BUDGET_BYTES", budget)
-    explicit = tiny_config(qwen_path, num_kv_blocks=40)
+    explicit = tiny_config(qwen_path, num_kv_blocks=40, dtype=dtype)
     assert LLMEngine(explicit).kv_cache.num_blocks == 40
 
-    config = tiny_config(qwen_path, num_kv_blocks=None, gpu_memory_utilization=0.5)
+    config = tiny_config(qwen_path, num_kv_blocks=None, gpu_memory_utilization=0.5, dtype=dtype)
     engine = LLMEngine(config)
     bytes_per_token = engine.kv_cache.bytes_per_token()
     expected = compute_num_kv_blocks(budget, 0.5, bytes_per_token, 3)
-    assert bytes_per_token == 2 * 5 * 2 * 16 * 4  # layers, kv heads, head dim, FP32
+    item_size = {torch.float32: 4, torch.float16: 2, torch.bfloat16: 2}[dtype]
+    assert bytes_per_token == 2 * 5 * 2 * 16 * item_size  # layers, kv heads, head dim, dtype
     assert engine.kv_cache.num_blocks == expected
     assert engine.allocator.num_blocks == expected
     assert engine.config.num_kv_blocks == expected
@@ -131,13 +133,16 @@ def test_engine_ready_line(qwen_path, monkeypatch):
             records.append(record.getMessage())
 
     logger = get_logger()
+    saved_level = logger.level  # NANOSERVE_LOG_LEVEL may have set it above INFO
     handler = Capture(level=logging.DEBUG)
     logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
     try:
         LLMEngine(tiny_config(qwen_path, num_kv_blocks=None, max_model_len=64))
         LLMEngine(tiny_config(qwen_path))
     finally:
         logger.removeHandler(handler)
+        logger.setLevel(saved_level)
     ready = [line for line in records if line.startswith("engine_ready ")]
     assert len(ready) == 2
     derived, pinned = (json.loads(line.removeprefix("engine_ready ")) for line in ready)
@@ -149,7 +154,8 @@ def test_engine_ready_line(qwen_path, monkeypatch):
     assert derived["kv_budget_bytes"] == 1024**2
     assert derived["num_kv_blocks"] > 0
     assert pinned["num_kv_blocks"] == 40
-    assert "kv_budget_bytes" not in pinned
+    assert pinned["kv_budget_bytes"] is None  # fixed field set: null when the pool size is explicit
+    assert set(pinned) == set(derived)
 
 
 # --- EOS ids -----------------------------------------------------------------------------------

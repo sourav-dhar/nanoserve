@@ -29,6 +29,8 @@ DEFAULT_SPECIAL_IDS = (9, 11, 12, 13)
 """Ids the tiny checkpoints use as EOS (Qwen 11 and 13, Gemma 1, 9 and 12), plus 0 and 1."""
 PRINTABLE_ASCII = [chr(code) for code in range(32, 127)]
 """The 95 printable ASCII characters in order; the character table of the tokenizer."""
+TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]
+"""The characters space..z: the ones a tiny-tokenizer id decodes to in the default checkpoints."""
 PAD_TOKEN = "<|pad|>"
 EOS_TOKEN = "<|eos|>"
 CHECKPOINT_SEED = 0
@@ -52,7 +54,8 @@ def build_engine_tokenizer(
     Ids 0 (``<|pad|>``) and 1 (``<|eos|>``, the tokenizer's own EOS) are always special, and so
     is every id in ``special_ids`` (skipped on decode). Each remaining id is one printable ASCII
     character, taken in order from ``PRINTABLE_ASCII``. Text encodes to one id per character;
-    a character outside the table encodes to the unk id 0, so tests use table characters only.
+    a character outside the table encodes to the unk id 0, so tests use table characters only
+    (newlines are not in the table; a newline run encodes to one unk id).
     The tokenizer carries the chat template of ``tests/tiny_tokenizer.py``.
     """
     _check_ids("special_ids", special_ids)
@@ -122,6 +125,33 @@ def write_tiny_engine_checkpoint(
             file.write_text(json.dumps(raw, indent=2))
     build_engine_tokenizer(path, special_ids=[*DEFAULT_SPECIAL_IDS, *(eos_ids or [])])
     return path
+
+
+def write_gate_checkpoint(
+    path: pathlib.Path, arch: Literal["qwen3", "gemma3"], **kwargs
+) -> pathlib.Path:
+    """Like ``write_tiny_engine_checkpoint`` with ``CHECKPOINT_SEED`` and Gemma untied.
+
+    The untied tiny Gemma has varied greedy output; the tied one repeats a single token, which
+    would turn the gate, oracle and pressure tests into vacuous passes. ``kwargs`` (for example
+    ``eos_ids``) pass through.
+    """
+    return write_tiny_engine_checkpoint(
+        path,
+        arch=arch,
+        seed=CHECKPOINT_SEED,
+        tie_word_embeddings=False if arch == "gemma3" else None,
+        **kwargs,
+    )
+
+
+def assert_drained(engine: LLMEngine, pool: int = POOL_BLOCKS) -> None:
+    """Nothing is left behind: no request, no blocks, no processor or generator state."""
+    assert not engine.has_unfinished()
+    assert engine._seqs == {}
+    assert engine.output_processor.num_registered == 0
+    assert engine.generators.num_cached == 0
+    assert engine.allocator.num_free_blocks == pool
 
 
 def hf_greedy_ids(hf_model, prompt_ids: list[int], n: int) -> list[int]:

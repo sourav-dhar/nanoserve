@@ -9,6 +9,7 @@ through ``add_request`` and ``step``, never from another ``LLM`` call.
 
 from __future__ import annotations
 
+import logging
 import random
 
 import pytest
@@ -210,6 +211,63 @@ def test_generate_aborts_its_requests_when_a_step_raises(ckpt, monkeypatch):
     assert_clean(llm.engine)
 
 
+def test_one_seeded_params_object_gives_every_request_its_own_stream(ckpt):
+    shared = SamplingParams(temperature=1.0, max_tokens=8, seed=31337, ignore_eos=True)
+    alone = [reference_run(ckpt, [(prompt, shared)])[0][0] for prompt in PROMPTS]
+    assert len(set(alone)) == 3  # the prompts give different texts, so a mix-up shows
+
+    llm = make_llm(ckpt)
+    assert llm.generate(PROMPTS, shared) == alone
+    assert_clean(llm.engine)
+
+    # The same prompt three times with one seeded object: three equal texts, because each
+    # request starts its own generator from the seed. A stream shared by seed would hand the
+    # second and third request the continuation of the first one's draws instead.
+    texts = llm.generate([PROMPTS[0]] * 3, shared)
+    assert texts == [alone[0]] * 3
+    assert_clean(llm.engine)
+
+
+def test_abort_failure_does_not_replace_the_original_error(ckpt, monkeypatch):
+    llm = make_llm(ckpt)
+    engine = llm.engine
+
+    def boom():
+        raise RuntimeError("boom")
+
+    real_abort = engine.abort_request
+    calls: list[str] = []
+
+    def flaky_abort(request_id):
+        calls.append(request_id)
+        if len(calls) == 1:
+            raise OSError("abort failed")
+        return real_abort(request_id)
+
+    records: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = Capture(level=logging.ERROR)
+    engine.logger.addHandler(handler)
+    monkeypatch.setattr(engine, "step", boom)
+    monkeypatch.setattr(engine, "abort_request", flaky_abort)
+    try:
+        with pytest.raises(RuntimeError, match="boom"):  # not the OSError of the abort
+            llm.generate(PROMPTS, greedy(4, ignore_eos=True))
+    finally:
+        engine.logger.removeHandler(handler)
+
+    assert len(calls) == 3  # every request got its abort, past the one that failed
+    assert len(records) == 1 and calls[0] in records[0]  # the failure is logged, not swallowed
+    # Only the request whose abort failed is still queued.
+    assert list(engine._seqs) == [calls[0]]
+    real_abort(calls[0])
+    assert_clean(engine)
+
+
 def test_chat_uses_the_template_ids(ckpt):
     llm = make_llm(ckpt)
     chats = [
@@ -278,7 +336,8 @@ def test_generate_raises_engine_error_after_draining(ckpt):
     assert not engine.has_unfinished()  # drained before raising
     assert_clean(engine)
 
-    # The engine is reusable and the healthy request was not disturbed by the failure.
+    # The engine is reusable after the failure. This fresh solo run shows reuse only: it says
+    # nothing about the text the healthy request produced in the failed batch.
     (text,) = llm.generate([PROMPTS[1]], params)
     assert text == healthy_expected[0]
     assert_clean(engine)
