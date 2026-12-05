@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from nanoserve.config import SamplingParams
 from nanoserve.engine import InvalidRequestError
 from nanoserve.server.protocol import (
+    CHAT_ONLY_UNSUPPORTED_FIELDS,
     UNSUPPORTED_FIELDS,
     ChatCompletionChoice,
     ChatCompletionChunk,
@@ -60,6 +61,23 @@ REJECTED = {
     "min_p": 0.05,
     "repetition_penalty": 1.2,
     "include_stop_str_in_output": True,
+    "structured_outputs": {"json": {}},
+    "use_beam_search": True,
+    "allowed_token_ids": [1, 2],
+    "bad_words": ["bad"],
+    "skip_special_tokens": False,
+    "truncate_prompt_tokens": 4,
+    "logits_processors": ["p"],
+    "reasoning_effort": "high",
+    "prediction": {"type": "content", "content": "x"},
+    "modalities": ["audio"],
+}
+# The same, for the fields only the chat request knows (a completions request ignores them).
+CHAT_ONLY_REJECTED = {
+    "chat_template": "{{ x }}",
+    "add_generation_prompt": False,
+    "continue_final_message": True,
+    "documents": [{"text": "d"}],
 }
 ACCEPTED = {
     "n": 1,
@@ -81,6 +99,22 @@ ACCEPTED = {
     "min_p": 0.0,
     "repetition_penalty": 1,
     "include_stop_str_in_output": False,
+    "structured_outputs": None,
+    "use_beam_search": False,
+    "allowed_token_ids": None,
+    "bad_words": [],
+    "skip_special_tokens": True,
+    "truncate_prompt_tokens": None,
+    "logits_processors": None,
+    "reasoning_effort": None,
+    "prediction": None,
+    "modalities": ["text"],
+}
+CHAT_ONLY_ACCEPTED = {
+    "chat_template": None,
+    "add_generation_prompt": True,
+    "continue_final_message": False,
+    "documents": [],
 }
 
 
@@ -88,6 +122,8 @@ def test_the_probe_tables_cover_the_whole_rejected_table():
     # A table entry without a test value would be an entry nothing exercises.
     assert set(REJECTED) == set(UNSUPPORTED_FIELDS)
     assert set(ACCEPTED) == set(UNSUPPORTED_FIELDS)
+    assert set(CHAT_ONLY_REJECTED) == set(CHAT_ONLY_UNSUPPORTED_FIELDS)
+    assert set(CHAT_ONLY_ACCEPTED) == set(CHAT_ONLY_UNSUPPORTED_FIELDS)
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
@@ -96,6 +132,16 @@ def test_unsupported_fields_are_rejected(cls, base, name):
     with pytest.raises(ValidationError) as info:
         cls.model_validate({**base, name: REJECTED[name]})
     assert repr(name) in info.value.errors()[0]["msg"]
+
+
+@pytest.mark.parametrize("name", sorted(CHAT_ONLY_REJECTED))
+def test_chat_only_fields_are_rejected_on_chat_and_ignored_on_completions(name):
+    with pytest.raises(ValidationError) as info:
+        ChatCompletionRequest.model_validate({**CHAT, name: CHAT_ONLY_REJECTED[name]})
+    assert repr(name) in info.value.errors()[0]["msg"]
+    CompletionRequest.model_validate({**COMPLETION, name: CHAT_ONLY_REJECTED[name]})
+    ChatCompletionRequest.model_validate({**CHAT, name: CHAT_ONLY_ACCEPTED[name]})
+    ChatCompletionRequest.model_validate({**CHAT, name: None})
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
@@ -111,6 +157,9 @@ def test_defaults_pass_the_rejected_table(cls, base):
     # SDKs send these defaults, so they must not trip the table.
     cls.model_validate({**base, **ACCEPTED})
     cls.model_validate({**base, **dict.fromkeys(ACCEPTED)})
+    if cls is ChatCompletionRequest:
+        cls.model_validate({**base, **CHAT_ONLY_ACCEPTED})
+        cls.model_validate({**base, **dict.fromkeys(CHAT_ONLY_ACCEPTED)})
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
@@ -145,13 +194,36 @@ def test_a_bool_is_not_a_numeric_default(cls, base):
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)
 def test_guided_fields_are_rejected_and_other_unknown_fields_ignored(cls, base):
-    for name in ("guided_json", "guided_regex", "guided_decoding_backend"):
+    for name in ("guided_json", "guided_regex", "guided_decoding_backend", "structured_regex"):
         with pytest.raises(ValidationError) as info:
             cls.model_validate({**base, name: "x"})
         assert repr(name) in info.value.errors()[0]["msg"]
     request = cls.model_validate({**base, "user": "u", "metadata": {"a": 1}, "made_up": [1]})
     assert not hasattr(request, "made_up")
     assert request.sampling_params() == SamplingParams()
+
+
+@pytest.mark.parametrize(("cls", "base"), REQUESTS)
+def test_a_null_prefixed_field_is_absent_not_rejected(cls, base):
+    for name in ("guided_json", "structured_choice"):
+        cls.model_validate({**base, name: None})
+        with pytest.raises(ValidationError) as info:
+            cls.model_validate({**base, name: {"type": "object"}})
+        assert repr(name) in info.value.errors()[0]["msg"]
+
+
+@pytest.mark.parametrize(("cls", "base"), REQUESTS)
+def test_continuous_usage_stats_is_rejected_unless_false(cls, base):
+    name = "stream_options.continuous_usage_stats"
+    options = {"include_usage": True, "continuous_usage_stats": True}
+    with pytest.raises(ValidationError) as info:
+        cls.model_validate({**base, "stream": True, "stream_options": options})
+    assert repr(name) in info.value.errors()[0]["msg"]
+    for ok in (False, None):
+        request = cls.model_validate(
+            {**base, "stream": True, "stream_options": {"continuous_usage_stats": ok}}
+        )
+        assert request.stream_options is not None
 
 
 @pytest.mark.parametrize(("cls", "base"), REQUESTS)

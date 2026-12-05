@@ -523,6 +523,18 @@ async def test_bad_requests_are_400(
         assert ok.status_code == 200 or which != "base"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["plain", "stream"])
+@pytest.mark.parametrize("prompt", ["", ["fine", ""]], ids=["string", "list"])
+async def test_empty_prompt_message_names_prompt_not_token_ids(ckpt, prompt, stream):
+    async with app_client(ckpt) as h:
+        resp = await h.post(COMPLETIONS, {"prompt": prompt, "max_tokens": 3, "stream": stream})
+        assert resp.status_code == 400, resp.text
+        message = error_of(resp)["message"]
+        assert "prompt" in message and "prompt_token_ids" not in message, message
+        assert h.async_engine.steps_started == 0
+        await h.assert_drained()
+
+
 async def test_validation_error_names_the_field(ckpt):
     """``param`` is the top-level request field of the first located error."""
     cases = [
@@ -577,6 +589,7 @@ UNSUPPORTED = [
     ("min_tokens", 2, "min_tokens"),
     ("repetition_penalty", 1.2, "repetition_penalty"),
     ("guided_json", {}, "guided_json"),
+    ("structured_outputs", {"json": {"type": "object"}}, "structured_outputs"),
 ]
 
 
@@ -599,9 +612,31 @@ async def test_unsupported_fields_are_rejected(ckpt, path_name):
             "frequency_penalty": 0,
             "presence_penalty": 0.0,
             "logit_bias": {},
+            "guided_json": None,
+            "structured_outputs": None,
             "unknown_vendor_field": 7,
         }
         resp = await h.post(path_name, _with_prompt(path_name, defaults))
+        assert resp.status_code == 200, resp.text
+        await h.assert_drained()
+
+
+@pytest.mark.parametrize("path_name", [COMPLETIONS, CHAT_PATH])
+async def test_continuous_usage_stats_is_rejected_over_http(ckpt, path_name):
+    async with app_client(ckpt) as h:
+        options = {"include_usage": True, "continuous_usage_stats": True}
+        body = _with_prompt(path_name, {"stream": True, "stream_options": options})
+        resp = await h.post(path_name, body)
+        assert resp.status_code == 400, resp.text
+        assert not resp.headers["content-type"].startswith("text/event-stream")
+        error = error_of(resp)
+        assert error["param"] == "stream_options.continuous_usage_stats", error
+        assert "continuous_usage_stats" in error["message"]
+        options["continuous_usage_stats"] = False
+        resp = await h.post(path_name, _with_prompt(path_name, {"stream_options": options}))
+        assert resp.status_code == 400  # stream_options still needs stream: true
+        body["stream_options"] = options
+        resp = await h.post(path_name, body)
         assert resp.status_code == 200, resp.text
         await h.assert_drained()
 

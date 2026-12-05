@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -82,12 +82,22 @@ def _empty(value: object) -> bool:
     return value is None or (isinstance(value, list | dict) and not value)
 
 
+def _true_or_absent(value: object) -> bool:
+    """Accepts ``None`` and ``True`` (a flag whose default is on)."""
+    return value is None or value is True
+
+
+def _text_modalities(value: object) -> bool:
+    return value is None or value == [] or value == ["text"]
+
+
 def _text_format(value: object) -> bool:
     return value is None or (isinstance(value, dict) and value.get("type") == "text")
 
 
 # name -> "this value is the default, so it is accepted". A value for which it is False is
-# rejected with a message naming the field. ``None`` always passes (a JSON null is "absent").
+# rejected with a message naming the field. ``None`` passes too (a JSON null is "absent"); each
+# check accepts it itself.
 UNSUPPORTED_FIELDS: dict[str, Callable[[object], bool]] = {
     "n": _number(1),
     "best_of": _number(1),
@@ -108,19 +118,46 @@ UNSUPPORTED_FIELDS: dict[str, Callable[[object], bool]] = {
     "min_p": _number(0),
     "repetition_penalty": _number(1),
     "include_stop_str_in_output": _flag,
+    "structured_outputs": _absent,
+    "use_beam_search": _flag,
+    "allowed_token_ids": _absent,
+    "bad_words": _empty,
+    "skip_special_tokens": _true_or_absent,
+    "truncate_prompt_tokens": _absent,
+    "logits_processors": _empty,
+    "reasoning_effort": _absent,
+    "prediction": _absent,
+    "modalities": _text_modalities,
 }
-# Every field starting with one of these is rejected whatever its value (guided decoding).
-UNSUPPORTED_PREFIXES: tuple[str, ...] = ("guided_",)
+# The same, for the fields only a chat request has; a completions request ignores them.
+CHAT_ONLY_UNSUPPORTED_FIELDS: dict[str, Callable[[object], bool]] = {
+    "chat_template": _absent,
+    "add_generation_prompt": _true_or_absent,
+    "continue_final_message": _flag,
+    "documents": _empty,
+}
+# Every field starting with one of these is rejected unless it is null (guided and structured
+# decoding).
+UNSUPPORTED_PREFIXES: tuple[str, ...] = ("guided_", "structured_")
+# ``stream_options`` keys that would change the stream and are not implemented.
+CONTINUOUS_USAGE_STATS = "stream_options.continuous_usage_stats"
 
 
-def unsupported_fields_in(data: dict[str, Any]) -> list[str]:
-    """The names in ``data`` that are in the rejected table with a non-default value."""
+def unsupported_fields_in(data: dict[str, Any], *, chat: bool = False) -> list[str]:
+    """The names in ``data`` that are in the rejected tables with a non-default value.
+
+    ``chat`` adds the fields only a chat request has. A nested one is named by its dotted path.
+    """
+    table = {**UNSUPPORTED_FIELDS, **(CHAT_ONLY_UNSUPPORTED_FIELDS if chat else {})}
     found = [
-        name
-        for name, is_default in UNSUPPORTED_FIELDS.items()
-        if name in data and not is_default(data[name])
+        name for name, is_default in table.items() if name in data and not is_default(data[name])
     ]
-    found += [name for name in data if name.startswith(UNSUPPORTED_PREFIXES)]
+    found += [
+        name for name in data if name.startswith(UNSUPPORTED_PREFIXES) and data[name] is not None
+    ]
+    options = data.get("stream_options")
+    if isinstance(options, dict) and not _flag(options.get("continuous_usage_stats")):
+        found.append(CONTINUOUS_USAGE_STATS)
     return found
 
 
@@ -141,6 +178,9 @@ class _SamplingRequest(BaseModel):
     # "ignore" drops unknown fields from the model; the rejected ones are caught earlier, in
     # the "before" validator, which sees the raw input.
     model_config = ConfigDict(extra="ignore")
+
+    # True where the chat-only rejected fields apply (the chat request).
+    _is_chat: ClassVar[bool] = False
 
     model: str | None = None
     max_tokens: StrictInt | None = None
@@ -163,7 +203,7 @@ class _SamplingRequest(BaseModel):
     @classmethod
     def _reject_unsupported_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            bad = unsupported_fields_in(data)
+            bad = unsupported_fields_in(data, chat=cls._is_chat)
             if bad:
                 names = ", ".join(repr(name) for name in bad)
                 raise ValueError(
@@ -227,6 +267,8 @@ class ChatMessage(BaseModel):
 
 class ChatCompletionRequest(_SamplingRequest):
     """``POST /v1/chat/completions``. ``max_completion_tokens`` wins over ``max_tokens``."""
+
+    _is_chat: ClassVar[bool] = True
 
     messages: list[ChatMessage] = Field(min_length=1)
     chat_template_kwargs: dict[str, object] | None = None

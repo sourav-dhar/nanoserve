@@ -148,7 +148,8 @@ async def _handle_validation_error(request: Request, exc: RequestValidationError
     otherwise the top-level field of the first located error. The message keeps the full path.
     """
     errors = exc.errors()
-    rejected = unsupported_fields_in(exc.body) if isinstance(exc.body, dict) else []
+    chat = request.url.path.endswith("/chat/completions")
+    rejected = unsupported_fields_in(exc.body, chat=chat) if isinstance(exc.body, dict) else []
     located = [location for e in errors if (location := _location(e))]
     param = rejected[0] if rejected else (located[0].split(".")[0] if located else None)
     message = "; ".join(
@@ -338,6 +339,8 @@ def _usage_of(group: RequestGroup, outcome: _Outcome) -> UsageInfo:
 def _completion_specs(body: CompletionRequest) -> list[RequestSpec]:
     """One spec per prompt; the choice ``index`` of the answer is the prompt's index (D3)."""
     prompts = [body.prompt] if isinstance(body.prompt, str) else body.prompt
+    if not all(prompts):  # "" tokenizes to no ids, and the engine would name ``prompt_token_ids``
+        raise InvalidRequestError("'prompt' must not be empty (nor hold an empty string)")
     return [RequestSpec(body.sampling_params(), prompt=prompt) for prompt in prompts]
 
 

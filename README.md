@@ -196,10 +196,11 @@ curl -sN localhost:8000/v1/completions -H 'Content-Type: application/json' \
 # data: [DONE]
 ```
 
-A chat stream sends `{"role": "assistant"}` in the first chunk that carries text (merged with its
-first content), never earlier. A client that disconnects aborts its request: the engine frees the
-sequence and its KV blocks. The engine loop runs on its own thread, so the event loop only parses
-requests and writes responses while the model steps.
+A chat stream sends `{"role": "assistant"}` in the first chunk it emits for a choice index,
+merged with that chunk's content if it has any; that first chunk can be a finish chunk without
+content (an immediate end-of-sequence), and the role never comes later. A client that disconnects
+aborts its request: the engine frees the sequence and its KV blocks. The engine loop runs on its
+own thread, so the event loop only parses requests and writes responses while the model steps.
 
 Every client error is HTTP 400 with the OpenAI error body (FastAPI's default 422 is replaced):
 
@@ -216,7 +217,7 @@ What the server does by default:
 - `temperature` 1.0, `top_p` 1.0, `max_tokens` 128 (`max_completion_tokens` wins on chat). A
   field sent as `null` means the default. `top_k` 0 disables it; a negative value other than -1
   is a 400.
-- `seed` `null` shares the engine's random stream (engine seed 0 unless `NANOSERVE_*` changes it),
+- `seed` `null` shares the engine's random stream (the engine seed is 0),
   so such a request is not reproducible on a busy server. A request with a `seed` has its own
   stream: two runs of one seeded request on an otherwise idle server returned the same text here.
   The wording to keep is "given the same logits row": the same seed gives the same sampled token
@@ -234,8 +235,16 @@ being ignored, unless they carry their default value (SDKs send `n: 1`, `logprob
 `prompt_logprobs`, `echo`, `suffix`, `tools`, `tool_choice`, `functions`, `function_call`,
 `frequency_penalty`, `presence_penalty`, `logit_bias`, `response_format` other than `text`,
 `min_tokens`, `min_p`, `repetition_penalty` other than 1, `include_stop_str_in_output`, and any
-field starting with `guided_`. `stream_options` without `stream` is rejected too. Other unknown
-fields are ignored.
+field starting with `guided_` or `structured_` (a `null` passes), plus `structured_outputs`,
+`use_beam_search`, `allowed_token_ids`, `bad_words`, `skip_special_tokens` other than `true`,
+`truncate_prompt_tokens`, `logits_processors`, `reasoning_effort`, `prediction` and `modalities`;
+on chat also `chat_template`, `add_generation_prompt` other than `true`, `continue_final_message`
+other than `false` and `documents`. `stream_options` without `stream` is rejected too, and so is
+`stream_options.continuous_usage_stats` set to `true`. Other unknown fields are ignored.
+
+Limits: the server does not yet bound the number of prompts in a list, the size of a prompt or the
+request body, so a very large request can delay other streams. Bounded queues, 503 backpressure
+and body limits come in a later session.
 
 ## Reproduce it yourself
 
