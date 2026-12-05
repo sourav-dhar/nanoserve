@@ -37,7 +37,14 @@ from tests.engine_helpers import (
     tiny_config,
     write_gate_checkpoint,
 )
-from tests.server_helpers import inject_nan_row, tiny_async_engine, wait_for_event, within
+from tests.server_helpers import (
+    AbortSpy,
+    StepGate,
+    inject_nan_row,
+    tiny_async_engine,
+    wait_for_event,
+    within,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -69,51 +76,6 @@ async def serving(path, **overrides):
 
 def spec(prompt: str = P11, max_tokens: int = 8, **params) -> RequestSpec:
     return RequestSpec(greedy(max_tokens, ignore_eos=True, **params), prompt=prompt)
-
-
-class StepGate:
-    """Blocks the engine thread inside its ``at``-th ``step`` (1-based) until ``release`` is set.
-
-    With ``fail`` the released step raises it instead of stepping.
-    """
-
-    def __init__(self, engine: LLMEngine, at: int, fail: Exception | None = None) -> None:
-        self.reached = threading.Event()
-        self.release = threading.Event()
-        self.calls = 0
-        real = engine.step
-
-        def step():
-            self.calls += 1
-            if self.calls == at:
-                self.reached.set()
-                if not self.release.wait(10):
-                    raise AssertionError("StepGate was never released")
-                if fail is not None:
-                    raise fail
-            return real()
-
-        engine.step = step
-
-
-class AbortSpy:
-    """Records every ``abort_request``: ``(request_id, result, thread, steps_started)``."""
-
-    def __init__(self, async_engine: AsyncEngine) -> None:
-        self.calls: list[tuple[str, bool, int, int]] = []
-        self.called = threading.Event()
-        engine = async_engine.engine
-        real = engine.abort_request
-
-        def abort_request(request_id):
-            result = real(request_id)
-            self.calls.append(
-                (request_id, result, threading.get_ident(), async_engine.steps_started)
-            )
-            self.called.set()
-            return result
-
-        engine.abort_request = abort_request
 
 
 async def collect(group: RequestGroup) -> dict[int, list]:

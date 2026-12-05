@@ -7,7 +7,7 @@ engine driven directly (``oracle_run``), never from hard-coded numbers. The tiny
 request seeds are 31337 and 0, and every request passes an explicit small ``max_tokens``.
 
 ``ASGITransport`` hands back a response only when the app finished, so a stream is checked
-whole here; disconnects and real sockets are Task 5.
+whole here; disconnects and real sockets are in ``test_server_disconnect.py``.
 """
 
 from __future__ import annotations
@@ -853,8 +853,15 @@ async def test_internal_bug_is_500_not_400(ckpt, monkeypatch):
         await h.assert_drained()
 
 
-async def test_group_streaming_response_aborts_and_closes():
-    """However the response ends (here: the client write fails), it aborts and closes the body."""
+@pytest.mark.parametrize("how", ["send-fails-2.4", "disconnect-2.3", "cancelled", "body-raises"])
+async def test_group_streaming_response_aborts_and_closes(how):
+    """However the response ends it aborts its group exactly once and closes the body iterator.
+
+    ``send-fails-2.4`` is the ASGI 2.4 path (a failed send is ``ClientDisconnect``);
+    ``disconnect-2.3`` is the path uvicorn really takes (``receive`` returns
+    ``http.disconnect``); ``cancelled`` is an outside ``task.cancel()``; ``body-raises`` is a bug
+    in the stream itself.
+    """
 
     class FakeGroup:
         aborted = 0
@@ -866,7 +873,10 @@ async def test_group_streaming_response_aborts_and_closes():
 
     async def body():
         try:
-            for i in range(100):
+            for i in range(1000):
+                if how == "body-raises" and i == 3:
+                    raise RuntimeError("the stream broke")
+                await asyncio.sleep(0.001)  # a real stream awaits the engine between chunks
                 yield f"data: {i}\n\n"
         finally:
             closed.append(True)
@@ -874,17 +884,37 @@ async def test_group_streaming_response_aborts_and_closes():
     group = FakeGroup()
     response = api.GroupStreamingResponse(group, body())
     sent = []
+    third_sent = asyncio.Event()
 
     async def send(message):
         sent.append(message)
         if len(sent) == 3:
-            raise OSError("the client went away")
+            third_sent.set()
+            if how == "send-fails-2.4":
+                raise OSError("the client went away")
 
     async def receive():
+        if how == "disconnect-2.3":
+            await third_sent.wait()
+            return {"type": "http.disconnect"}
         await asyncio.sleep(3600)
 
-    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
-    with pytest.raises(ClientDisconnect):
-        await within(10, response(scope, receive, send))
-    assert group.aborted >= 1 and closed == [True]
+    version = "2.4" if how == "send-fails-2.4" else "2.3"
+    scope = {"type": "http", "asgi": {"spec_version": version}}
+    if how == "send-fails-2.4":
+        with pytest.raises(ClientDisconnect):
+            await within(10, response(scope, receive, send))
+    elif how == "body-raises":
+        with pytest.raises(RuntimeError, match="the stream broke"):
+            await within(10, response(scope, receive, send))
+    elif how == "disconnect-2.3":
+        await within(10, response(scope, receive, send))  # returns, no exception
+        assert 3 <= len(sent) < 1000
+    else:
+        task = asyncio.ensure_future(response(scope, receive, send))
+        await within(10, third_sent.wait())
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await within(10, task)
+    assert group.aborted == 1 and closed == [True]
     assert response.media_type == "text/event-stream"

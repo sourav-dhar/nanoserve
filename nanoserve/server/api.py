@@ -243,14 +243,19 @@ async def _gather_unless_disconnected(request: Request, group: RequestGroup) -> 
     """``_gather(group)``, or ``None`` when the client disconnects first (the group is aborted).
 
     The body has been read when this runs, so ``request.receive()`` only returns on a
-    disconnect. Whatever way this ends, the group is aborted and both helper tasks are cancelled
-    (not awaited: this may itself be running inside a cancellation).
+    disconnect. A ``receive`` that raises is not a disconnect: its exception propagates (a 500),
+    it is never answered as a client that left. Whatever way this ends, the group is aborted and
+    both helper tasks are cancelled (not awaited: this may itself be running inside a
+    cancellation).
     """
     collector = asyncio.ensure_future(_gather(group))
     watcher = asyncio.ensure_future(_wait_for_disconnect(request))
     try:
         await asyncio.wait({collector, watcher}, return_when=asyncio.FIRST_COMPLETED)
-        return collector.result() if collector.done() else None
+        if collector.done():
+            return collector.result()
+        watcher.result()  # a failed watcher raises here; a disconnect returns None
+        return None
     finally:
         group.abort()
         for task in (collector, watcher):
