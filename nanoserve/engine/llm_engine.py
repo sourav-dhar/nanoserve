@@ -34,7 +34,7 @@ import torch
 
 from nanoserve.config import EngineConfig, SamplingParams
 from nanoserve.engine.model_runner import ModelRunner
-from nanoserve.engine.sampler import make_generator, sample
+from nanoserve.engine.sampler import build_sampling_metadata, make_generator, sample
 from nanoserve.engine.sequence import OutputProcessor, RequestOutput
 from nanoserve.kv import BlockAllocator, KVCache, compute_num_kv_blocks
 from nanoserve.model import build_model
@@ -252,6 +252,46 @@ class LLMEngine:
         """Whether any request is still queued or running."""
         return self.scheduler.has_unfinished()
 
+    def _fail_nonfinite_rows(
+        self, rows: list[Sequence], logits: torch.Tensor
+    ) -> tuple[list[Sequence], list[int], dict[str, RequestOutput]] | None:
+        """Fail the rows whose logits have no finite maximum and sample the others again.
+
+        ``sample`` raises ``ValueError`` before touching any generator when a row's maximum is
+        not finite (a row with some ``-inf`` entries and a finite maximum is legal, so the test
+        is the sampler's own: ``isfinite(logits.max(-1))``). If no row is bad the error comes
+        from elsewhere, an engine bug: the method returns None and the caller re-raises. Each
+        bad row's request is aborted (``finish_reason`` ``"error"``), its generator and processor
+        state are dropped, and it leaves ``_seqs``. The healthy rows are sampled again with their own generators.
+        Returns the healthy rows, their token ids and the error outputs by request id.
+        """
+        bad = ~torch.isfinite(logits.max(dim=-1).values)
+        if not bool(bad.any()):
+            return None
+        bad_rows = set(bad.nonzero().flatten().tolist())
+        failed: dict[str, RequestOutput] = {}
+        for index in sorted(bad_rows):
+            seq = rows[index]
+            self.scheduler.abort(seq.request_id)
+            seq.finish_reason = "error"
+            self.generators.release(seq.request_id)
+            failed[seq.request_id] = self.output_processor.fail(seq)
+            del self._seqs[seq.request_id]
+        keep = [i for i in range(len(rows)) if i not in bad_rows]
+        healthy = [rows[i] for i in keep]
+        if not healthy:
+            return [], [], failed
+        generators = self.generators.for_rows(
+            [(seq.request_id, seq.sampling_params) for seq in healthy]
+        )
+        index = torch.tensor(keep, dtype=torch.int64, device=logits.device)
+        token_ids = sample(
+            logits[index],
+            build_sampling_metadata([seq.sampling_params for seq in healthy], logits.device.type),
+            generators,
+        ).tolist()
+        return healthy, token_ids, failed
+
     @torch.inference_mode()
     def step(self) -> list[RequestOutput]:
         """Run one scheduling step and return one output per sequence that sampled in it.
@@ -261,6 +301,11 @@ class LLMEngine:
         ``[]``. A finished request is dropped, everything it held released, in the step that
         finishes it. An empty schedule while requests are unfinished is a scheduler bug and
         raises ``EngineError`` instead of looping forever.
+
+        A row of logits with no finite maximum fails only its own request: it is aborted with
+        ``finish_reason == "error"`` and gets an output with ``token_id=None``, and the other
+        rows are sampled as usual. Any other exception propagates and the engine is then not
+        reusable.
         """
         scheduler_output = self.scheduler.schedule()
         if scheduler_output.is_empty:
@@ -275,19 +320,33 @@ class LLMEngine:
         # The runner reads will_sample_this_step() itself, before anything advances.
         result = self.runner.execute(scheduled)
         rows = result.sampling_seqs
+        failed: dict[str, RequestOutput] = {}
+        healthy = rows
         token_ids: list[int] = []
         if rows:
             generators = self.generators.for_rows(
                 [(seq.request_id, seq.sampling_params) for seq in rows]
             )
-            token_ids = sample(result.logits, result.sampling_metadata, generators).tolist()
+            try:
+                token_ids = sample(result.logits, result.sampling_metadata, generators).tolist()
+            except ValueError:
+                # Still before anything advances, so no token is ever appended for a failed row.
+                handled = self._fail_nonfinite_rows(rows, result.logits)
+                if handled is None:
+                    raise
+                healthy, token_ids, failed = handled
 
         for item in scheduled:
-            item.seq.advance_computed()
+            if not item.seq.status.is_finished:  # a failed row was aborted above
+                item.seq.advance_computed()
 
         outputs: list[RequestOutput] = []
-        for seq, token_id in zip(rows, token_ids, strict=True):
-            output = self.output_processor.process(seq, token_id)
+        sampled = dict(zip((seq.request_id for seq in healthy), token_ids, strict=True))
+        for seq in rows:  # one output per sampling row, in row order
+            if seq.request_id in failed:
+                outputs.append(failed[seq.request_id])
+                continue
+            output = self.output_processor.process(seq, sampled[seq.request_id])
             if output.finished:
                 self.scheduler.free_finished(seq)
                 self.generators.release(seq.request_id)

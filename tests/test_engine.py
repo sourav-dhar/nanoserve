@@ -27,25 +27,27 @@ import logging
 import pytest
 import torch
 
-from nanoserve.config import SamplingParams
 from nanoserve.engine import llm_engine
 from nanoserve.engine.llm_engine import EngineError, LLMEngine
-from nanoserve.engine.sequence import RequestOutput
 from nanoserve.scheduler.scheduler import SchedulerOutput
 from tests.engine_helpers import (
+    CHECKPOINT_SEED,
+    POOL_BLOCKS,
     PRINTABLE_ASCII,
+    greedy,
+    greedy_run,
     hf_greedy_ids,
+    run_all,
+    run_request,
     tiny_config,
     write_tiny_engine_checkpoint,
 )
 from tests.tiny_model import load_hf_gemma_reference, load_hf_reference, random_token_ids
 
-CHECKPOINT_SEED = 0
 GATE_PROMPT = random_token_ids(11, seed=10)
 ORACLE_PROMPT_SEED = 122  # prompt i of the oracle tests is random_token_ids(length_i, seed=122 + i)
 SPECIAL_IDS = {0, 1, 9, 11, 12, 13}  # decode to "" (the default special set of the tiny tokenizer)
 TABLE_CHARS = PRINTABLE_ASCII[: ord("z") - ord(" ") + 1]  # space..z
-POOL_BLOCKS = 40
 
 
 @pytest.fixture(scope="module", params=["qwen3", "gemma3"])
@@ -69,34 +71,6 @@ def gate_ckpt(request, tmp_path_factory):
         tie_word_embeddings=False if arch == "gemma3" else None,
     )
     return arch, path
-
-
-def greedy(max_tokens: int, **kwargs) -> SamplingParams:
-    return SamplingParams(temperature=0.0, max_tokens=max_tokens, **kwargs)
-
-
-def run_all(engine: LLMEngine, *, max_steps: int = 200) -> list[list[RequestOutput]]:
-    """Step until nothing is unfinished, returning each step's outputs; fail on the bound."""
-    steps: list[list[RequestOutput]] = []
-    while engine.has_unfinished():
-        assert len(steps) < max_steps, "engine still has unfinished requests"
-        steps.append(engine.step())
-    return steps
-
-
-def run_request(
-    engine: LLMEngine, prompt_ids: list[int], params: SamplingParams, request_id: str = "r"
-) -> list[RequestOutput]:
-    """Run one request alone and return its outputs in order."""
-    engine.add_request(prompt_token_ids=prompt_ids, sampling_params=params, request_id=request_id)
-    return [out for step in run_all(engine) for out in step]
-
-
-def greedy_run(engine: LLMEngine, prompt_ids: list[int], n: int) -> tuple[list[int], list[str]]:
-    """One ``ignore_eos`` greedy run of ``n`` tokens: the ids and the text of each token."""
-    outputs = run_request(engine, prompt_ids, greedy(n, ignore_eos=True), request_id="probe")
-    assert len(outputs) == n
-    return [o.token_id for o in outputs], [o.delta_text for o in outputs]
 
 
 def assert_drained(engine: LLMEngine) -> None:
