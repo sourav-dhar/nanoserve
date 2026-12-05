@@ -85,7 +85,7 @@ def test_headline_sentence_needs_a_pair_and_vllm_row_is_a_placeholder(tmp_path):
     assert "reached" not in out
     row = next(line for line in out.splitlines() if line.startswith("| vLLM |"))
     assert row.count("measure with the harness") == 3
-    assert "S11 (A100, same client)" in row
+    assert row.endswith("| S11 (A100) |")
 
 
 def test_no_point_meets_slo_renders_words(tmp_path):
@@ -297,7 +297,7 @@ def test_the_rendered_sentence_uses_the_ratio_of_the_two_headlines(tmp_path):
     results = _both(tmp_path)
     out = render_results(results)
     assert out.startswith(
-        "nanoserve reached 80.0% of vLLM's output throughput at equal p95 TTFT (≤ 2000 ms) "
+        "nanoserve reached 80.0% of vLLM's output throughput at equal p95 TTFT (both ≤ 2000 ms) "
         "on Test GPU (fixture) / fixture/tiny-model.\n"
     )
 
@@ -310,3 +310,107 @@ def test_an_incomparable_pair_gets_no_sentence(tmp_path):
     out = render_results(load_results(tmp_path))
     assert "reached" not in out
     assert "| vLLM |" in out  # the row is still listed
+
+
+# --- review fixes ---------------------------------------------------------------------------------
+
+
+def _bracket_row(directory: Path, ours: dict) -> str:
+    _write(directory, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(directory))
+    return next(line for line in out.splitlines() if line.startswith("| nanoserve |"))
+
+
+def test_bracket_says_failed_requests_when_the_next_rate_had_failures(tmp_path):
+    ours = _ours()
+    ours["points"][3]["num_failed"] = 2
+    row = _bracket_row(tmp_path, ours)
+    assert "at 4 req/s; inf req/s had failed requests" in row
+    assert "exceeded" not in row
+
+
+def test_bracket_says_exceeded_ttft_when_the_next_rate_had_no_failures(tmp_path):
+    row = _bracket_row(tmp_path, _ours())
+    assert "at 4 req/s; inf req/s exceeded p95 TTFT ≤ 2000 ms" in row
+    assert "failed" not in row
+
+
+def test_rates_and_slo_never_use_exponent_form(tmp_path):
+    ours = _ours()
+    ours["headline"]["throughput_at_slo"]["request_rate"] = 1e6
+    ours["headline"]["throughput_at_slo"]["next_rate"] = 1234567.5
+    ours["slo"]["ttft_ms"] = 1e6
+    row = _bracket_row(tmp_path, ours)
+    assert "at 1000000 req/s; 1234567.5 req/s exceeded p95 TTFT ≤ 1000000 ms" in row
+    assert "e+" not in row
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("slo",), []),
+        (("workload",), "sharegpt"),
+        (("server",), 3),
+        (("headline",), None),
+        (("headline", "throughput_at_slo"), 320.0),
+        (("headline", "peak"), "400"),
+    ],
+)
+def test_a_wrong_type_is_a_results_error_not_a_traceback(tmp_path, path, value):
+    broken = _ours()
+    target = broken
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    _write(tmp_path, "broken.json", broken)
+    with pytest.raises(ResultsError, match=r"broken\.json"):
+        render_results(load_results(tmp_path))
+
+
+def test_stamp_keeps_the_engine_parts_when_env_is_null(tmp_path):
+    ours = _ours()
+    ours["server"]["env"] = None
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(tmp_path))
+    assert "Stamp: dtype torch.bfloat16; num_kv_blocks 256; kv_budget_bytes 1073741824." in out
+
+
+def test_stamp_says_not_reported_when_the_server_gave_nothing(tmp_path):
+    ours = _ours()
+    ours["server"] = {"engine": None, "env": None}
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    assert "Stamp: not reported by the server." in render_results(load_results(tmp_path))
+
+
+def test_summary_text_is_html_escaped(tmp_path):
+    ours = _ours()
+    ours["model_label"] = "org/<b>model</b> & co"
+    _write(tmp_path, "nanoserve_fixture.json", ours)
+    out = render_results(load_results(tmp_path))
+    summary = next(line for line in out.splitlines() if line.startswith("<summary>"))
+    assert "&lt;b&gt;model&lt;/b&gt; &amp; co" in summary
+    assert "<b>" not in summary
+
+
+_ORDER = [
+    ("hardware", _change_hardware),
+    ("workload.workload_sha256", _change_workload),
+    ("slo", _change_slo),
+    ("request", _change_request),
+    ("request rates", _change_rates),
+    ("seed", _change_seed),
+    ("warmup", _change_warmup),
+    ("model_label", _change_label),
+    ("server.engine.dtype", _change_dtype),
+]
+
+
+@pytest.mark.parametrize("index", range(len(_ORDER) - 1))
+def test_the_comparison_order_is_pinned(index):
+    (first, change_first), (_, change_second) = _ORDER[index], _ORDER[index + 1]
+    theirs = _theirs()
+    change_second(theirs)
+    change_first(theirs)
+    ratio, reason = headline_ratio(_ours(), theirs)
+    assert ratio is None
+    assert reason.startswith(first)

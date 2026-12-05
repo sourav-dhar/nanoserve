@@ -15,6 +15,7 @@ measurements.
 
 from __future__ import annotations
 
+import html
 import json
 import math
 from pathlib import Path
@@ -106,6 +107,13 @@ def _check_schema(name: str, data: dict) -> None:
         container = data[outer]
         if not isinstance(container, dict) or inner not in container:
             raise ResultsError(f"{name} is missing key '{outer}.{inner}'")
+    for key in ("slo", "workload", "server"):
+        if not isinstance(data[key], dict):
+            raise ResultsError(f"{name}: {key!r} must be an object")
+    for key in ("throughput_at_slo", "peak"):
+        value = data["headline"][key]
+        if value is not None and not isinstance(value, dict):
+            raise ResultsError(f"{name}: 'headline.{key}' must be an object or null")
     points = data["points"]
     if not isinstance(points, list):
         raise ResultsError(f"{name}: 'points' must be a list")
@@ -147,9 +155,13 @@ def _num(value: Any) -> str:
 
 
 def _setting(value: Any) -> str:
-    """A setting such as a request rate or an SLO limit: ``4`` for 4.0, ``inf`` for infinity."""
+    """A setting such as a request rate or an SLO limit: ``4`` for 4.0, ``inf`` for infinity.
+
+    A whole number prints without a decimal and any other float with ``repr``; neither uses an
+    exponent for the sizes a rate or an SLO takes.
+    """
     if isinstance(value, float) and math.isfinite(value):
-        return f"{value:g}"
+        return str(int(value)) if value.is_integer() else repr(value)
     return _num(value)
 
 
@@ -258,12 +270,23 @@ def _row(cells: list[str]) -> str:
     return "| " + " | ".join(cells) + " |"
 
 
-def _bracket(headline: dict) -> str:
+def _bracket(result: dict, headline: dict) -> str:
+    """The rate of the headline and why the next higher rate did not qualify."""
     rate = _setting(headline.get("request_rate"))
     next_rate = headline.get("next_rate")
     if next_rate is None:
         return f"at {rate} req/s; highest rate swept"
-    return f"at {rate} req/s; {_setting(next_rate)} req/s exceeded the SLO"
+    next_text = _setting(next_rate)
+    failed = any(
+        point.get("request_rate") == next_rate and (point.get("num_failed") or 0) > 0
+        for point in result["points"]
+    )
+    if failed:
+        return f"at {rate} req/s; {next_text} req/s had failed requests"
+    return (
+        f"at {rate} req/s; {next_text} req/s exceeded p95 TTFT ≤ "
+        f"{_setting(result['slo']['ttft_ms'])} ms"
+    )
 
 
 def _summary_row(result: dict) -> str:
@@ -275,7 +298,7 @@ def _summary_row(result: dict) -> str:
     else:
         headline_cells = [
             _cell(_num(at_slo.get("output_throughput"))),
-            _cell(_bracket(at_slo)),
+            _cell(_bracket(result, at_slo)),
             _cell(_num(at_slo.get("ttft_ms_p95"))),
         ]
     peak_cell = _num(None if peak is None else peak.get("output_throughput"))
@@ -307,28 +330,33 @@ def _placeholder_vllm_row() -> str:
             NOT_MEASURED,
             NOT_MEASURED,
             DASH,
-            "S11 (A100, same client)",
+            "S11 (A100)",
         ]
     )
 
 
 def _stamp_line(result: dict) -> str:
     env = _get(result, "server", "env")
-    if not isinstance(env, dict):
+    engine = _get(result, "server", "engine")
+    parts: list[str] = []
+    if isinstance(env, dict):
+        commit = env.get("git_commit")
+        commit_text = DASH if commit is None else str(commit)[:12]
+        if commit is not None and env.get("git_dirty") is True:
+            commit_text += " (dirty)"
+        parts += [
+            f"device {_num(env.get('gpu_name') or env.get('chip'))}",
+            f"torch {_num(env.get('torch'))}",
+            f"nanoserve commit {commit_text}",
+        ]
+    if isinstance(engine, dict):
+        parts += [
+            f"dtype {_num(engine.get('dtype'))}",
+            f"num_kv_blocks {_num(engine.get('num_kv_blocks'))}",
+            f"kv_budget_bytes {_num(engine.get('kv_budget_bytes'))}",
+        ]
+    if not parts:
         return "Stamp: not reported by the server."
-    commit = env.get("git_commit")
-    commit_text = DASH if commit is None else str(commit)[:12]
-    if commit is not None and env.get("git_dirty") is True:
-        commit_text += " (dirty)"
-    device = env.get("gpu_name") or env.get("chip")
-    parts = [
-        f"device {_num(device)}",
-        f"torch {_num(env.get('torch'))}",
-        f"nanoserve commit {commit_text}",
-        f"dtype {_num(_get(result, 'server', 'engine', 'dtype'))}",
-        f"num_kv_blocks {_num(_get(result, 'server', 'engine', 'num_kv_blocks'))}",
-        f"kv_budget_bytes {_num(_get(result, 'server', 'engine', 'kv_budget_bytes'))}",
-    ]
     return _text("Stamp: " + "; ".join(parts) + ".")
 
 
@@ -361,7 +389,7 @@ def _details(result: dict) -> str:
     )
     lines = [
         "<details>",
-        f"<summary>{title}: sweep</summary>",
+        f"<summary>{html.escape(title)}: sweep</summary>",
         "",
         _text(
             f"Run: seed {_setting(result['seed'])}, warmup {_setting(result['warmup'])}, "
@@ -401,7 +429,7 @@ def _sentences(results: list[dict]) -> list[str]:
             out.append(
                 _text(
                     f"nanoserve reached {ratio * 100:.1f}% of vLLM's output throughput at equal "
-                    f"p95 TTFT (≤ {limit} ms) on {ours['hardware']} / {ours['model_label']}."
+                    f"p95 TTFT (both ≤ {limit} ms) on {ours['hardware']} / {ours['model_label']}."
                 )
             )
     return out

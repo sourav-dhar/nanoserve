@@ -203,7 +203,7 @@
   "server": {
     "engine": {
       "device": "cuda",
-      "dtype": "bfloat16",
+      "dtype": "torch.bfloat16",
       "kv_budget_bytes": 1073741824,
       "model": "fixture/tiny-model",
       "num_kv_blocks": 256
