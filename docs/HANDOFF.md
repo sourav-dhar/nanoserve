@@ -717,6 +717,14 @@ S08 blocks (which are not headings of their own):
     updated to say so). Only `list_models` changed: the submit routes already failed through
     `submit`. Test: `test_models_503_when_engine_dead_or_stopped`, RED first (200 where 503 was
     expected); mutant: remove the `is_alive` check, the test fails and nothing else does.
+  - The Hub-id default of `make smoke` (`MODEL_ID` unset, so `Qwen/Qwen3-0.6B`) was run by hand on
+    the Apple M6 (MPS, the real model): exit 0, `SMOKE OK`, 9 s wall. The download step
+    (`scripts/download_model.py --model Qwen/Qwen3-0.6B`) fetched nothing: `./models/Qwen__Qwen3-0.6B`
+    already held the weights, `snapshot_download` checked the 7 files against the Hub in under a
+    second (the 1.5 GB `model.safetensors` kept its mtime and size), so it needed the network for
+    metadata only. Offline generation, the server (served id `Qwen/Qwen3-0.6B`) and `check models
+    --served` all passed, and nothing was left listening on port 8000. A first run on a machine
+    without the weights would download about 1.5 GB (not measured here). No code change.
 
 ## Design row to GitHub issue
 
@@ -2418,7 +2426,8 @@ Examples and scripts (S08):
   its children, listed before the first signal). Eight steps; prints `SMOKE OK` only when all
   pass; on a failure after the server started it prints the tail of the server log; an EXIT trap
   stops the server on every path (a SIGTERM or SIGHUP sent to the script alone is tested).
-  The Hub-id default path (download, then `LLM(hub id)`) was not run by hand.
+  The Hub-id default path (download, then `LLM(hub id)`) was not run by hand in S08 (run later on
+  `fix/s08-follow-ups`, where it passes; see "S08 follow-ups").
 - `scripts/smoke_check.py`: `check_models(body, served)`, `check_completion(body)`,
   `check_chat(body)`, `check_stream(sse_text, *, chat=False)`, `check_oversize(status, body)`,
   `SmokeCheckError(AssertionError)`, and `main(argv=None) -> int` with the subcommands `models FILE
@@ -2745,7 +2754,8 @@ Scripts and test helpers from S02 and S03:
     `structured_outputs` is named twice in its 400 message (the table and the prefix both match);
     the `chat=` argument of the 400 handler has no HTTP test that asserts `param` for a chat-only
     field; one no-op line at `tests/test_server.py:638`; the plan's default `make smoke` path
-    (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand, while the
+    (download the Hub id into `./models`, then `LLM(hub id)`) was not run by hand in S08 (it passes
+    on `fix/s08-follow-ups`), while the
     `MODEL_ID=<directory>` form was; the closed-loop test (`run_until_complete` in `to_thread`) has
     no timeout of its own (Task 3 minor 12); when a client sends non-empty `chat_template_kwargs`,
     any `TypeError` from the template call, including a template bug unrelated to the kwargs,
@@ -3244,7 +3254,7 @@ New to-dos from S08, by session:
      `test_health_503_when_engine_dead` (found in the PR #53 review, not done in S08).
    - `tests/test_server_disconnect.py` keeps its own `P11`, `P5`, `COMPLETIONS`, and `comp`.
    - The optional offline Hub-id smoke test was skipped (Task 12a); the Hub-id default of `make
-     smoke` was not run by hand (risk 26).
+     smoke` was not run by hand in S08 (risk 26; run on `fix/s08-follow-ups`, it passes).
 8. The S07 to-dos for S09 and S10 that S08 did not touch stay as they are (see "New to-dos from
    S07"); S06 to-do 6 (measure the preempt and re-admit waste, risk 12) is S09's.
 
