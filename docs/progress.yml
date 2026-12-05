@@ -32,8 +32,8 @@ milestones:
         prs: [46, 47, 48]
       - id: S07
         title: Engine step loop and golden regression
-        status: in_progress
-        prs: [49]
+        status: done
+        prs: [49, 50]
       - id: S08
         title: OpenAI-compatible server, examples, smoke test, first demo
         status: todo
