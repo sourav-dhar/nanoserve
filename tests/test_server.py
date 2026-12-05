@@ -808,7 +808,8 @@ async def test_models_503_when_engine_dead_or_stopped(ckpt):
         assert not h.async_engine.is_alive
         resp = await within(10, h.client.get("/v1/models"))
         assert resp.status_code == 503, resp.text
-        assert error_of(resp)["code"] == "engine_unavailable"
+        error = error_of(resp)
+        assert error["type"] == "server_error" and error["code"] == "engine_unavailable"
 
 
 async def test_engine_failure_mid_stream_ends_with_error_event(ckpt):
