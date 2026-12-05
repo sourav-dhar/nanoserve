@@ -14,7 +14,6 @@ The sections are ``progress``, ``results``, and ``stack``.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import sys
 from itertools import pairwise
@@ -23,6 +22,12 @@ from typing import Any
 from urllib.parse import quote
 
 import yaml
+
+# ``bench.report`` lives in the repository root, so a run as ``python scripts/readme_sync.py``
+# (where only ``scripts/`` is on the path) puts the root on the path, as make_tiny_checkpoint.py does.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 REPO = "sourav-dhar/nanoserve"
 SECTIONS = ("progress", "results", "stack")
@@ -199,29 +204,14 @@ def render_stack(progress: dict[str, Any]) -> str:
 
 
 def render_results(results_dir: Path) -> str:
-    files = sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []
-    if not files:
-        todo = "measure with the harness"
-        source = "`make bench` (arrives with the benchmark harness)"
-        rows = [
-            "| Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |",
-            "|---|---|---|---|---|",
-            f"| nanoserve | any | {todo} | {todo} | {source} |",
-            f"| vLLM | same GPU, same model | {todo} | {todo} | {source} |",
-        ]
-        return "\n".join(rows)
-    # The benchmark session extends this renderer; list what exists until then.
-    rows = ["| Result file | Engine | Model |", "|---|---|---|"]
-    for path in files:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
-            raise SourceError(f"{path.name} is not readable JSON ({err})") from err
-        if not isinstance(data, dict):
-            raise SourceError(f"{path.name} must contain a JSON object")
-        engine, model = _cell(data.get("engine", "?")), _cell(data.get("model", "?"))
-        rows.append(f"| `{_cell(path.name)}` | {engine} | {model} |")
-    return "\n".join(rows)
+    """The results section: ``bench.report`` renders every results JSON of ``results_dir``."""
+    from bench.report import ResultsError, load_results
+    from bench.report import render_results as render_report
+
+    try:
+        return render_report(load_results(results_dir))
+    except ResultsError as err:
+        raise SourceError(str(err)) from err
 
 
 def build_sources(progress: dict[str, Any], results_dir: Path) -> dict[str, str]:
@@ -261,7 +251,7 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="exit 1 if the README is stale")
     args = parser.parse_args(argv)
 
-    root = root or Path(__file__).resolve().parents[1]
+    root = root or ROOT
     readme_path = root / "README.md"
     try:
         current = _read(readme_path, "README.md")

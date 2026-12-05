@@ -130,8 +130,8 @@ from a run of the harness on its stated hardware.
 <!-- BEGIN:results -->
 | Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |
 |---|---|---|---|---|
-| nanoserve | any | measure with the harness | measure with the harness | `make bench` (arrives with the benchmark harness) |
-| vLLM | same GPU, same model | measure with the harness | measure with the harness | `make bench` (arrives with the benchmark harness) |
+| nanoserve | any | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
+| vLLM | same GPU, same model | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
 <!-- END:results -->
 
 ## Serve it

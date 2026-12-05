@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -282,9 +283,58 @@ def test_results_json_must_parse(tmp_path, capsys):
     assert "a.json is not readable JSON" in capsys.readouterr().err
 
 
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "bench"
+
+
+def _fixture_results(directory, **changes):
+    """Write the schema-1 nanoserve fixture into ``directory`` with top-level fields changed."""
+    data = json.loads((FIXTURE_DIR / "nanoserve_fixture.json").read_text(encoding="utf-8"))
+    data.update(changes)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "a.json").write_text(json.dumps(data), encoding="utf-8")
+
+
 def test_results_cells_escape_pipes(tmp_path):
-    (tmp_path / "a.json").write_text('{"engine": "x|y", "model": "m"}', encoding="utf-8")
-    assert "| `a.json` | x\\|y | m |" in readme_sync.render_results(tmp_path)
+    _fixture_results(tmp_path, hardware="GPU|X")
+    out = readme_sync.render_results(tmp_path)
+    row = next(line for line in out.splitlines() if line.startswith("| nanoserve |"))
+    assert "| nanoserve | GPU\\|X |" in row
+    assert "GPU|X" not in row
+
+
+def test_results_section_uses_bench_report(tmp_path):
+    from bench.report import load_results, render_results
+
+    _fixture_results(tmp_path)
+    expected = render_results(load_results(tmp_path))
+    assert readme_sync.render_results(tmp_path).strip("\n") == expected.strip("\n")
+    assert "Test GPU (fixture)" in expected
+
+
+def test_no_results_keeps_placeholder(tmp_path):
+    out = readme_sync.render_results(tmp_path)
+    assert out.splitlines() == [
+        "| Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |",
+        "|---|---|---|---|---|",
+        (
+            "| nanoserve | any | measure with the harness | measure with the harness "
+            "| `make bench` (see Benchmark it) |"
+        ),
+        (
+            "| vLLM | same GPU, same model | measure with the harness | measure with the harness "
+            "| `make bench` (see Benchmark it) |"
+        ),
+    ]
+
+
+def test_bad_results_schema_exits_2_naming_the_file(tmp_path, capsys):
+    _project(tmp_path, GOOD_STACK)
+    (tmp_path / "bench/results").mkdir(parents=True)
+    (tmp_path / "bench/results/a.json").write_text('{"engine": "x"}', encoding="utf-8")
+    assert main(["--check"], root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "a.json" in err and "schema_version" in err
+    assert len(err.strip().splitlines()) == 1
 
 
 def test_marker_like_source_is_rejected_and_readme_untouched(tmp_path, capsys):
@@ -403,7 +453,6 @@ def test_newline_in_a_value_exits_2(tmp_path, capsys, progress_text):
 
 def test_newline_in_results_cell_exits_2(tmp_path, capsys):
     _project(tmp_path, GOOD_STACK)
-    (tmp_path / "bench/results").mkdir(parents=True)
-    (tmp_path / "bench/results/a.json").write_text('{"engine": "x\\ny"}', encoding="utf-8")
+    _fixture_results(tmp_path / "bench/results", model_label="x\ny")
     assert main(["--check"], root=tmp_path) == 2
     assert "single line" in capsys.readouterr().err
