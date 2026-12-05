@@ -1,7 +1,11 @@
-import pytest
-from transformers import AutoTokenizer
+import inspect
 
-from nanoserve.tokenizer import Tokenizer
+import numpy as np
+import pytest
+import torch
+from transformers import AutoTokenizer, PreTrainedTokenizerBase
+
+from nanoserve.tokenizer import RESERVED_TEMPLATE_KWARGS, Tokenizer
 from tests.tiny_tokenizer import (
     build_metaspace_tokenizer,
     build_tiny_tokenizer,
@@ -86,24 +90,80 @@ def test_template_kwargs_reach_the_template(tmp_path):
     assert tok.apply_chat_template(messages) == plain
 
 
-@pytest.mark.parametrize("key", ["tokenize", "return_dict", "add_generation_prompt", "messages"])
-def test_reserved_template_kwargs_raise(tmp_path, key):
-    tok = Tokenizer(str(use_kwarg_chat_template(build_tiny_tokenizer(tmp_path))))
+def test_reserved_template_kwargs_match_the_hf_signature():
+    params = inspect.signature(PreTrainedTokenizerBase.apply_chat_template).parameters
+    named = {
+        name
+        for name, p in params.items()
+        if name != "self" and p.kind is not inspect.Parameter.VAR_KEYWORD
+    }
+    # `messages` is our own name for HF's `conversation`
+    assert RESERVED_TEMPLATE_KWARGS == named | {"messages"}, (
+        "transformers changed the parameters of apply_chat_template; review "
+        f"RESERVED_TEMPLATE_KWARGS: new {sorted(named - RESERVED_TEMPLATE_KWARGS)}, "
+        f"gone {sorted(RESERVED_TEMPLATE_KWARGS - named - {'messages'})}"
+    )
+
+
+@pytest.fixture
+def kwarg_tok(tmp_path):
+    return Tokenizer(str(use_kwarg_chat_template(build_tiny_tokenizer(tmp_path))))
+
+
+@pytest.mark.parametrize("key", sorted(RESERVED_TEMPLATE_KWARGS))
+def test_reserved_template_kwargs_raise(kwarg_tok, key):
     calls = []
-    real = tok.hf.apply_chat_template
-    tok.hf.apply_chat_template = lambda *a, **k: calls.append(1) or real(*a, **k)
-    with pytest.raises(ValueError, match=key):
-        tok.apply_chat_template(
-            [{"role": "user", "content": "hi"}], chat_template_kwargs={key: False}
+    real = kwarg_tok.hf.apply_chat_template
+    kwarg_tok.hf.apply_chat_template = lambda *a, **k: calls.append(1) or real(*a, **k)
+    with pytest.raises(ValueError, match=rf"may not set .*\b{key}\b"):
+        kwarg_tok.apply_chat_template(
+            [{"role": "user", "content": "hi"}], chat_template_kwargs={key: 1}
         )
-    assert calls == []  # rejected before the template ran
+    assert calls == []  # rejected before the HF call
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"return_tensors": "pt"},
+        {"padding": "max_length", "max_length": 30},
+        {"truncation": True, "max_length": 2},
+        {"chat_template": "hello"},
+        {"conversation": []},
+        {"documents": 5},
+        {"tokenizer_kwargs": 5},
+        {"max_length": "x", "truncation": True},
+    ],
+)
+def test_hf_call_parameters_never_reach_the_hf_call(kwarg_tok, kwargs):
+    with pytest.raises(ValueError, match="may not set"):
+        kwarg_tok.apply_chat_template(
+            [{"role": "user", "content": "hi"}], chat_template_kwargs=kwargs
+        )
+
+
+def test_template_kwargs_keys_must_be_strings(kwarg_tok):
+    with pytest.raises(ValueError, match="keys must be strings, got int"):
+        kwarg_tok.apply_chat_template(
+            [{"role": "user", "content": "hi"}], chat_template_kwargs={1: "x"}
+        )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [torch.tensor([[1, 2]]), np.array([1, 2]), ["a", "b"], [True], [1.5], (1, 2)],
+    ids=["tensor", "ndarray", "list-of-str", "list-of-bool", "list-of-float", "tuple"],
+)
+def test_a_result_that_is_not_a_list_of_ints_raises(kwarg_tok, bad):
+    kwarg_tok.hf.apply_chat_template = lambda *a, **k: bad
+    with pytest.raises(ValueError, match="did not produce a list of token ids"):
+        kwarg_tok.apply_chat_template([{"role": "user", "content": "hi"}])
 
 
 @pytest.mark.parametrize("bad", [[("enable_thinking", False)], "enable_thinking", 3])
-def test_template_kwargs_must_be_a_dict(tmp_path, bad):
-    tok = Tokenizer(str(use_kwarg_chat_template(build_tiny_tokenizer(tmp_path))))
-    with pytest.raises(ValueError, match="chat_template_kwargs"):
-        tok.apply_chat_template([{"role": "user", "content": "hi"}], chat_template_kwargs=bad)
+def test_template_kwargs_must_be_a_dict(kwarg_tok, bad):
+    with pytest.raises(ValueError, match="must be a dict or None"):
+        kwarg_tok.apply_chat_template([{"role": "user", "content": "hi"}], chat_template_kwargs=bad)
 
 
 def test_apply_chat_template_without_a_template_raises_value_error(tmp_path):

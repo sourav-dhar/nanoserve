@@ -335,10 +335,15 @@ def test_llm_chat_rejects_bad_template_kwargs_before_queuing(tmp_path):
     chats = [[{"role": "user", "content": "hello there"}]] * 2
     queued = []
     llm.engine.add_request = lambda **kwargs: queued.append(kwargs)
-    for bad in ({"add_generation_prompt": False}, ["enable_thinking"]):
-        with pytest.raises(ValueError, match="chat_template_kwargs|add_generation_prompt"):
-            llm.chat(chats, greedy(4), chat_template_kwargs=bad)
-    with pytest.raises(ValueError, match="messages"):  # checked even when no chat would use it
+    with pytest.raises(ValueError, match="may not set add_generation_prompt"):
+        llm.chat(chats, greedy(4), chat_template_kwargs={"add_generation_prompt": False})
+    with pytest.raises(ValueError, match="may not set return_tensors"):
+        llm.chat(chats, greedy(4), chat_template_kwargs={"return_tensors": "pt"})
+    with pytest.raises(ValueError, match="must be a dict or None"):
+        llm.chat(chats, greedy(4), chat_template_kwargs=["enable_thinking"])
+    with pytest.raises(
+        ValueError, match="may not set messages"
+    ):  # checked even when no chat would use it
         llm.chat([], greedy(4), chat_template_kwargs={"messages": []})
     assert queued == []
     assert_clean(llm.engine)

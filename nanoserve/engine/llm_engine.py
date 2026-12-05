@@ -450,8 +450,8 @@ class LLM:
         passed to the engine as they are (no second BOS). ``chat_template_kwargs`` (for example
         ``{"enable_thinking": False}``) goes to the template for every chat of the batch. A
         tokenizer without a chat template, or a ``chat_template_kwargs`` that is not a dict or
-        names a reserved key (``tokenize``, ``return_dict``, ``add_generation_prompt``,
-        ``messages``), raises ``ValueError`` before anything is queued.
+        has a non-string key or names a reserved key (``nanoserve.tokenizer.RESERVED_TEMPLATE_KWARGS``),
+        raises ``ValueError`` before anything is queued.
         """
         params = self._params_per_prompt(len(messages_list), sampling_params)
         tokenizer = self.engine.tokenizer
