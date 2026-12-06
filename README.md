@@ -85,7 +85,7 @@ flowchart LR
 | S06 | Scheduler and sampler | ✅ done | [#46](https://github.com/sourav-dhar/nanoserve/pull/46), [#47](https://github.com/sourav-dhar/nanoserve/pull/47), [#48](https://github.com/sourav-dhar/nanoserve/pull/48) |
 | S07 | Engine step loop and golden regression | ✅ done | [#49](https://github.com/sourav-dhar/nanoserve/pull/49), [#50](https://github.com/sourav-dhar/nanoserve/pull/50) |
 | S08 | OpenAI-compatible server, examples, smoke test, first demo | ✅ done | [#51](https://github.com/sourav-dhar/nanoserve/pull/51), [#52](https://github.com/sourav-dhar/nanoserve/pull/52), [#53](https://github.com/sourav-dhar/nanoserve/pull/53), [#55](https://github.com/sourav-dhar/nanoserve/pull/55) |
-| S09 | Benchmark harness and Mac MPS benchmark row | 🚧 in progress | — |
+| S09 | Benchmark harness and Mac MPS benchmark row | ✅ done | [#56](https://github.com/sourav-dhar/nanoserve/pull/56), [#57](https://github.com/sourav-dhar/nanoserve/pull/57) |
 | S10 | CUDA path, Triton decode kernel, Kaggle runner | ⏳ todo | — |
 | S11 | Container, Modal runner, A100 baseline | ⏳ todo | — |
 | S12 | Docs, figures, explainer media, tag v0.1.0 | ⏳ todo | — |
@@ -123,15 +123,35 @@ flowchart LR
 
 ## Results
 
-No benchmark has been run yet, so this table holds no numbers. The headline comparison is
-throughput at equal p95 TTFT against vLLM on the same GPU and model; each cell is filled in only
-from a run of the harness on its stated hardware.
+Each row comes from a committed run of the harness on its stated hardware; the vLLM row waits for
+S11 (A100). The headline comparison is throughput at equal p95 TTFT against vLLM on the same GPU
+and model.
 
 <!-- BEGIN:results -->
-| Engine | Hardware | Throughput (tok/s) | p95 TTFT (ms) | Source |
-|---|---|---|---|---|
-| nanoserve | any | measure with the harness | measure with the harness | `make bench` (see Benchmark it) |
-| vLLM | same GPU, same model | measure with the harness | measure with the harness | S11 (A100) |
+| Engine | Hardware | Model | Workload | Throughput at p95 TTFT ≤ SLO (tok/s) | at rate (req/s) | p95 TTFT (ms) | Peak (tok/s) | KV blocks | Source |
+|---|---|---|---|---|---|---|---|---|---|
+| nanoserve | Apple M6 (MPS) | Qwen/Qwen3-0.6B | sharegpt, 100 requests per point | 35.2 | at 0.2 req/s; inf req/s had failed requests | 253.7 | 35.2 | 1053 | [nanoserve__apple-m6-mps__qwen-qwen3-0-6b__sharegpt.json](bench/results/nanoserve__apple-m6-mps__qwen-qwen3-0-6b__sharegpt.json) |
+| vLLM | — | — | — | measure with the harness | — | measure with the harness | measure with the harness | — | S11 (A100) |
+
+<details>
+<summary>nanoserve, Apple M6 (MPS), Qwen/Qwen3-0.6B: sweep</summary>
+
+Run: seed 0, warmup 4, 100 requests per point, rates 0.05, 0.1, 0.2, inf req/s.
+
+SLO: p95 TTFT ≤ 2000 ms; goodput counts requests with TTFT ≤ 2000 ms and TPOT ≤ 200 ms.
+
+Stamp: device mps; chip Apple M6; torch 2.15.0; nanoserve commit 642c9c4ecafd; dtype torch.bfloat16; num_kv_blocks 1053; kv_budget_bytes 2147483648.
+
+| Rate (req/s) | OK / total | Output (tok/s) | TTFT p50 (ms) | TTFT p95 (ms) | TPOT p50 (ms) | TPOT p95 (ms) | Goodput (req/s) | KV pool used, max (%) | KV slot utilisation, max (%) | Preemptions | Discarded tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.05 | 100 / 100 | 8.8 | 194.7 | 1366.5 | 35.3 | 137.0 | 0.041 | 11.3 | 100.0 | 0 | 0 |
+| 0.1 | 100 / 100 | 19.6 | 106.7 | 471.6 | 28.5 | 50.9 | 0.083 | 10.7 | 100.0 | 0 | 0 |
+| 0.2 | 100 / 100 | 35.2 | 81.4 | 253.7 | 32.7 | 57.8 | 0.165 | 12.3 | 100.0 | 0 | 0 |
+| inf | 43 / 100 | 3.0 | 9934.5 | 64857.1 | 5106.6 | 5596.6 | 0.000 | 100.0 | 98.8 | 4 | 883 |
+
+Failures: inf req/s: timeout ×57
+
+</details>
 <!-- END:results -->
 
 ## Benchmark it
@@ -206,8 +226,11 @@ shown under "Serve it") and `MODEL_LABEL` to `Qwen/Qwen3-0.6B`. `BENCH_ARGS` pas
 downloads the ShareGPT file:
 
 ```bash
-make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf"
+make bench BENCH_ARGS="--num-requests 100 --rates 0.05,0.1,0.2,inf"
 ```
+
+That is the command behind the Apple M6 row. Pick rates around your machine's capacity: on the M6,
+1 req/s already saturated the engine in a pilot run.
 
 The other options, such as `--seed`, `--warmup`, `--slo-ttft-ms`, `--slo-tpot-ms`,
 `--request-timeout` (600 s by default) and `--overwrite`, are listed by

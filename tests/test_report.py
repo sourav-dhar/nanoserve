@@ -53,6 +53,15 @@ def test_render_matches_expected_markdown():
     assert render_results(load_results(FIXTURES)) == expected
 
 
+def test_goodput_shows_three_decimals(tmp_path):
+    """Goodput is a rate in req/s, often below 1: 0.041 must not read as 0.0."""
+    data = _ours()
+    data["points"][0]["goodput"] = 0.041
+    _write(tmp_path, "nanoserve_fixture.json", data)
+    out = render_results(load_results(tmp_path))
+    assert "| 10.0 | 12.0 | 0.041 | 12.5 |" in out
+
+
 def test_render_is_byte_identical_twice():
     first = render_results(load_results(FIXTURES))
     second = render_results(load_results(FIXTURES))

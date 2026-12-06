@@ -16,6 +16,7 @@ import math
 import os
 import pathlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -464,6 +465,12 @@ FAKE_SERVER = textwrap.dedent(
         json.dump({"server": os.getpid(), "grandchild": grandchild.pid}, handle)
     if os.environ.get("FAKE_IGNORE_TERM"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    else:
+        def shut_down(signum, frame):
+            print("fake server shutting down", flush=True)
+            sys.exit(0)
+
+        signal.signal(signal.SIGTERM, shut_down)
     print("fake server up on " + os.environ["PORT"], flush=True)
 
     class Handler(BaseHTTPRequestHandler):
@@ -788,7 +795,13 @@ DRIVER = textwrap.dedent(
 
     async def hang(*args, **kwargs):
         print("SWEEP STARTED", flush=True)
-        await asyncio.sleep(600)
+        try:
+            await asyncio.sleep(600)
+        except asyncio.CancelledError:
+            if os.environ.get("DRIVER_SLOW_CANCEL"):
+                # cancelling a real sweep takes a while (open requests, the HTTP client)
+                await asyncio.sleep(float(os.environ["DRIVER_SLOW_CANCEL"]))
+            raise
 
     run_ours.run_sweep = hang
     sys.exit(run_ours.main(sys.argv[2:]))
@@ -894,6 +907,117 @@ def test_a_second_signal_during_teardown_still_kills_the_server(tmp_path, signal
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
         proc.wait()
+
+
+def _start_driver(tmp_path, argv_prefix, env_extra=None):
+    """Start the driver in its own session; returns ``(proc, out_path, pidfile)`` once the sweep runs."""
+    (tmp_path / "fake_server.py").write_text(FAKE_SERVER)
+    (tmp_path / "driver.py").write_text(DRIVER)
+    pidfile = tmp_path / "pids.json"
+    env = {
+        **os.environ,
+        "FAKE_PIDFILE": str(pidfile),
+        "DRIVER_KILL_GRACE": "3",
+        "DRIVER_SLOW_CANCEL": "1",
+        **(env_extra or {}),
+    }
+    out_path = tmp_path / "driver.out"
+    with open(out_path, "w") as stdout:
+        proc = subprocess.Popen(
+            [
+                *argv_prefix,
+                str(tmp_path / "driver.py"),
+                str(tmp_path / "fake_server.py"),
+                *cli(tmp_path, "--serve", "m"),
+            ],
+            cwd=ROOT,
+            env=env,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    deadline = time.monotonic() + 120
+    while "SWEEP STARTED" not in out_path.read_text():
+        assert proc.poll() is None and time.monotonic() < deadline, out_path.read_text()
+        time.sleep(0.1)
+    return proc, out_path, pidfile
+
+
+def _kill_leftovers(proc, pidfile):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    if pidfile.exists():
+        for pid in json.loads(pidfile.read_text()).values():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+    proc.wait()
+
+
+def _assert_server_stopped(tmp_path, pidfile, out_path, what):
+    pids = json.loads(pidfile.read_text())
+    assert wait_gone(pids["server"]), f"{what} left the server running"
+    assert wait_gone(pids["grandchild"]), f"{what} left the server's child running"
+    server_log = (tmp_path / "server.log").read_text()
+    assert "fake server shutting down" in server_log, server_log
+    assert "Traceback" not in out_path.read_text(), out_path.read_text()
+
+
+@pytest.mark.parametrize("sig", run_ours.STOP_SIGNALS)
+def test_the_first_stop_signal_makes_every_stop_signal_ignored_before_it_unwinds(sig):
+    """So a second signal cannot interrupt the unwind into the server teardown."""
+    saved = {s: signal.getsignal(s) for s in run_ours.STOP_SIGNALS}
+    try:
+        for s in run_ours.STOP_SIGNALS:
+            signal.signal(s, run_ours._on_signal)
+        with pytest.raises(SystemExit) as raised:
+            run_ours._on_signal(sig, None)
+        assert raised.value.code == 128 + sig
+        assert {s: signal.getsignal(s) for s in run_ours.STOP_SIGNALS} == dict.fromkeys(
+            run_ours.STOP_SIGNALS, signal.SIG_IGN
+        )
+    finally:
+        for s, handler in saved.items():
+            signal.signal(s, handler)
+
+
+@pytest.mark.parametrize(
+    "sig,code",
+    [(signal.SIGTERM, 128 + signal.SIGTERM), (signal.SIGINT, 128 + signal.SIGINT)],
+    ids=["term-term", "int-int"],
+)
+def test_two_back_to_back_stop_signals_still_stop_the_server(tmp_path, sig, code):
+    """The second signal lands while the first one's exit is unwinding; teardown must still run."""
+    proc, out_path, pidfile = _start_driver(tmp_path, [sys.executable])
+    try:
+        proc.send_signal(sig)
+        time.sleep(0.05)  # two instant signals would merge into one; this lands in the unwind
+        proc.send_signal(sig)
+        assert proc.wait(timeout=30) == code
+        _assert_server_stopped(tmp_path, pidfile, out_path, f"two {sig.name}")
+    finally:
+        _kill_leftovers(proc, pidfile)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT], ids=["term", "int"])
+def test_a_signal_to_uv_run_and_its_python_child_at_once_stops_the_server(tmp_path, sig):
+    """What ``pkill -f`` (or Ctrl-C) does: ``uv run`` and python get the signal together."""
+    proc, out_path, pidfile = _start_driver(tmp_path, ["uv", "run", "--no-sync", "python"])
+    try:
+        children = subprocess.run(
+            ["pgrep", "-P", str(proc.pid)], capture_output=True, text=True, check=False
+        ).stdout.split()
+        assert children, "uv run has no child process"
+        os.kill(proc.pid, sig)
+        for child in children:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(child), sig)
+        proc.wait(timeout=30)
+        _assert_server_stopped(tmp_path, pidfile, out_path, f"{sig.name} to uv and python")
+    finally:
+        _kill_leftovers(proc, pidfile)
 
 
 def test_a_server_that_died_mid_sweep_does_not_hide_the_real_error(
