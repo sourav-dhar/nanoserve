@@ -1,31 +1,40 @@
 # Handoff
 
-State as of 2026-12-05: S01 to S08 are done and merged. Next is S09.
+State as of 2026-12-06: S01 to S09 are done. S09 is PR #56 (the harness, merged) and this PR
+(the measured Apple M6 row and this close-out; its merge waits for Sourav). Next is S10.
 
 Starting a session? Read `## Next session` first.
 
-Contents. The line numbers are valid at the commit that last touched this list (the S08
-follow-ups change's last commit); they go stale on the next edit. The `##` sections and the main
-S08 blocks (which are not headings of their own):
+Contents. The line numbers are valid at the commit that last touched this list (the S09
+close-out commit); they go stale on the next edit. The `##` sections and the main S08 and S09
+blocks (which are not headings of their own):
 
-- line   30: State
-- line   59: State: what merged in S08, open issues, CI, test counts
-- line  474: State: S08 evidence (mutants per task, probes, flaky CI test, CI times)
-- line  740: Design row to GitHub issue
-- line  764: Decisions
-- line 1407: Decisions: S08 plan rulings D1 to D13
-- line 1530: Decisions: S08 session (Sourav's instructions, rulings R1 to R11, reviews)
-- line 1687: Interfaces now frozen for S09 to S11
-- line 2253: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
-- line 2302: Interfaces: S08 HTTP contract (routes, streaming, errors)
-- line 2409: Interfaces: S08 examples, smoke script, Makefile
-- line 2459: Interfaces: test helpers
-- line 2583: Interfaces: test-run commands
-- line 2636: Known risks and to-dos
-- line 2699: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
-- line 3191: New to-dos from S08, by session
-- line 3274: Earlier to-dos that S08 resolved
-- line 3298: Next session (S09)
+- line   39: State
+- line   68: State: what merged in S08
+- line   79: State: what merged in S09, open issues, CI, test counts
+- line  536: State: S08 evidence (mutants per task, probes, flaky CI test, CI times)
+- line  729: State: S09 evidence (the Apple M6 row, pilot, orphan incident, vLLM sampler)
+- line  961: Design row to GitHub issue
+- line  988: Decisions
+- line 1631: Decisions: S08 plan rulings D1 to D13
+- line 1754: Decisions: S08 session (Sourav's instructions, rulings R1 to R11, reviews)
+- line 1911: Decisions: S09 plan rulings D1 to D15
+- line 1956: Decisions: S09 session (Sourav's instructions, rulings, reviews)
+- line 2065: Interfaces now frozen for S10 to S11
+- line 2635: Interfaces: S08 async engine (AsyncEngine, RequestGroup)
+- line 2684: Interfaces: S08 HTTP contract (routes, streaming, errors)
+- line 2791: Interfaces: S08 examples, smoke script, Makefile
+- line 2841: Interfaces: S09 /health, engine stats, env stamp, bench package, results JSON
+- line 2972: Interfaces: test helpers
+- line 3096: Interfaces: test-run commands
+- line 3154: Known risks and to-dos
+- line 3219: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
+- line 3301: Risks 27 to 35 (new in S09; 27 is the batch scaling)
+- line 3779: New to-dos from S08, by session
+- line 3862: Earlier to-dos that S08 resolved
+- line 3886: New to-dos from S09, by session
+- line 3950: Earlier to-dos that S09 resolved
+- line 3972: Next session (S10)
 
 ## State
 
@@ -67,14 +76,49 @@ S08 blocks (which are not headings of their own):
   the two squash commits (`git diff --shortstat` against their parents, measured for this
   close-out): PR #51 25 files, 5786 insertions and 70 deletions; PR #52 14 files, 2418
   insertions and 3 deletions.
-- Open issues after S08: #13 to #33 (21 open; #1 to #12 are closed). The next one is #13
-  "[S09] Benchmark harness" (milestone v0.1-baseline; see "Next session").
+- S09 merged as PR #56 (squash commit `642c9c4`, "feat: benchmark harness, /health KV and env stamp
+  (S09, #13) (#56)", merged 2026-12-05T18:31:38Z after Sourav's "yes approved"; the PR text said
+  `Refs #13`, so #13 stayed open). `gh pr view 56` reports 38 files, 7271 additions and 70
+  deletions. It added `bench/` (the client side, which never imports torch: `workloads/sharegpt.py`,
+  `harness.py`, `metrics.py`, `sweep.py`, `run_ours.py`, `report.py`), the `/health` body with `kv`,
+  `engine` and `env`, `EngineStats` with `LLMEngine.stats()`, `AsyncEngine.stats` and `engine_info`,
+  `SchedulerOutput.num_discarded_tokens`, `git_commit` and `git_dirty` in the env stamp (with
+  `git_state`), `create_app(env_provider=...)`, the README results section rendered by
+  `bench.report` through `scripts/readme_sync.py`, `make bench` and `make bench-tiny`, the README
+  "Benchmark it" section, and the plan `docs/superpowers/plans/2026-12-05-s09-bench.md` (plan
+  commits `6cefda9`, `634b822`, and an alignment commit). The tests are
+  `tests/test_{metrics,sharegpt,harness,sweep,report}.py`, `tests/bench_helpers.py`, the fixtures
+  `tests/fixtures/sharegpt_fixture.json` and `tests/fixtures/bench/*`, and additions to
+  `tests/test_{utils,scheduler_schedule,engine,async_engine,server,readme_sync}.py` and
+  `tests/server_helpers.py`.
+- This PR (the second S09 PR, branch `feat/13-mps-results`, cut from `main` at `642c9c4`) adds the
+  measured row `bench/results/nanoserve__apple-m6-mps__qwen-qwen3-0-6b__sharegpt.json`, the README
+  with that row, two fixes the run exposed (commit `9481a5c`, the double-signal orphan, risk 31;
+  commit `6561bb4`, goodput printed with three decimals in the results table), and this close-out,
+  which rewrites this file, adds the plan's "Outcome" note, and sets S09 to done in
+  `docs/progress.yml`. The plan gives it `Closes #13`. Merging it is Sourav's call and has not been
+  asked yet (an earlier approval never carries over).
+- Open issues after S09: #13 to #33 (21 open, checked with `gh issue list --state open` for this
+  close-out; #1 to #12 are closed). #13 "[S09] Benchmark harness" stays open until this PR merges.
+  The next one is #16 "[S10] Triton decode kernel" (label `perf`, milestone v0.1-baseline; see "Next
+  session").
 - CI after the merges: on `main` at `b4170ab` the `ci` run (lint, test, readme) and the `secrets`
   run succeeded. The `test` job is flaky at the moment, through one test that is not S08's (see
   the S08 evidence and risk 17):
   `tests/test_model_runner.py::test_runner_matches_paged_runner_and_hf`
   failed on the ubuntu runner in three runs of this session and passed on a re-run of the same
   commit each time.
+- CI for S09, from the run data (`gh run view <id> --json jobs`, started to completed, read for this
+  close-out; the `lint` and `readme` jobs took 10 to 16 s each, and `secrets` (gitleaks) passed on
+  every run listed). The `test` job: 4 min 25 s and red at `53aff56` (PR #56's first CI, run
+  47543567794: the Linux signal bug of the whole-branch review, see the S09 evidence; the review
+  said the 4 min 25 s included about 20 s of timeouts from that bug), 6 min 23 s and green at
+  `ebf213c` (run 47546607047), 3 min 30 s and green at `457cab7` (the PR head that merged, run
+  47548289594), and 3 min 41 s and green on `main` at `642c9c4` (run 47554240353). Before S09 the
+  job took 3 min 25 s on `main` at `40d502b` (run 47533126159) and 3 min 22 s at `b4170ab` (the S08
+  section). So the S09 change added 5 to 19 s to the job (derived: 3 min 30 s and 3 min 41 s against
+  3 min 25 s and 3 min 22 s). The 6 min 23 s on `ebf213c` is one slow run; the ledger says "runner
+  variance or the pre-fix timeouts" and neither was isolated. See risk 30.
 - Test counts, measured on the Apple M6 (torch 2.15.0, transformers 5.22.2). The "before" column
   is the ledger's baseline on `main` at `59008a1` (S07's close-out, the commit S08 was cut from);
   its numbers equal the S07 table that stood here (1662 passed and 1 skipped is 1663 collected;
@@ -120,6 +164,24 @@ S08 blocks (which are not headings of their own):
     head and 6 skipped (2082 passed, 6 skipped, 322 deselected in 157.89 s at `dc1aca9`, from the
     CI log); the Linux runner skips 6 where the Mac skips 1 (the four gitleaks rule tests, which
     need the gitleaks binary, are among them, risk 7; the other two are not itemised here).
+- S09 test counts and gates, from the ledger and the text of PR #56 (the gates ran on the Mac at
+  `53aff56`, PR #56's cleanup commit; they were not re-run for this close-out, because another agent
+  is changing tests on this branch, and no collection count was taken either):
+  - `make check`: 2343 passed, 1 skipped, 322 deselected, 150 s (ledger). After the PR fix wave
+    (`9079374`, `ebf213c`) the ledger records `make check` 2367 passed (it gives no skipped or
+    deselected count). Derived, against the S08 figure of 2087 passed at `b4170ab` (above): 2343 is
+    256 more, 2367 is 280 more.
+  - `uv lock --check` ok (no dependency change); `make test-mps` 282 passed, 1 skipped (S08: 282
+    passed, 1 skipped); `make test-golden` 12 passed, `tests/golden` unchanged; `make test-server` 3
+    passed; `make smoke-tiny` and `MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke` SMOKE OK; `make
+    bench-tiny` 6 of 6 requests ok (a tiny random model on CPU: the numbers carry no meaning); no
+    leftover process after the gates.
+  - The task reports give these test-file counts: `tests/test_metrics.py` 41 after its fix round,
+    `tests/test_sharegpt.py` 16 at Task 5, `tests/test_harness.py` 29 after its fix round (9.8 s, 3
+    runs without a flake), `tests/test_sweep.py` 69 after Task 7's second fix round (36.7 s), and
+    the report, readme_sync and sweep files together 177 after Task 8's fix round (the ledger's
+    wording for that figure). `tests/test_sweep.py` alone takes 36.7 s, which is most of the CI cost
+    (risk 30).
 - S07 test counts, kept as the S07 record (S08's are above and supersede them as the baseline):
   on `main` at `c05b735`, run for the S07 close-out PR on the Apple M6 (torch 2.15.0, transformers
   5.22.2), next to the S06 baseline at `4bde3ff` (the S06 close-out commit), which was run in a
@@ -664,6 +726,160 @@ S08 blocks (which are not headings of their own):
     `59008a1` was 31.38 s (1657 passed, 6
     skipped). Not run in S08: CUDA, Hub-id `make smoke` by hand, BF16 or FP16 on the real models
     outside the golden recordings, `make test-parity`.
+- S09 evidence, from the session ledger (`.superpowers/sdd/2026-12-05-s09-bench/progress.md`, not
+  committed; the authority for what happened), PR #56 and its review, the results file, and CI data
+  read for this close-out. Machine: Apple M6, torch 2.15.0, transformers 5.22.2; the Linux CI runner
+  runs the tiny-checkpoint tests only. Every number below is quoted from one of those sources;
+  derived arithmetic is labelled.
+  - Tasks, commits, tests, and mutants (from the ledger; each mutant was applied alone, seen
+    failing, and reverted; the ledger's counts are quoted, not recounted). Task 1 (`git_state`, the
+    stamp keys) `7059a6c`: 9 tests, 4 mutants killed; fix round `b9d465f`. Task 2 (preemption and
+    discarded-token counters, `LLMEngine.stats`) `a51cca9`: 8 engine tests and 4 scheduler tests,
+    golden 12 passed unchanged, MPS 282 passed, 6 mutants killed. Task 3 (`AsyncEngine.stats`,
+    `engine_info`, `/health`) `a599c8c`: 7 tests including an extra command-batch test, the full CPU
+    suite 2119 passed, `smoke-tiny` OK, `test-server` 3 passed, 5 mutants killed (one needed a 0.3 s
+    slow-stats wrapper); fix round `c3f8fff`, with the barrier proven by a 50 ms sleep (the test
+    passes with the barrier and fails without it). Task 4 (`bench/metrics.py`) `7681cb7`: 33 tests,
+    the percentile against numpy measured at 4.5e-13 (bound 5e-12, S04 rule R11), 5 mutants; fix
+    round `319b8cf`: 41 tests, RED shown. Task 5 (`bench/workloads/sharegpt.py`) `a32d2b5`: 16
+    tests, fixture 16.7 KB, 5 mutants, the sha256 computed twice on a real run (noted); fix round
+    `68b2e54`: 5 mutants killed, fixture 17.5 KB. Task 6 (`bench/harness.py`) `0755b4f`: 24 tests in
+    about 8.3 s (6 runs, no flake), 5 mutants including the absolute schedule; fix round `30b08bd`:
+    29 tests in 9.8 s (3 runs, no flake), the timeout and parser mutants die. Task 8
+    (`bench/report.py`, the README section) `f1a0e5f`: 121 tests in report and readme_sync, the
+    expected markdown written by hand and matched on the first run, the README diff the Source cell
+    only, 5 mutants; fix round `50cbe4f`: 177 tests across report, readme_sync and sweep, RED shown
+    for items 1, 3, 4, 6, 7, README unchanged. Task 7 (`bench/sweep.py`, `bench/run_ours.py`)
+    `5431d16`: 36 tests in about 14 s, `make bench-tiny` about 5 s and rendered through the report,
+    7 mutants; fix round 1 `a486471`: 200 tests, RED shown for items 1, 4, 10; fix round 2
+    `b873ba6`: 69 tests in `test_sweep.py` (36.7 s), the signal tests stable over 3 runs. Task 9a
+    `5f81725` (the README "Benchmark it" section, about 88 lines, and `docs/progress.yml` S09 in
+    progress), Task 9b `53aff56` (the cleanup pass and the gates). PR fix wave `9079374` and
+    `ebf213c`, then `457cab7`. The plan amendments went in as `8b25208` (Task 6 review) and
+    `73b089b` (Task 8 review) on the PR branch; all of these are inside the squash commit `642c9c4`.
+  - The whole-branch review's Critical (PR #56, comment "Automated review (Claude Opus)"): on Linux,
+    a second signal during teardown could stop the run before it sent SIGKILL to the server, and CI
+    failed on it (`test_a_second_signal_during_teardown_still_kills_the_server[term-term]` and
+    `[hup-int]`, run 47543567794). The reviewer reproduced it in `python:3.12-slim`: importing
+    `bench.run_ours` takes the process from 1 to 12 OS threads (torch), `pthread_sigmask` blocks
+    only the calling thread, and Linux delivers the second signal to an unblocked thread. The fix
+    (`9079374`) swaps the stop-signal handlers to `SIG_IGN` for the whole teardown instead of
+    masking; the ledger records the Linux container failing before and passing after, and 36 of 36
+    double-signal probes clean on Linux and Mac in the re-review. The earlier Task 7 rounds had
+    found the same family twice on the Mac (SIGHUP left the server alive, measured; a second signal
+    during teardown leaked it, reproduced).
+  - Pilot (ledger; 20 requests per point, rates 1 and inf, output to `artifacts/pilot`, from clean
+    `main` at `642c9c4`, stamp clean; 5 min 55 s wall). Rate 1: 20 of 20 ok, 28.02 tok/s, p95 TTFT
+    1104 ms, TPOT p50 334 ms, 156.6 s. Rate inf: 20 of 20 ok, 25.01 tok/s, p95 TTFT 2473 ms, TPOT
+    p50 682 ms, 160.5 s. `num_running_max` 13/20 (the ledger's notation, read as the rate-1 and the
+    inf point), KV pool max 27.6% (the ledger gives one figure), 0 preemptions, about 200 to 220
+    completion tokens per request. The ledger's reading: throughput does not rise with concurrency,
+    and rate 1 already saturates. That is why the real run uses rates below 1 and inf.
+  - The real run (ledger and the results file; started 2026-12-06T06:47:56Z; 81.7 min wall by the
+    ledger; the four points' `duration_s` add to 4785.5 s, 79.76 min, derived, the rest being
+    startup and warmup; from clean `main` at `642c9c4`, `git_dirty` false, under `caffeinate`; 100
+    requests per point, rates `0.05,0.1,0.2,inf`, seed 0, warmup 4, SLO TTFT 2000 ms and TPOT 200
+    ms, request timeout 600 s). Values are the JSON's, in the JSON's units (`kv_pool_used_max` is a
+    fraction). The TTFT, TPOT and E2E percentiles are over ok requests (D8), so the inf row's are
+    over its 43:
+
+    | Rate (req/s) | ok / failed | Out tok/s | TTFT p50 (ms) | TTFT p95 (ms) | TPOT p50 (ms) | TPOT p95 (ms) | `num_running_max` | `kv_pool_used_max` | Preemptions | Discarded tokens | `duration_s` |
+    |---|---|---|---|---|---|---|---|---|---|---|---|
+    | 0.05 | 100 / 0 | 8.766 | 194.734 | 1366.486 | 35.341 | 137.004 | 4.0 | 0.113 | 0 | 0 | 2381.334 |
+    | 0.1 | 100 / 0 | 19.619 | 106.677 | 471.64 | 28.521 | 50.919 | 4.0 | 0.107 | 0 | 0 | 1199.446 |
+    | 0.2 | 100 / 0 | 35.183 | 81.378 | 253.732 | 32.729 | 57.755 | 5.0 | 0.123 | 0 | 0 | 604.69 |
+    | inf | 43 / 57 (all `timeout`) | 2.97 | 9934.453 | 64857.143 | 5106.649 | 5596.59 | 93.0 | 1.0 | 4 | 883 | 600.03 |
+
+  - More of the same points (JSON values). `goodput` (req/s): 0.041, 0.083, 0.165, 0.0.
+    `request_throughput` (req/s): 0.042, 0.083, 0.165, 0.072. Tokens (prompt / completion, ok
+    requests): 25089 / 20875, 18488 / 23532, 20194 / 21275, 12269 / 1782. `kv_slot_utilization` max
+    / mean: 1.0 / 0.966, 1.0 / 0.968, 1.0 / 0.966, 0.988 / 0.959. `kv_pool_used_mean`: 0.011, 0.015,
+    0.022, 0.75. `inter_chunk_ms_p50` / p95: 33.289 / 161.466, 29.204 / 50.305, 30.496 / 56.343,
+    4121.793 / 6597.186. `e2e_ms_p50`: 6266.514, 6178.581, 5524.643, 137847.673. `max_send_lag_ms`:
+    11.669, 10.459, 6.096, 30.232 (a reading: the client sent on schedule even at inf).
+    `health_samples`: 4807, 2421, 1223, 1193. Each point's `workload_sha256` is its own slice's (the
+    four differ); the whole sample's is `b429ed3...` (full value in the JSON, 404 items, which is 4
+    warmup plus 4 x 100, derived).
+  - The headline in the JSON: `throughput_at_slo` is 35.183 output tok/s at 0.2 req/s with p95 TTFT
+    253.732 ms, `next_rate` `"inf"`; `peak` is the same point. Conditions: Qwen3-0.6B
+    (`./models/Qwen__Qwen3-0.6B`, labelled `Qwen/Qwen3-0.6B`) on the Apple M6 GPU (MPS), bfloat16,
+    the reference attention backend, 1053 KV blocks, ShareGPT sampled with seed 0, greedy decoding
+    with `ignore_eos`, p95 TTFT at most 2000 ms, no failed request. The inf point does not qualify
+    for two reasons: 57 of its 100 requests timed out at 600 s, and its p95 TTFT is 64857.143 ms. So
+    the headline is only as fine as the grid (D10): the best passing point is the last paced one,
+    and nothing between 0.2 req/s and inf was run. The three paced points track their offered rate
+    (output tok/s per offered req/s: 175.3, 196.2, 175.9, derived), as D10 says an open-loop point
+    below saturation does.
+  - The run's stamp (JSON `server` and `client_env`): `git_commit`
+    `642c9c4ecafd101792b84786110fe3971eac95c6`, `git_dirty` false; `env`: chip Apple M6,
+    `mps_available` true, `cuda_available` false, torch 2.15.0, transformers 5.22.2, Python 3.12.16,
+    nanoserve 0.1.0.dev0, platform macOS-27.2.1-arm64-arm-64bit; `engine`: device mps, dtype
+    `torch.bfloat16`, `attention_backend` reference, `block_size` 16, `max_num_seqs` 128,
+    `max_num_batched_tokens` 8192, `max_model_len` 40960, `gpu_memory_utilization` 0.9,
+    `num_kv_blocks` 1053, `kv_budget_bytes` 2147483648, `enable_preemption` true, `preemption_mode`
+    recompute, `seed` 0. Derived check of the pool: 2 x 28 layers x 8 KV heads x 128 x 2 bytes is
+    114688 bytes per token, 1835008 per block of 16, and 2147483648 x 0.9 / 1835008 is 1053.3, so
+    1053 (28 layers and 8 KV heads from `FACTS.md` section 1, `head_dim` 128 from the local
+    `models/Qwen__Qwen3-0.6B/config.json`, read for this close-out). `client_env`: Python 3.12.16,
+    httpx 0.29.0, the same commit and `git_dirty` false; `client_settings`: `health_interval_s` 0.5,
+    `request_timeout_s` 600.0; `server_env_overrides` `{}` (no `NANOSERVE_*` variable set).
+    `workload`: dataset `anon8231489123/ShareGPT_Vicuna_unfiltered`, file
+    `ShareGPT_V3_unfiltered_cleaned_split.json`, revision
+    `192ab2185289094fc556ec8ce5ce1e8e587154ca`, `file_sha256`
+    `35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4`, `verified` true, filters
+    `min_len` 4, `max_prompt_len` 1024, `max_total_len` 2048, `num_items` 404. `request`: endpoint
+    `/v1/completions`, `ignore_eos` true, `temperature` 0.0.
+  - Preemption waste (S06 to-do 6, risk 12; the point deltas in the JSON): 4 preemptions and 883
+    discarded tokens at inf, 0 and 0 at the three paced points; the pilot also had 0 preemptions
+    (ledger). That is 220.75 discarded tokens per preemption at inf (derived). The scheduler was not
+    changed, as D15 says: the waste is reported, not tuned away. These counters do not separate out
+    the risk 12 mechanism (a preempted sequence re-admitted with a partial chunk and evicted again),
+    so this run neither shows nor rules it out.
+  - The ShareGPT download (after Sourav's "yes download"): 672,837,942 bytes in 52 s into the
+    Hugging Face cache, sha256 verified against the pinned value (ledger). The README says 673 MB;
+    the PR #56 review checked that against the Hub metadata (672,837,942 bytes).
+  - Open-file limits, measured by the controller in Task 9a (ledger): `ulimit -n` is 1048576 in the
+    current shell, in a login zsh, and in a clean bash on this Mac, while `launchctl limit maxfiles`
+    gives a soft limit of 256. The PR #56 review re-measured 1048576 and 256. So a shell here does
+    not default to 256, and a process started outside a shell (launchd) can get 256; the check
+    (`bench.sweep.check_open_files`) reads the process's own soft limit and needs `len(items) + 8 +
+    64`, which is 172 for a 100-request point (derived), so such a point passes under either limit.
+  - The double-signal orphan (found while switching from 50 to 100 requests per point; the ledger is
+    the record). Sourav had approved 50 per point and then said "100 also you can go". The 50 run
+    was stopped with `pkill -TERM -f "bench.run_ours --serve"`, which matched two processes, `uv
+    run` (pid 17472) and the python it started (pid 17473). `run_ours` exited without stopping its
+    server: pid 17662 was re-parented to 1 and `server.log` had no shutdown line. Cause, the
+    ledger's reading and not a proof: two near-simultaneous SIGTERMs (the direct one and the one
+    `uv` forwards); the second arrives while the first's `SystemExit` unwinds, before the `SIG_IGN`
+    teardown block is entered, so the teardown is skipped. Ctrl-C has the same shape (the terminal
+    sends SIGINT to `make`, `uv` and python; `uv` forwards). Cleanup: the orphan was stopped by hand
+    with SIGTERM to its process group, and it shut down cleanly (ledger). The measurement was not
+    affected, since only the interrupted 50-per-point run was involved; the 100-per-point run then
+    started from clean `main`. The planned fix: the signal handler sets all stop signals to
+    `SIG_IGN` before it raises, tested by sending two signals back to back (0 ms) through `uv run`.
+    Status: fixed in this PR by `9481a5c` ("fix: stop the server when stop signals arrive twice
+    (S09, #13)"): `_on_signal` sets every stop signal to `SIG_IGN` before it raises `SystemExit`,
+    and SIGINT now takes the same handler as SIGTERM and SIGHUP (exit code 128 plus the signal
+    number, 130 for SIGINT). Its tests send two stop signals back to back and send one signal to `uv
+    run` and its python child together (the second is skipped when `uv` is missing). The tests were
+    not re-run for this close-out.
+  - The rendering issue found after the run (ledger): the README prints goodput in req/s with one
+    decimal, so the points show 0.0, 0.1 and 0.2 and hide 0.041. Fixed in this PR by `6561bb4`: the
+    per-point table prints goodput with 3 decimals (`tests/fixtures/bench/expected_results.md` and
+    `tests/test_report.py` changed with it).
+  - vLLM v0.34.0's sampler against ours (S06 to-do 6; read by a reader subagent at the tag, the
+    files not re-read for this close-out). vLLM applies temperature, then min-p, then top-k, then
+    top-p (`worker/gpu/sample/sampler.py:259-265,344` and `ops/topk_topp_sampler.py:244-259`).
+    nanoserve applies temperature, top-k, top-p (`nanoserve/engine/sampler.py:198-208`) and has no
+    min-p (the server rejects it, S08 D8). Differences: vLLM keeps top-k ties (it masks values below
+    the k-th value) where nanoserve keeps exactly k; the top-p boundary rounds differently; the
+    temperature floor is 1e-2 in vLLM and 1e-5 here; vLLM draws with a hashed-RNG Gumbel-max, we use
+    `multinomial`. Greedy is `argmax` in both, so the benchmark workload (temperature 0) is not
+    affected, and text comparisons in S11 must stay greedy. The S06 note that "top-k is applied
+    before top-p here, as in Hugging Face and vLLM" holds for those two steps; the other differences
+    are new.
+  - Not run in S09: CUDA, Kaggle, Modal, BF16 or FP16 outside the MPS run, `make test-parity`, a
+    repeat of the real run (so run-to-run variation is unmeasured, risk 35), and any vLLM number.
 - The repo is public: https://github.com/sourav-dhar/nanoserve. `main` holds the toolchain
   (`pyproject.toml`, `uv.lock`, `Makefile`), CI and gitleaks workflows, issue and PR templates,
   `LICENSE`, `NOTICE`, `SPEC.md`, `FACTS.md`, `STYLE.md`, the design and plans under
@@ -684,7 +900,11 @@ S08 blocks (which are not headings of their own):
   `docs/media/{stream.gif,tapes/stream.tape}`, `tests/{server_helpers,golden_helpers}.py`,
   `tests/test_{async_engine,server_protocol,server,server_disconnect,server_mps,server_real,
   examples,smoke}.py`, a "Serve it" section in the README, and the plan
-  `docs/superpowers/plans/2026-12-05-s08-server.md`. The real
+  `docs/superpowers/plans/2026-12-05-s08-server.md`. S09 added `bench/{__init__,harness,metrics,
+  report,run_ours,sweep}.py`, `bench/workloads/{__init__,sharegpt}.py`, `bench/results/` (the
+  first results file, in this PR), `tests/bench_helpers.py`, `tests/test_{metrics,sharegpt,
+  harness,sweep,report}.py`, `tests/fixtures/{sharegpt_fixture.json,bench/}`, a "Benchmark it"
+  section in the README, and the plan `docs/superpowers/plans/2026-12-05-s09-bench.md`. The real
   weights live in `./models/` (`Qwen__Qwen3-0.6B`, and `google__gemma-3-1b-it` at about 2.04
   GB), which is gitignored; `.env` is gitignored too.
 - Branch protection on `main`: required checks `lint`, `test`, `readme`, `gitleaks`; a pull
@@ -695,7 +915,8 @@ S08 blocks (which are not headings of their own):
   continuous batching, streaming. Benchmarks against vLLM are planned."
 - 33 issues (#1 to #33) exist in four milestones: v0.1-baseline 18, v0.2-fast 8, v0.3-production 1,
   v1.0-companion 6. Issues #1 to #12 are closed (S01 to S08) and #13 to #33 are open (`gh issue
-  list --state all`, checked for the S08 close-out).
+  list --state all`, checked for the S08 close-out). For S09, `gh issue list --state open` showed
+  #13 to #33 (21 open) when this was written; #13 closes when this PR merges.
 - S08 follow-ups (a change cut from `main` at `b949dae`, three items, one commit each; its PR
   number is to be added once it is opened; the full record is
   `.superpowers/sdd/2026-12-05-s08-server/followups-report.md`, not committed).
@@ -752,7 +973,10 @@ Sessions done so far, with their design rows and issues: S06 is rows #7 and #8, 
 issue closed), with its close-out PR #50 (`Refs #10`); S08 is rows #10 and #11, so issues #11
 (PR #51, squash commit `93d074c`) and #12 (PR #52, squash commit `b4170ab`), both closed, with its
 close-out PR #53 (`Refs #11, #12`). S09 is row #12, so issue #13 "[S09] Benchmark harness" (checked
-with `gh issue view 13`: its body cites design section 7 row #12).
+with `gh issue view 13`: its body cites design section 7 row #12), merged as PR #56 (squash commit
+`642c9c4`, `Refs #13`) and finished by this PR (the measured row and this close-out, `Closes
+#13`). S10 is row #15, so issue #16 "[S10] Triton decode kernel" (checked with `gh issue view 16`:
+its body cites design section 7 row #15 and roadmap session S10).
 
 Later milestones have no design row number:
 
@@ -1684,11 +1908,167 @@ Decisions made during the S08 session:
     `main` (the logs say 112.55 s and 31.38 s), and the later measurements are in the S08
     evidence (risk 24).
 
-## Interfaces now frozen for S09 to S11
+Rulings from the S09 plan (D1 to D15), as they landed in the code. The plan is
+`docs/superpowers/plans/2026-12-05-s09-bench.md`; where a review changed a decision, the entry
+says so (the code and the README are the source of truth):
+
+- D1 `/health` gets KV state through a frozen `EngineStats` that the engine thread builds after each
+  command batch and after every `step()`, before `_dispatch` posts that step's outputs; the event
+  loop reads one reference (S08 D2 holds). Plan D1.
+- D2 `/health` 200 is `{"status", "model", "kv", "engine", "env"}`; `engine` is every `EngineConfig`
+  field plus `kv_budget_bytes`, `env` is the stamp taken once in the lifespan in a worker thread;
+  the 503 body is unchanged. Plan D2.
+- D3 `EngineStats` has nine fields; `kv_slot_utilization` follows `FACTS.md` section 5 and
+  `kv_pool_used` is the allocated share of the pool. Plan D3.
+- D4 `Scheduler._preempt` returns the victim's `num_computed_tokens`, summed into
+  `SchedulerOutput.num_discarded_tokens`; no scheduling decision changed and the golden ids did not
+  move (12 passed). Plan D4.
+- D5 `git_commit` and `git_dirty` are appended to the stamp (`NANOSERVE_GIT_COMMIT` overrides;
+  untracked files do not make a tree dirty; `None` when unknowable); the client stamp makes no torch
+  call. Amended in the Task 1 review: importing any `nanoserve` module still loads torch, accepted.
+  Plan D5.
+- D6 The ShareGPT sample: pinned dataset revision and file sha256 (checked before use), vLLM
+  v0.34.0's filters and shuffle, a disjoint slice per point so no prompt is sent twice, no dataset
+  text committed, a `workload_sha256` per point. Plan D6.
+- D7 The request body is exactly `/v1/completions` with `temperature` 0, `ignore_eos` true, `stream`
+  with `include_usage`, and `max_tokens` the reference completion's token count. Plan D7.
+- D8 Metric definitions: TTFT is the first text chunk; token counts come from `usage` only; a
+  request is ok only with usage, `[DONE]`, no error and `completion_tokens == max_tokens`;
+  percentiles are over ok requests; duration runs to the last time the client stopped waiting.
+  Amended by the Task 4 ruling below (`done`, `end_time`, the TTFT and TPOT fallbacks). Plan D8.
+- D9 The 200 ms SLO is applied to each request's TPOT, not to each inter-chunk gap (a deviation from
+  design section 11's "ITL"); goodput is in req/s (`FACTS.md` section 5 defines it as throughput;
+  the PR review named that deviation too). Plan D9.
+- D10 The headline is the highest output throughput among points with no failed request and p95 TTFT
+  within the SLO, with the next rate that did not qualify; the peak sits beside it; `headline_ratio`
+  returns `None` and a reason unless the two runs are comparable. The check order became hardware
+  first (Task 8 ruling). Plan D10.
+- D11 The fixed-length workload, `run_vllm.py`, the plot and `docs/RESULTS.md` stay in S11.
+- D12 Each request has a 600 s hard timeout (a chosen bound), the arrival schedule is absolute and
+  `max_send_lag_ms` is recorded, side reads (`/v1/models`, `/health`) have their own 5 s timeout,
+  and the `/health` poll runs every 0.5 s (a chosen value). Plan D12.
+- D13 Warmup is 4 items sent one at a time and never reused. Plan D13.
+- D14 The hardware label comes from the server's stamp ("Apple M6 (MPS)" here); the file name is
+  `{engine}__{hardware}__{model_label}__{workload}.json`, slugged. Plan D14.
+- D15 The measured run: a 20-request pilot at rates 1 and inf sizes the real run, Sourav approves
+  its duration first, and preemptions are reported, not tuned away. Plan D15.
+
+Decisions made during the S09 session:
+
+- Sourav's standing instruction held: reviews and rechecks on Opus at high effort, implementers and
+  readers on Sonnet at high effort.
+- Sourav's own instructions and approvals, as recorded in the ledger (not rulings made on his
+  behalf):
+  - Plan: he approved the plan ("yes start", 2026-12-05) and asked whether it aligns with
+    `FACTS.md`, `SPEC.md`, `STYLE.md`, `ARCHITECTURE.md` and the reference `RESULTS.md`. The answer
+    was an alignment constraint added to the plan's Global Constraints (metric names from `FACTS.md`
+    section 5, the stamp on the server, the `STYLE.md` voice, the `SPEC.md` tree names; `plot.py`,
+    `fixed_len.py`, `docs/RESULTS.md` and `docs/ARCHITECTURE.md` stay S11 and S12).
+  - He approved the merge of PR #56 ("yes approved"); it merged as `642c9c4`.
+  - He approved the ShareGPT download ("yes download") and the pilot-then-approve plan for the real
+    run (2026-12-06). After the pilot the controller proposed 50 requests per point, rates 0.05,
+    0.1, 0.2 and inf, about 40 to 45 minutes (the ledger labels the duration derived), and he said
+    "yes" (2026-12-06). Then he said "100 also you can go", so the run was switched to 100 requests
+    per point: the 50-per-point run was stopped (the orphan incident, S09 evidence) and the
+    100-per-point run started from clean `main`.
+  - The merge of this PR has not been asked yet; the standing rule stays (an earlier approval never
+    carries over to a later PR).
+- Every `Ruling:` line in the session ledger (made by the controller, the main session, on Sourav's
+  behalf unless a line above says otherwise), with what it costs if wrong as the ledger writes it
+  (where the ledger gives no cost, none is given here). The S09 ledger does not number them, so each
+  is named by the entry it sits in:
+  - Task 1 review: the torch import on the client is accepted (no device context is opened). Cost if
+    wrong: about 1 to 2 s of client startup, no effect on measurements.
+  - Task 2 review: minor 1 (the `to_dict` annotation including `None`) folds into Task 3, its
+    consumer; minor 2 (assert `num_discarded_tokens` in the step log) and minor 3 (sum over
+    `scheduler.running`; S18 prefix sharing makes total minus free differ from the sum of tables) go
+    on the cleanup list. Cost if wrong: none beyond a later pass.
+  - Task 4 start: Task 3's fix round waits for Task 4's commit, so two writers never share the
+    index. Cost if wrong: none (ordering only).
+  - Task 4 review (important 2 and minor 3): `RequestRecord` gains `done` (`[DONE]` seen);
+    `end_time` is when the client stopped waiting (`[DONE]`, error event, HTTP error, timeout,
+    dropped connection) and the harness sets it on every record; ok requires `done`; duration is the
+    maximum `end_time` minus the minimum send time; TTFT with no text ever is the `end_time` of an
+    ok request, labelled an approximation. The Task 6 contract in the plan was amended. Cost if
+    wrong: TTFT of text-less requests overstated by one read; rare (`ignore_eos` with `max_tokens`
+    at least 4).
+  - Task 4 fix round: TPOT is `None` when no text chunk arrived (an approximated TTFT would make it
+    0). Cost if wrong: such rare requests are missing from the TPOT percentiles.
+  - Task 6 review: fix important 1 to 3 and minors 4, 5, 7, 9, 10 in one round; minor 6:
+    `read_health` returns `{}` for a 200 with an empty or non-JSON body and `None` for a non-200 or
+    a failure, so Task 7's "/health is 200" check is `is not None`; minor 8: the open-file limit is
+    checked by the CLI against `len(items) + 8` plus a margin and fails early with a message, and
+    the run notes it. Cost if wrong: an inf-rate point with many requests fails with `ConnectError`
+    instead of a clear message.
+  - Task 8 review: important 1 fixed (the bracket says "M req/s had failed requests" when
+    `num_failed > 0`, else "M req/s exceeded p95 TTFT <= N ms"; the plan's example amended); minor
+    2: keep the implemented order, hardware first, and amend D10; minor 3 number formatting without
+    `:g` exponents; minor 4 type checks exit 2; minor 5 fixture dtype `torch.bfloat16`; minor 6 the
+    engine stamp parts are independent of the env; minor 7 `html.escape` in `<summary>`, and the
+    vLLM placeholder Source "S11 (A100)"; minor 8 keep the design's metric name, the sentence says
+    "at equal p95 TTFT (both <= N ms)". Cost if wrong: wording only.
+  - Task 7 review: fix all five important findings and the minors; KV columns render "—" when
+    `health_samples` is below 3 (a change in `report.py`, folded into this round, the raw JSON keeps
+    the values); the server log defaults to `artifacts/bench/server.log` and `.gitignore` gains
+    `bench/results/*.log`. Cost if wrong: none material.
+- Other decisions the ledger records without a `Ruling:` line: Task 7's accepted deviations
+  (`SIG_IGN` before unmasking, and the spawn window using recorder handlers instead of a mask,
+  because a blocked mask is inherited across `exec` and the server then ignored SIGTERM); the
+  controller accepting Task 8's fix round on its RED and GREEN evidence, the whole-branch review
+  re-covering `report.py`; whole-branch finding 9 (CI cost) accepted as it was; nit 3 of the
+  re-review (dataset and file names on an unverified run) left, since `verified: false` makes it
+  clear; Task 9 split in two (9a the README and `progress.yml`, run in parallel with the scoped Task
+  7 re-review; 9b the cleanup and the gates after it); the 600 s request timeout and the 0.5 s poll
+  (D12, chosen); the rates and the 100 requests per point, from the pilot and Sourav's instruction.
+- Review outcomes (all Opus at high effort; implementers on Sonnet at high effort):
+  - Plan review: "Approve with changes", 2 Critical, 9 Important, 8 Minor, all folded into
+    `634b822`.
+  - Task 1: approve; 1 Important (a docstring claimed no torch import, which is false because
+    `nanoserve/__init__` imports torch) and 3 minors; fix round 1 (`b9d465f`), rechecked by the
+    controller, clean.
+  - Task 2: approve, 0 Critical, 0 Important, 3 minors; clean.
+  - Task 3: needs fixes; 1 Important (`test_stats_reads_no_engine_state_from_loop` raced: it
+    published after `_handle_call` posts, fixed with a second `run_on_engine_thread` barrier) and 3
+    minors; fix round 1 (`c3f8fff`), clean.
+  - Task 4: needs fixes; 2 Important (a goodput mutant that counts failed requests survived; a
+    failed request without `[DONE]` or chunks ended its duration at send time and inflated
+    throughput) and minors (the TTFT fallback, a NaN or -inf rate, the goodput unit); fix round 1
+    (`319b8cf`), clean.
+  - Task 5: needs fixes (tests only); 1 Important (no entry with more than 2 turns, so two mutants
+    survived) and minors; fix round 1 (`68b2e54`), clean.
+  - Task 6: needs fixes; 3 Important (the total timeout untested, `kv_pool_used_max` depending on
+    poll timing, the SSE variants untested) and minors 4 to 10; the reviewer found the code
+    vLLM-compatible by reading v0.34.0; fix round 1 (`30b08bd`), clean.
+  - Task 8: approve with 1 Important (the bracket said "exceeded the SLO" when the next rate had
+    failed) and minors 2 to 8; fix round 1 (`50cbe4f`), clean.
+  - Task 7: needs fixes, nothing Critical; 5 Important (SIGHUP left the server alive, measured; the
+    end-to-end test's cleanup could not reach the server group; `server.log` landed in
+    `bench/results`; the early checks ran after the model load; non-finite SLO arguments lost the
+    run at write) and 5 minors; fix round 1 (`a486471`). The scoped re-review said needs fixes (a
+    second signal during teardown leaked the server, reproduced; `killpg` EPERM on a zombie group
+    hid the real error; minors: validate `--startup-timeout`, a failed dump kept the first error);
+    fix round 2 (`b873ba6`), clean.
+  - The fix rounds used, out of the ledger's 5 per task: 1 for Tasks 1, 3, 4, 5, 6 and 8, 2 for Task
+    7, none for Task 2.
+  - The whole-branch review of PR #56 (posted as "Automated review (Claude Opus)"): "Request
+    changes", 1 Critical (the Linux signal bug above) and 8 minors (2 to 9: the unverified run still
+    recording the pinned revision; `headline_ratio` accepting two "unknown" hardware labels;
+    `failure_reasons` not rendered; the stamp line naming the chip as the device on a CPU run; two
+    deviations from the reference documents not named; the vLLM placeholder pointing at `make
+    bench`; the report trusting the stored headline; CI cost, accepted as it was). The fix wave
+    (`9079374` for the Critical, `ebf213c` for minors 2 to 8) was re-reviewed and found clean (36 of
+    36 double-signal probes clean on Linux and the Mac); the re-review's one new minor (an SLO with
+    more than 3 decimals made the report recompute a different headline) and 2 nits were fixed by
+    the controller in `457cab7`, RED shown; nit 3 was left.
+  - The review of this PR is still to come; this file records no verdict for it.
+
+## Interfaces now frozen for S10 to S11
 
 The sections below carry every earlier session's interfaces unchanged unless a line says an S08
-change; the S08 interfaces (the async engine, the HTTP contract, the examples, and the scripts)
-are in the block that starts "Async engine, server, examples, and scripts".
+or S09 change; the S08 interfaces (the async engine, the HTTP contract, the examples, and the
+scripts) are in the block that starts "Async engine, server, examples, and scripts", and the S09
+interfaces (the `/health` body, the engine stats, the env stamp keys, and the `bench` package) are
+in the block that starts "Benchmark harness, `/health` body, engine stats, and the env stamp".
 
 Config (`nanoserve/config.py`), frozen in S02:
 
@@ -1707,7 +2087,9 @@ Utils (`nanoserve/utils`, all exported in `__all__` together with `now`):
 - `get_logger(name: str = "nanoserve") -> logging.Logger`.
 - `log_json(logger, event: str, *, level: int = logging.INFO, **fields) -> None`.
 - `log_step(logger, **fields) -> None` (DEBUG).
-- `ENV_STAMP_KEYS: tuple[str, ...]` and `env_stamp() -> dict[str, Any]` (exactly those keys).
+- `ENV_STAMP_KEYS: tuple[str, ...]` and `env_stamp() -> dict[str, Any]` (exactly those keys; S09
+  appended `"git_commit"` and `"git_dirty"` at the end, and added `git_state()`; see the S09
+  interfaces).
 - `StepTimer` (context manager with `.elapsed`) and `RequestTiming` (`arrival`, `first_token`,
   `token_times`, `finish`; `record_token`, `record_finish`; `ttft`, `itls`, `num_output_tokens`,
   `latency`).
@@ -2312,9 +2694,9 @@ HTTP server (`nanoserve/server/api.py` and `nanoserve/server/protocol.py`), froz
   `NANOSERVE_*`; there is no seed variable). `ApiError(status_code, message, *, type, param,
   code)`, `GroupStreamingResponse`, and the encoders are internal.
 - Routes (the contract S09 drives):
-  - `GET /health`: 200 `{"status": "ok", "model": <served name>}` while the engine thread is
-    alive; 503 `{"status": "unavailable"}` otherwise. It holds no KV utilisation and no
-    environment stamp (S09 adds both; D2 forbids reading engine state on the loop today).
+  - `GET /health`: 200 `{"status": "ok", "model": <served name>, "kv": ..., "engine": ...,
+    "env": ...}` while the engine thread is alive (S09 added the last three, from a snapshot the
+    engine thread publishes: see the S09 interfaces); 503 `{"status": "unavailable"}` otherwise.
   - `GET /v1/models`: `{"object": "list", "data": [{"id": <served name>, "object": "model",
     "created", "owned_by": "nanoserve"}]}`. **The served name is the literal `MODEL_ID` string**
     (a path such as `./models/Qwen__Qwen3-0.6B` in local runs, not the Hub id), so a client must
@@ -2456,6 +2838,137 @@ Examples and scripts (S08):
   (`uv run pytest -m "parity and not cuda" -rs tests/test_server_real.py`: needs the Qwen3 weights,
   not Gemma, and the golden file for Qwen3 on MPS).
 
+Benchmark harness, `/health` body, engine stats, and the env stamp, frozen in S09. The plan
+(`docs/superpowers/plans/2026-12-05-s09-bench.md`) and the code are the source; the roadmap's
+cross-session `bench` line (`run_sweep(...)`, `compute_metrics(...)`, a schema with `base_url` and
+`results`) is superseded by what follows (`compute_point`, schema 1):
+
+- `GET /health` 200 body, exactly five keys: `status` ("ok"), `model` (the served name, as in S08),
+  `kv` (`EngineStats.to_dict()`), `engine` (`AsyncEngine.engine_info`), `env` (the env stamp). The
+  503 body stays `{"status": "unavailable"}`. The loop reads only the snapshot the engine thread
+  published; `env` is taken once in the lifespan (`await asyncio.to_thread(env_provider)`, after the
+  `LLMEngine` exists and before `AsyncEngine.start()`) and kept on `app.state.env`.
+  `create_app(config=None, *, engine=None, env_provider=env_stamp)`; tests pass a stub provider
+  (`tests/server_helpers.tiny_app` does by default).
+- `EngineStats` (frozen dataclass in `nanoserve/engine/llm_engine.py`, exported from
+  `nanoserve.engine`): `kv_blocks_total`, `kv_blocks_free`, `kv_pool_used` (`(total - free) /
+  total`), `kv_slot_utilization` (`FACTS.md` section 5's fraction of allocated KV slots that hold
+  live tokens: the sum of `num_computed_tokens` over `scheduler.running` divided by allocated blocks
+  times `block_size`; `None` when no block is allocated), `num_running`, `num_waiting`, `num_steps`
+  (`step()` calls that ran the model), `num_preemptions_total` and `num_discarded_tokens_total`
+  (both totals since engine start); `to_dict()`. `LLMEngine.stats()` is for the engine thread only;
+  `LLMEngine.kv_budget_bytes: int | None` (None when `num_kv_blocks` was given). The utilisation
+  formula assumes no block is shared between tables, so S18's prefix sharing must make it
+  reference-count aware (a comment in `stats()` says so).
+- `AsyncEngine.stats -> EngineStats`: the snapshot the engine thread publishes after each command
+  batch and after every `step()` returns, before `_dispatch` posts that step's outputs (so a client
+  that saw its stream end never reads older stats); none in `_shutdown`; before `start()` it is the
+  idle snapshot from `__init__`. `AsyncEngine.engine_info -> dict[str, object]`: every
+  `EngineConfig` field (`dtype` as a string such as `torch.bfloat16`, paths as strings) plus
+  `kv_budget_bytes`, JSON-safe, returned as a deep copy. A field added to `EngineConfig` later is
+  stamped without a change here.
+- `SchedulerOutput.num_discarded_tokens: int = 0`: the sum of `num_computed_tokens` over the
+  sequences evicted in that step (read before `reset_for_recompute`); `Scheduler._preempt` returns
+  the figure. `log_step` carries it next to `num_preempted`.
+- `ENV_STAMP_KEYS` now ends with `"git_commit", "git_dirty"` (S09 appended them; the S02 line
+  "exactly those keys" stands with these two added, and `env_stamp()` returns exactly the tuple's
+  keys). `git_commit` is `NANOSERVE_GIT_COMMIT` when set and non-empty (then `git_dirty` is `None`),
+  else `git rev-parse HEAD` in the package directory, else `None`. `git_dirty` comes from `git
+  status --porcelain --untracked-files=no`: `False` for exit 0 and empty output, `True` for exit 0
+  with output, `None` otherwise. `NANOSERVE_GIT_COMMIT` is the only environment variable whose value
+  the stamp records. `git_state(directory: Path | None = None) -> tuple[str | None, bool | None]` in
+  `nanoserve/utils/logging.py` makes no torch call (importing the module still loads torch).
+- `bench.metrics`: `RequestRecord(max_tokens, send_time, scheduled_time, first_text_time,
+  text_times, end_time, done, prompt_tokens, completion_tokens, error)` with properties `ok`,
+  `ttft`, `e2e`, `tpot`, and methods `failure_reason()` (the reasons: the error text, `"no usage"`,
+  `"no [DONE]"`, `"length mismatch"`; the harness also uses `"timeout"`) and `last_time()`;
+  `percentile(values, q)` (linear interpolation, `None` for an empty list); `compute_point(records,
+  *, request_rate, slo_ttft_ms, slo_tpot_ms, workload_sha256=None) -> dict` (floats rounded to
+  `DECIMALS = 3`); `throughput_at_slo(points, slo_ttft_ms)`; `peak_throughput(points)`;
+  `round_floats`. No numpy import.
+- `bench.harness`: `arrival_offsets(n, rate, seed)` (seeded Poisson, all 0.0 for inf),
+  `served_model(client, base_url)` (`GET /v1/models`, `data[0].id`), `read_health(client, base_url)`
+  (`None` on a non-200 or any failure, `{}` for a 200 with an empty or non-JSON body),
+  `one_request(client, base_url, model, item, *, scheduled_time, temperature, request_timeout) ->
+  RequestRecord`, `run_point(base_url, model, items, *, rate, seed, temperature, request_timeout,
+  health_interval) -> (records, health summary)`; constants `SIDE_TIMEOUT = 5.0`, `POOL_HEADROOM =
+  8`. The health summary holds `kv_pool_used_{max,mean}`, `kv_slot_utilization_{max,mean}`,
+  `num_running_max`, `health_samples`, and the `kv` dicts before and after the point.
+- `bench.workloads.sharegpt`: `SHAREGPT_REPO`, `SHAREGPT_FILE`, `SHAREGPT_REVISION`,
+  `SHAREGPT_SHA256` (the pinned values in the S09 evidence), `MIN_LEN = 4`, `MAX_PROMPT_LEN = 1024`,
+  `MAX_TOTAL_LEN = 2048`, `WorkItem(prompt, prompt_len, max_tokens)`, `download_sharegpt()`
+  (`hf_hub_download` plus a sha256 check), `tokenizer_encoder(model)`, `is_valid_sequence`,
+  `sample_sharegpt(path, *, num_requests, seed, encode, expected_sha256=SHAREGPT_SHA256)` (raises
+  `ValueError` rather than repeat a prompt), `workload_sha256(items)`, `workload_meta(items, *,
+  seed, path_sha256)`, `file_sha256`, `verify_sha256`. `json.load` reads the whole file (risk 32).
+- `bench.sweep`: `SCHEMA_VERSION = 1`, `parse_rates("1,2,inf")` (rejects empty, NaN, 0 and below),
+  `client_env()`, `hardware_label(engine_info, env)`, `slug`, `result_file_name(engine, hardware,
+  model_label, workload)`, `check_open_files(num_items)` and `OpenFileLimitError`,
+  `run_sweep(base_url, *, engine, items, workload, rates, seed, temperature, slo_ttft_ms,
+  slo_tpot_ms, warmup, request_timeout, health_interval, model_label, server_env_overrides=None,
+  check_output=None, progress=None) -> dict`, `results_path`, and `write_results(result, out_dir, *,
+  overwrite=False) -> Path` (strict JSON: `allow_nan=False`, `indent=2`, `sort_keys=True`, a
+  trailing newline; an existing file raises `FileExistsError`). `items` is `warmup + n x len(rates)`
+  long and each point gets its own slice.
+- `python -m bench.run_ours` (`main(argv=None) -> int`): `--serve MODEL_ID` (starts `python -m
+  nanoserve.server.api` on `127.0.0.1`, `--port 0` asks the OS, in its own process group, output to
+  `--server-log`, stops it with SIGTERM then SIGKILL after `KILL_GRACE_S = 30.0`) or `--base-url`
+  (default `http://127.0.0.1:8000`; stops before the warmup unless `/health` is 200);
+  `--startup-timeout` 300, `--dataset-path`, `--dataset-sha256` (`none` skips the check, for
+  fixtures), `--tokenizer`, `--num-requests` (per point, required), `--rates` (required), `--seed`
+  0, `--warmup` 4, `--slo-ttft-ms` 2000, `--slo-tpot-ms` 200, `--temperature` 0, `--request-timeout`
+  600, `--health-interval` 0.5, `--model-label`, `--out-dir` `bench/results`, `--server-log`
+  `artifacts/bench/server.log`, `--overwrite`. Exit 0 on success, 1 on a handled error (message on
+  stderr), 128 plus the signal number after a signal (SIGTERM, SIGHUP and SIGINT take one handler,
+  which ignores every stop signal before it unwinds; commit `9481a5c`). It prints one line per point
+  and the path written. It sets `HOST` and `PORT` for the server it starts and passes the
+  `NANOSERVE_*` variables through, printing them.
+- `bench.report` (standard library only; a test checks it imports no torch): `ResultsError`,
+  `load_results(results_dir)` (sorted by file name, validates schema 1, recomputes the headline from
+  the points and raises on a mismatch, adds a `_file` key in memory only),
+  `render_results(results)`, `headline_ratio(ours, theirs) -> (float | None, reason)`,
+  `MIN_HEALTH_SAMPLES = 3` (KV columns render "—" below it). `headline_ratio` compares, in this
+  order, hardware (two "unknown" never match), `workload.workload_sha256`, `slo`, `request`, the
+  rate list, `seed`, `warmup`, `model_label`, and `server.engine.dtype` when both report one. It
+  does not compare `client_settings` (risk 29).
+- Results JSON, schema 1, as written in the real file (top-level keys, sorted): `client_env`,
+  `client_settings` (`health_interval_s`, `request_timeout_s`), `engine`, `hardware`, `headline`
+  (`throughput_at_slo` with `next_rate`, and `peak`, each `{output_throughput, request_rate,
+  ttft_ms_p95}` or `null`), `model`, `model_label`, `points`, `request` (`endpoint`, `ignore_eos`,
+  `temperature`), `schema_version`, `seed`, `server` (`engine` and `env`, each `null` when the
+  server does not report them), `server_env_overrides` (`null` in `--base-url` mode), `slo`
+  (`ttft_ms`, `tpot_ms`), `started_at`, `warmup`, `workload` (`dataset`, `file`, `file_name`,
+  `file_sha256`, `filters`, `name`, `num_items`, `num_requests`, `revision`, `seed`, `verified`,
+  `workload_sha256`). `client_settings` and `server_env_overrides` are two keys beyond the plan's
+  Task 7 list. Each point has these 32 keys: `discarded_tokens`, `duration_s`, `e2e_ms_p50`,
+  `e2e_ms_p95`, `failure_reasons`, `goodput`, `health_samples`, `inter_chunk_ms_p50`,
+  `inter_chunk_ms_p95`, `kv_pool_used_max`, `kv_pool_used_mean`, `kv_slot_utilization_max`,
+  `kv_slot_utilization_mean`, `max_send_lag_ms`, `num_failed`, `num_ok`, `num_requests`,
+  `num_running_max`, `output_throughput`, `preemptions`, `request_rate` (a number or the string
+  `"inf"`), `request_throughput`, `total_completion_tokens`, `total_prompt_tokens`, `tpot_ms_mean`,
+  `tpot_ms_p50`, `tpot_ms_p95`, `ttft_ms_mean`, `ttft_ms_p50`, `ttft_ms_p95`, `ttft_ms_p99`,
+  `workload_sha256`. The `kv_*`, `preemptions` and `discarded_tokens` values are `null` when the
+  server reports no `kv` (vLLM). The file is
+  `bench/results/{engine}__{hardware}__{model_label}__{workload}.json` slugged. One file is written
+  at the end of a run (risk 28).
+- Makefile: `bench` is `uv run python -m bench.run_ours --serve $(MODEL_ID) --model-label
+  $(MODEL_LABEL) $(BENCH_ARGS)` (`MODEL_ID` defaults to `./models/Qwen__Qwen3-0.6B`, `MODEL_LABEL`
+  to `Qwen/Qwen3-0.6B`; `--num-requests` and `--rates` are required, for example `make bench
+  BENCH_ARGS="--num-requests 100 --rates 0.05,0.1,0.2,inf"`). `bench-tiny` writes a tiny random
+  checkpoint to `artifacts/bench-tiny-model` and runs the sweep on CPU with the test fixture, 6
+  requests, rate inf, output in `artifacts/bench` (ignored by git); it needs no network and no
+  weights.
+- `scripts/readme_sync.py`: `render_results(results_dir)` is now `bench.report.render_results(
+  bench.report.load_results(results_dir))`, a `ResultsError` is a `SourceError` (exit 2), and the
+  script puts the repository root on `sys.path`.
+- `tests/bench_helpers.py` (S09; its own module, no test module imports another): `FakeBench(
+  scripts=None, *, health=None, hang_side_reads=False)`, a Starlette fake of the completions stream,
+  `/v1/models` and `/health`, with `.app`, `.bodies` and `.health_calls`; what a request gets is
+  chosen by its prompt (`normal`, `slow`, `empty_first`, `no_usage`, `no_done`, `length`, `error`,
+  `garbage`, `sse_variants`, `trickle`, `http500`, `hang`); serve it with
+  `tests/server_helpers.UvicornServer`. The fixtures are `tests/fixtures/sharegpt_fixture.json` and
+  `tests/fixtures/bench/{nanoserve_fixture,vllm_fixture}.json` with `expected_results.md`.
+
 Test helpers (later sessions may reuse them):
 
 - `tests/tiny_model.py`: `TINY_DIMS` (vocab 97, hidden 48, intermediate 80, 5 layers, 6 query
@@ -2587,7 +3100,8 @@ Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, s
   at S08, 2048 passed, 1 skipped, 322 deselected at the PR 2 gates (`make check` 74 s), and 2087
   passed, 1 skipped, 322 deselected in 91.57 s at `b4170ab` (it was 1662 passed, 1 skipped, 317
   deselected in 13.01 s at S07: `tests/test_smoke.py` and `tests/test_examples.py` now start real
-  servers and shell scripts, risk 24).
+  servers and shell scripts, risk 24); at the S09 gates 2343 passed, 1 skipped, 322 deselected
+  (`make check` 150 s, ledger), and 2367 passed after the PR fix wave (risk 30).
 - MPS gate: `uv run pytest -m "mps and not parity"` (`make test-mps`); add `-rs` to see skips
   (the one skip since S06 is the float64 sampler case); at S07, 280 passed, 1 skipped, 1699
   deselected in 5.37 s; at the S08 PR 2 gates, 282 passed, 1 skipped, 2088 deselected (7 s).
@@ -2612,6 +3126,10 @@ Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, s
   in 6 s at the PR 2 gates; this is what CI runs through `tests/test_smoke.py`) and
   `MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke` (the real model on this machine's device, 8 s at
   the PR 2 gates).
+- Bench smoke (S09): `make bench-tiny` (a tiny random checkpoint on CPU with the test fixture, 6
+  requests, no network or weights; 6 of 6 ok at the S09 gates, about 5 s in the ledger). The
+  real sweep is `make bench BENCH_ARGS="--num-requests N --rates ..."` and is a measured run, asked
+  first (S09: 81.7 min for 100 requests at four rates).
 - One test by node id: add the marker the test carries, for example
   `uv run pytest -m "not parity" tests/test_gemma3.py::test_name`, or `-m parity` for a parity
   test.
@@ -2679,8 +3197,9 @@ Scripts and test helpers from S02 and S03:
 12. The scheduler wastes recompute under memory pressure (S06 ruling, see the decisions): with
     chunked prefill on, a preempted sequence that is not the oldest can be re-admitted with a
     partial chunk and evicted again. It is bounded by the oldest sequence's remaining tokens and
-    never hangs. Nothing measures it yet; S09 and S13 decide whether to fix it (see their
-    to-dos).
+    never hangs. S09 counted it on one workload (4 preemptions and 883 discarded tokens at the
+    overloaded point, 0 elsewhere; the S09 evidence), which does not separate this mechanism out;
+    S13 decides whether to fix it (see its to-dos).
 13. The sampler's reproducibility claim stops at its input: a seeded request gets the same token
     from the same logits row whatever else is in the batch, but the model's logits are not
     batch-invariant, so an engine-level seeded run can differ with the batch around it. S07's
@@ -2695,7 +3214,8 @@ Scripts and test helpers from S02 and S03:
     flipped by rounding, as Qwen3's MPS `short-1` and `long-chunked` do against CPU) and
     re-record only on purpose, one pair at a time, with `scripts/record_golden.py`.
 16. On CPU and MPS the KV pool comes from the constant `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a
-    chosen number and not a measurement of free memory (S07 decision D5); see the S09 to-do.
+    chosen number and not a measurement of free memory (S07 decision D5); S09 recorded
+    `num_kv_blocks` in its results file and saw the pool full at 93 running sequences (risk 33).
 17. FLAKY CI TEST (a candidate fix, unconfirmed, is in the test: see "S08 follow-ups" for the
     10-green-first-attempts rule; no issue opened): `tests/test_model_runner.py::
     test_runner_matches_paged_runner_and_hf[qwen3]` and `[gemma3]` assert an exact `torch.equal`
@@ -2777,6 +3297,74 @@ Scripts and test helpers from S02 and S03:
     (`nanoserve/tokenizer.py`, deferred from Task 2).
     Note that "the smoke passes on MPS" was shown by hand
     runs; nothing in CI runs it on a GPU (the CI smoke is the tiny model on CPU).
+
+Risks 27 to 35 are new in S09 (27 is the batch scaling seen in the first measured row):
+
+27. Step time grows steeply with the batch on MPS, and the overloaded point collapses. TPOT p50 is
+    28.521 to 35.341 ms at 4 or 5 running sequences (the three paced points of the real run). In the
+    pilot it was 334 ms at rate 1 and 682 ms at inf (`num_running_max` 13 and 20, the ledger's
+    notation); in the real inf point it was 5106.649 ms at `num_running_max` 93, about 156 times the
+    0.2 req/s point's 32.729 ms (derived). At inf 57 of 100 requests timed out at 600 s and the ok
+    requests gave 2.97 output tok/s against 35.183 at 0.2 req/s (the inf figure depends on the
+    cutoff, risk 29; the pilot's 20-request points gave 28.02 tok/s at rate 1 and 25.01 at inf, so
+    throughput was flat or falling while the running count rose from 13 to 20). The per-token time
+    the client sees grows with the number running, the opposite of what batching is for. The cause
+    is not known: this is a reading of TPOT figures, not a measurement of step time (no profile was
+    taken). Candidates already in this file, none tested: the reference attention gathers and masks
+    every context at every step (S05 to-do 5); the runner rebuilds every sequence's context slot
+    list in Python each step (S07 to-do 4: 0.41 ms per 2048-token context in a reviewer's
+    measurement; its extrapolation to about 26 ms per step at 64 contexts is far below 5106 ms, so
+    by itself it cannot be the whole cause, a derived comparison); the sampler's per-call checks and
+    per-generator pipelines (S06 to-do 7). S13 profiles this first, before it changes anything.
+28. Results are written only at the end of a run. `write_results` runs once after the last point, so
+    a run that is interrupted (a signal, a closed lid, a crash) leaves no file and loses every point
+    that had finished; the real run took 81.7 min with no checkpoint. To-do: write each point as it
+    finishes and add a resume flag that skips the points a partial file already holds (the workload
+    slices are disjoint and seeded, so a resumed point sees the same prompts). S11 needs it for
+    Modal, where an interrupted run costs money.
+29. The per-request timeout decides how an overloaded point fails. The 600 s default is a chosen
+    bound (D12). At inf the point lasted 600.03 s because the 57 failed requests hit that bound, so
+    its duration, `num_ok`, throughput and p95 TTFT are a property of the cutoff as much as of the
+    engine; a longer timeout would let more requests finish and change all four (reasoning from how
+    the point is defined, not a measurement). The value is recorded in
+    `client_settings.request_timeout_s`, but `headline_ratio` does not compare `client_settings`
+    (found reading `bench/report.py` for this close-out), so S11 must either run both engines with
+    the same timeout and say so, or add the field to the comparison.
+30. CI time. The `test` job took 3 min 25 s on `main` before S09 and 3 min 30 s to 3 min 41 s after
+    (S09 close-out State section), with one run at 6 min 23 s (`ebf213c`). `tests/test_sweep.py`
+    takes 36.7 s on the Mac (ledger) and `tests/test_harness.py` 9.8 s, because they start real
+    subprocesses and a real server; the PR review measured about 38 s for the new files together
+    (`test_sweep` 28.5 s, `test_harness` 9.2 s) locally. This adds to risk 24 (the smoke tests). The
+    options are the same as there (mark the slowest tests so a pull request runs a subset, or share
+    setup).
+31. The double-signal orphan. A second stop signal that arrives while the first one's `SystemExit`
+    is still unwinding, before the teardown block that ignores signals is entered, skips the
+    teardown and leaves the server running. Seen once (pid 17662, re-parented to 1) when `pkill
+    -TERM -f "bench.run_ours --serve"` matched both `uv run` and its python child; Ctrl-C has the
+    same shape through `make` and `uv` (the ledger's reading). Status: fixed in this PR by `9481a5c`
+    (the S09 evidence has the change and its tests). After any interrupted bench run, check `pgrep
+    -fl nanoserve.server`.
+32. `sample_sharegpt` reads the whole 672,837,942-byte file with `json.load`. The peak memory is
+    roughly 2 to 4 GB; that figure is an estimate scaled from a reviewer's measurement which is not
+    recorded in the ledger or in the PR text, so it is unverified, and S09 did not measure it. The
+    sample is taken once, before the server starts (`prepare` runs before the model loads), so the
+    peak does not overlap the model load. A host with little memory (a small Kaggle or Modal
+    container) should be checked before the first run there.
+33. The KV pool sizing (risk 16) now has a measurement. On this Mac the pool of 1053 blocks
+    (`kv_budget_bytes` 2147483648, `gpu_memory_utilization` 0.9) was full at the inf point:
+    `kv_pool_used_max` 1.0 with `num_running_max` 93, below `max_num_seqs` 128, and
+    `kv_slot_utilization` 0.988 at its maximum and 0.959 on average. So at that point the pool, not
+    `max_num_seqs`, bounded the batch (a reading), and it is where the 4 preemptions and 883
+    discarded tokens came from. Nothing was tuned: the budget is still the chosen 2 GiB constant. A
+    pool from measured free memory would move the point where preemption starts.
+34. The rate grid is coarse. The headline is the highest passing point of the grid, so 35.183 tok/s
+    at 0.2 req/s means only that 0.2 passed and the next rate, inf, did not (the JSON's
+    `next_rate`). Nothing between was run. The pilot's rate-1 point (20 requests, 28.02 tok/s, p95
+    TTFT 1104 ms) suggests the interesting rates lie between 0.2 and 1 (a reading; a different
+    request count and slice). A finer grid in S11 would move the headline.
+35. One run, one seed, 100 requests per point, no repeat: run-to-run variation is unmeasured, so the
+    headline carries no error bar. The greedy workload removes sampling noise, but timing on MPS
+    varies with load and the Mac was not controlled beyond running under `caffeinate`.
 
 New to-dos from S02, by session:
 
@@ -3295,119 +3883,209 @@ Earlier to-dos that S08 resolved:
 - The two S02 detokenizer items that S07 deferred stay deferred (see D11).
 - Still flagged for Sourav (not resolved): R1 (b) of the S06 plan (see the S06 decisions).
 
+New to-dos from S09, by session:
+
+1. This PR (status as of this close-out):
+   - The double-signal orphan (risk 31): fixed in this PR by `9481a5c` (the S09 evidence has the
+     change and its tests).
+   - The README per-point table printed goodput with one decimal (0.0, 0.1, 0.2 for the real run),
+     which hid 0.041. Fixed in this PR by `6561bb4`: the per-point table prints goodput with 3
+     decimals (`tests/fixtures/bench/expected_results.md` and `tests/test_report.py` changed with
+     it).
+   - The unresolved nit from the PR #56 re-review: a run on an unverified dataset still names the
+     dataset and file in `workload`; `workload.verified` is false and says so.
+2. S10 (CUDA, Kaggle): nothing new is required from S09. Notes that help:
+   - `python -m bench.run_ours --serve` starts the server and the client on one host, so a Kaggle
+     sweep needs no `HOST=0.0.0.0`; that is needed only when the client is on another machine (a
+     container, a Modal function calling out), as in S08's to-do 3.
+   - A Kaggle notebook copy of the repository has no `.git`, so `env.git_commit` would be `null`:
+     set `NANOSERVE_GIT_COMMIT` from the host's checkout (the mechanism of S02 to-do 5, now built;
+     `git_dirty` is then `null`).
+   - The env stamp is taken on the server, once at startup, so the CUDA context opens there and not
+     in the client (D5). `engine_info` stamps `attention_backend`, so a Triton run says so in its
+     JSON with no change to `/health`. Kaggle numbers are never the headline (design section 3).
+   - The open-file check reads the process's soft limit; a Linux host can differ from the Mac
+     (`ulimit -n`).
+3. S11 (container, Modal, vLLM, baseline results):
+   - Write `bench/run_vllm.py` so it drives the same `bench.harness` client and `bench.sweep`
+     writer, with `engine` set to `vllm`. vLLM's `/health` answers 200 with an empty body, which
+     `read_health` reads as `{}`; `kv`, `engine` and `env` are then `null` and the report labels the
+     hardware "unknown", and `headline_ratio` refuses two unknown hardware labels. `run_sweep` reads
+     the stamp only from `/health` (a reading of the code), so S11 needs a way to supply the stamp
+     and the hardware label for vLLM, for example from the Modal runner. The request fields (D7) are
+     accepted by vLLM.
+   - Add the fixed-length workload (`bench/workloads/fixed_len.py`, D11), the throughput against p95
+     TTFT plot (`plot.py`), and `docs/RESULTS.md` with its published rows cited (`FACTS.md` rule: a
+     published figure carries its source URL, hardware and model); update the repo description (risk
+     8) when a measured A100 result exists.
+   - Point checkpointing and a resume flag (risk 28) before the Modal run; the timeout (risk 29);
+     `NANOSERVE_GIT_COMMIT` in the image; `HOST=0.0.0.0` in the container.
+   - vLLM runs with prefix caching on: the harness gives every point its own disjoint slice of the
+     sample (D6), so no prompt is sent twice in a run and vLLM gets no cache hits from repeats; keep
+     that in the vLLM runner.
+   - The ratio's comparability rules are `headline_ratio`'s (hardware, `workload_sha256`, SLO,
+     request, rates, seed, warmup, model label, dtype); the Mac row can never be compared with an
+     A100 row (different hardware), so the ratio needs both engines on the same A100 with the same
+     sample. Add `client_settings` to the check or use the same timeout (risk 29). The workload hash
+     covers the prompts and `max_tokens`, so both engines must tokenize with the same tokenizer (the
+     served model's).
+   - Text comparisons must stay greedy: the sampler differences against vLLM v0.34.0 (S09 evidence)
+     are in top-k ties, top-p rounding, the temperature floor and the RNG. S07 D7's note also stands
+     (the ending token is not decoded into the text).
+   - Replace the roadmap's cross-session `bench` line (`compute_metrics`, the old schema) with the
+     frozen interfaces above, and the "S11 (A100)" placeholder rows with measured ones.
+4. S13 (profile): profile the batch scaling first (risk 27: TPOT 28.5 to 35.3 ms at 4 to 5 running,
+   5106.649 ms at 93), with the sampler and runner items already listed (S06 to-do 7, S07 to-do 4),
+   then use the S09 preemption counts (4 preemptions, 883 discarded tokens at the overloaded point,
+   0 elsewhere) as the baseline for the risk 12 decision. `EngineStats` and the bench JSON carry the
+   counters; `log_step` carries `num_discarded_tokens`.
+5. S18 and S20: S18's prefix sharing makes `EngineStats.kv_slot_utilization` wrong unless it becomes
+   reference-count aware (risk in the `stats()` comment; S06 to-do 9 lists the other admission
+   assumptions). S20's `/metrics` can read `AsyncEngine.stats` (no new engine access); `/health` now
+   carries the stamp and the stats, and the readiness split and backpressure stay S18 and S20.
+6. Cleanup, any session that touches these files: the nit above. The ledger's cleanup list was taken
+   by the cleanup pass `53aff56`; the ledger does not record what that pass left, so check the
+   ledger before relying on this.
+
+Earlier to-dos that S09 resolved:
+
+- S02 to-do 5 (`git_commit` in the env stamp, with a way to pass it in): `ENV_STAMP_KEYS` ends with
+  `git_commit` and `git_dirty`, `NANOSERVE_GIT_COMMIT` passes it in, and the "exactly those keys"
+  line is amended (Interfaces, S09).
+- S06 to-do 6 (measure the preempt and re-admit waste, and compare sampling with vLLM): counted
+  (`SchedulerOutput.num_discarded_tokens`, `EngineStats`, the point deltas): 4 preemptions and 883
+  discarded tokens at the inf point, 0 at the three paced points; the sampler order was compared
+  with vLLM v0.34.0 (S09 evidence). Whether to change the scheduler (a Phase A clamp or a watermark)
+  stays open for S13; nothing was changed.
+- S07 to-do 2 (bench items): `log_step` carries Python ints only (and now `num_discarded_tokens`);
+  `num_kv_blocks` and `kv_budget_bytes` are recorded in every results file (`server.engine`). The
+  runner's Python slot rebuild stays S13's.
+- S08 to-do 2 (the bench client and server): the client reads the model name from `/v1/models`,
+  probes liveness with `/health`, sends only the D7 fields, takes token counts from `usage`, sets
+  `temperature`, `max_tokens` and `ignore_eos` explicitly, uses greedy decoding for reproducible
+  text, and never sends a large prompt (the sample filters prompts above 1024 tokens); `/health`
+  returns the KV state and the stamp.
+- Still open from S08: the flaky `test_runner_matches_paged_runner_and_hf` confirmation (S08 to-do
+  1; S09 did not track the 10-first-attempt rule, and its one red `test` run failed in `test_sweep`,
+  not in that test), S08 to-dos 3 to 6 and 8, and R1 (b) of the S06 plan, still flagged for Sourav.
+
 ## Next session
 
-S09: benchmark harness and the Mac MPS benchmark row (design section 7 row #12, so issue #13
-"[S09] Benchmark harness", label `feature`, milestone v0.1-baseline; checked with `gh issue view
-13` for this close-out: its body cites design section 7 row #12 and the roadmap's session S09).
-The roadmap row (`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`) lists one issue, so
-expect one feature PR (`Closes #13`, branch `feat/13-<slug>`) and then a close-out PR (`Refs
-#13`); the S09 plan decides the split, as S02, S03, S06, and S08 did when they shipped two. The
-row's files are `bench/*`, `bench/workloads/sharegpt.py`, `tests/test_metrics.py`, and
-`tests/test_report.py`. Issue #13's acceptance criteria: a real ShareGPT sample, seeded; token
-counts taken from `usage`, not the SSE chunk count; the environment stamp taken on the server via
-`/health`; the headline computed as throughput at equal p95 TTFT; metrics unit tests and a
-report-generator test with fixture JSON; the first measured table (Apple M6) in the README,
-labelled with its hardware. Design row #12 adds that `/health` reports KV utilisation and that the
-reference's 16 hand-written prompts are not ShareGPT. Compute: the Mac (MPS); anything that could
-cost money or run long is asked first (the compute policy in memory: Mac MPS, then Kaggle T4,
-then Modal under a $5 run approval). `bench/results/*.json` is committed (not ignored), and
-`render_results` in `scripts/readme_sync.py` is S09's to extend (the README results section shows
-only "measure with the harness" rows until then).
+S10: the CUDA path, the Triton decode kernel and the Kaggle runner (design section 7 row #15, so
+issue #16 "[S10] Triton decode kernel", label `perf`, milestone v0.1-baseline; checked with `gh
+issue view 16` for this close-out: its body cites design section 7 row #15 and roadmap session S10).
+The roadmap row (`docs/superpowers/plans/2026-12-04-nanoserve-roadmap.md`, S10) lists one issue, so
+expect one feature PR (`Closes #16`, branch `feat/16-<slug>`) and then a close-out PR (`Refs #16`);
+the S10 plan decides the split, as S02, S03, S06, S08 and S09 did when they shipped two. The row's
+files are `nanoserve/attention/triton_paged.py`, `scripts/kaggle_run.py` and
+`tests/test_triton_paged.py`. Issue #16's acceptance criteria: the kernel is vectorized over block
+tokens (not a per-token scalar loop, with the GQA bug fixed in it); parity with the reference path
+on a Kaggle T4 in FP16 (`tests/test_triton_paged.py`); the CUDA suite is green on the T4. The
+roadmap's gate adds that the Kaggle log goes in the PR. Compute: Kaggle (the free T4, driven through
+the Kaggle API, `scripts/kaggle_run.py --branch <name> --marker <cuda|bench> [--gpu t4]` writing
+`artifacts/kaggle/<branch>.log`); the Mac for everything that does not need CUDA. Ask Sourav before
+anything that costs money or runs long (the compute policy in memory: the Mac MPS first, then the
+Kaggle T4, then Modal under a $5 run approval; S10 needs no Modal).
 
-First read this file, the S09 row of the roadmap, design section 7 row #12 and sections 10 and 12,
-issue #13, `FACTS.md` section 0 (no number that was not measured), the S08 sections of this file
-(the HTTP contract under "Interfaces now frozen", risks 17 to 26, the S08 to-dos), the S08 plan
-(`docs/superpowers/plans/2026-12-05-s08-server.md`, decisions D2, D6, D8, D9, D10),
-`nanoserve/server/api.py` (`/health`, `_event_stream`), `nanoserve/engine/async_engine.py`,
-`examples/stream_client.py` (a working reader of the stream and of `usage`), `scripts/env_report.py`
-and `nanoserve/utils` (`env_stamp`, `ENV_STAMP_KEYS`), and `scripts/readme_sync.py`. Then write the
-S09 plan with `superpowers:writing-plans`.
+First read this file, the S10 row of the roadmap, design section 7 row #15 and sections 10 and 12,
+issue #16, `FACTS.md` section 0 (no number that was not measured), the S10 to-dos below, risks 1, 4,
+14 and 17, `nanoserve/attention/paged_attention.py` (the reference the kernel must match: the GQA
+group size, the `sliding_window` rule, the slot layout), `nanoserve/model/base.py`
+(`_check_attention_backend`, `forward`'s `block_tables` and `seq_lens`),
+`nanoserve/engine/model_runner.py` (what the runner passes to the model),
+`nanoserve/engine/llm_engine.py` (`_free_kv_bytes`), the S09 interfaces in this file (the stamp is
+taken on the server; `engine_info` stamps the attention backend), and
+`tests/test_paged_attention.py` with `tests/paged_helpers.py` (the dense oracle and the window
+boundary tests to reuse). Then write the S10 plan with `superpowers:writing-plans`.
 
-Starting facts from S08 (all verified in the merged code or the evidence above):
+Starting facts from S09 (all verified in the merged code or the evidence above):
 
-- The server is `MODEL_ID=<dir or Hub id> uv run python -m nanoserve.server.api` or
-  `uv run python examples/serve.py --model <dir or id>`; `HOST` defaults to `127.0.0.1` and `PORT`
-  to 8000. `/health` answers `{"status": "ok", "model": <name>}` or 503, and carries no KV
-  utilisation and no environment stamp yet. `/v1/models` lists one model whose id is the literal
-  `MODEL_ID` string (read it; do not assume the Hub id).
-- The engine runs on its own daemon thread (`AsyncEngine`); prompts are tokenized there, so
-  request cost shows up in the first-chunk latency. The event loop reads no engine state (D2).
-- Streaming sends a chunk only for non-empty text or a request's last output; `usage` (with
-  `stream_options.include_usage`) is the only exact token count; `completion_tokens` counts the
-  token that ended the request. A client that disconnects aborts its request within one step and
-  the blocks are freed.
-- The defaults are temperature 1.0, `max_tokens` 128, `top_k` disabled, `seed` null (the shared
-  stream of engine seed 0). Fields the server does not implement are 400s (D8). Chat on Qwen3
-  thinks unless the request sends `chat_template_kwargs: {"enable_thinking": false}`.
-- Preemption and re-admit waste (risk 12) is still unmeasured; `SchedulerOutput.num_preempted` is
-  in the DEBUG `log_step`. The KV pool on CPU and MPS comes from the constant
-  `NON_CUDA_KV_BUDGET_BYTES` (2 GiB), a chosen number (risk 16); a benchmark row must record
-  `num_kv_blocks`.
-- The fast gate is slow now (about 74 to 92 s on the Mac; the pytest step on CI took 157.89 s at PR
-2's head `dc1aca9` and
-  185.64 s on `main` at `b4170ab`, both 2082 passed, 6 skipped, 322 deselected) because
-  `tests/test_smoke.py` runs real shell scripts; run a single file while developing and the whole
-  gate before a PR. The `test` check can fail on `test_runner_matches_paged_runner_and_hf`
-  (risk 17): re-run the failed job, and do not read it as your regression until you checked that
-  the same two failures with 7.15e-7 and 9.54e-7 are the whole failure.
-- Commands: `make check`, `make test-mps`, and `make test-golden` (golden ids must not change)
-  whenever the engine, the runner, the sampler, the scheduler, or a model changes;
-  `make test-server`, `make smoke-tiny`, and `MODEL_ID=./models/Qwen__Qwen3-0.6B make smoke`
-  whenever the server, the examples, or the smoke script changes.
+- The Mac row exists: Qwen3-0.6B on the Apple M6 GPU (MPS), bfloat16, the reference attention
+  backend, 35.183 output tok/s at 0.2 req/s with p95 TTFT 253.732 ms (ShareGPT, seed 0, 100 requests
+  per point; `bench/results/nanoserve__apple-m6-mps__qwen-qwen3-0-6b__sharegpt.json`). The inf point
+  failed (57 of 100 requests timed out at 600 s). Per-token time grows steeply with the batch (risk
+  27); profiling that is S13's, and the CUDA numbers come from the same harness in S11.
+- `make bench` and `make bench-tiny` run the harness; `bench-tiny` needs no network or weights and
+  is the quick check that a change did not break the pipeline (about 5 s in the ledger). The server
+  and the client of `bench.run_ours --serve` run on one host.
+- `/health` returns `kv`, `engine` (with `attention_backend`, `device`, `dtype`, `num_kv_blocks`,
+  `kv_budget_bytes`) and `env` (with `git_commit` and `git_dirty`); the stamp is taken once on the
+  server, so on CUDA the context opens there. `NANOSERVE_GIT_COMMIT` supplies the commit where there
+  is no `.git`.
+- The reference attention gathers and masks every context at every step (S05 to-do 5), and
+  `ModelRunner` passes no `block_tables` and no `seq_lens` to `model.forward`; S10 adds them (S04
+  to-do 3, S07 to-do 3).
+- The fast gate takes about 150 s on the Mac (`make check`, ledger) and the CI `test` job took 3 min
+  30 s to 3 min 41 s at S09 (risks 24 and 30); run a single file while developing.
 
-To-dos for S09 from the earlier sessions:
+To-dos for S10 from the earlier sessions:
 
-- S02 to-do 5: add `git_commit` to the env stamp (from `git rev-parse HEAD`, with a way to pass it
-  in on hosts that have no `.git`) before the results-JSON schema is fixed, and amend the "exactly
-  those keys" line in the interfaces.
-- S06 to-do 6: measure the preempt and re-admit waste (risk 12) before changing it; count
-  `num_preempted` and the prefill tokens computed and then discarded on the bench workloads. S09
-  also compares sampling against vLLM (top-k is applied before top-p here, as in Hugging Face and
-  vLLM).
-- S07 to-do 2 (bench): `log_step` carries Python ints only and no phase counts; the KV pool is
-  sized from a constant on CPU and MPS (record `num_kv_blocks` and `kv_budget_bytes`); the
-  runner rebuilds each context's slots in Python every step (S13's).
-- S08's list above ("New to-dos from S08", item 2), and risks 17 to 19 and 24.
-- R1 (b) of the S06 plan is still flagged for Sourav (see the S06 decisions): it merged under the
-  PR text that flagged it.
-- S11 to-do 8 and the other later-session items stay where they are.
+- S02 to-do 6: pass `dtype=torch.float16` explicitly on the T4; add a `@pytest.mark.cuda` twin of
+  `test_import_without_triton` asserting `torch.cuda.is_initialized()` stays False after importing
+  `nanoserve`.
+- S04 to-do 3: `attention_backend="triton"` raises `NotImplementedError` naming S10 from
+  `_check_attention_backend` in `nanoserve/model/base.py`; relax it in that one place. S05 to-do 3:
+  `paged_attention_triton` must accept `sliding_window` with the same rule (`p - window < c <= p`,
+  keyword-only, `None` for full causal) and Gemma's `query_pre_attn_scalar` scale as `scale`.
+- S06 to-do 8: add a `cuda` parameter to the sampler tests' `device` fixture and a measured `cuda`
+  key in the tolerance tables (S04 plan rule R11); check the FP16 logits path and a CUDA generator.
+- S07 to-do 3: the CUDA branch of `_free_kv_bytes` (`torch.cuda.mem_get_info()[0]`) is tested only
+  with a monkeypatch; check it on the T4, with the engine and sampler on CUDA. `hf_greedy_ids` and
+  the gates run on CPU FP32 only; the golden files cover CPU FP32 and MPS BF16, and the T4 is FP16,
+  so it needs its own recording or its own rule (nothing decides it yet).
+- S08 to-do 1: the flaky `test_runner_matches_paged_runner_and_hf` (risk 17). S10 changes the runner
+  and so probably touches `tests/test_model_runner.py`: if the flake showed again, replace the exact
+  `torch.equal` on CPU with a bound measured on the CI platform (S04 plan rule R11); do not loosen
+  it by guess.
+- S08 to-do 3: the CUDA smoke (`scripts/smoke.sh` is device-agnostic; on a host without `uv` run
+  `PYTHON=python bash scripts/smoke.sh`; `HOST=0.0.0.0` if the client is on another machine).
+- Risk 1: Kaggle and Modal would receive CPU-only torch from the lock, and `cuda` tests would skip
+  silently; add a GPU extra or install the host's CUDA torch, install the `dev` extra to get pytest,
+  and consider an environment flag that turns a cuda skip into a failure. Risk 4: the S10
+  `scripts/kaggle_run.py` has no issue line (add it to the plan).
+- Risk 14: the sampler and scheduler ran on CPU and MPS only. Kaggle numbers are never the headline
+  (design section 3).
 
 Standing rules for the session:
 
-- Reviewers and rechecks run on Opus at high effort, not extra-high (Sourav's instruction since
-  S04, held through S08; it overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on
-  Sonnet at high effort. Reading (PR comments, CI logs, and the like) runs on Sonnet at high
-  effort.
+- Reviewers and rechecks run on Opus at high effort, not extra-high (Sourav's instruction since S04,
+  held through S09; it overrides the roadmap and `~/.claude/CLAUDE.md`). Implementers run on Sonnet
+  at high effort. Reading (PR comments, CI logs, and the like) runs on Sonnet at high effort.
 - Every pytest command spells out `not parity` (a command-line `-m` replaces the default). The
-  real-model gates are run by name: `make test-parity`, `make test-golden`, and `make test-server`
+  real-model gates are run by name: `make test-parity`, `make test-golden` and `make test-server`
   after the checkpoints are downloaded.
-- Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`,
-  then commits (a stale README fails the `readme` check).
-- Ask Sourav before every merge; an earlier approval never carries over to a later PR (for PR #53
-  he gave an advance, conditional approval, R11, which lapsed when the first review found 2
-  Important findings, so the controller asks again; the rule itself stays). Ask before installing
-  anything or running anything that costs money or runs long.
+- Each PR updates `docs/progress.yml` first, then runs `uv run python scripts/readme_sync.py`, then
+  commits (a stale README fails the `readme` check).
+- Ask Sourav before every merge; an earlier approval never carries over to a later PR (S09: he
+  approved #56's merge with "yes approved"; this PR's merge was still to be asked when this file was
+  written). Ask before installing anything or running anything that costs money or runs long (S09's
+  download, pilot and real run were each asked first).
 - `tests/conftest.py` stays self-contained (`tests/test_conftest_markers.py` copies it into a
   `pytester` run); shared test helpers go in their own module, as `tests/engine_helpers.py`,
-  `tests/server_helpers.py`, and `tests/golden_helpers.py` do, and no test module imports another.
+  `tests/server_helpers.py`, `tests/golden_helpers.py` and `tests/bench_helpers.py` do, and no test
+  module imports another.
 - `FACTS.md` section 0: no number in code, docs, README, GIF, or PR text that was not measured or
-  taken from a cited source; derived arithmetic is labelled; every test tolerance is measured and
-  an exact 0 is `torch.equal`.
+  taken from a cited source; derived arithmetic is labelled; every test tolerance is measured and an
+  exact 0 is `torch.equal`. `STYLE.md` governs the prose: plain measured sentences, no
+  self-description as honest.
+- A measured run is made from a clean checkout of `main` (the results JSON records `git_commit` and
+  `git_dirty`), under `caffeinate` on the Mac, after Sourav approved its duration. Nothing from a
+  dirty tree is committed as a result.
 - Do not pull later work forward; branches are `feat/<issue#>-<slug>` from `main`, never stacked,
   squash-merged, with `Closes #<issue>` (close-out PRs say `Refs`).
-- The subagent-driven protocol, as S08 ran it (the ledger is
-  `.superpowers/sdd/<date>-<slug>/progress.md`, with a brief and a report per task, not
-  committed): a plan reviewed by Opus before any code; a pre-flight scan of task pairs that share
-  a file or an interface; per task, RED first and mutants (each applied alone, seen failing,
-  reverted), then an Opus task review, then fix rounds (the ledger counts them out of 5) with a
-  clean re-review; deferred minors collected in a cleanup list and fixed by one cleanup pass;
-  every ruling written in the ledger as a `Ruling:` line with what it costs if wrong; PR gates run
-  as a measurement-only report; one whole-branch Opus review posted on the PR as "Automated review
-  (Claude Opus)", one fix wave, and a scoped re-review. Hang-prone code gets a hard timeout on
-  every wait. After mutant runs, check for leftover processes (`pgrep`): S08 found a pytest
-  that a mutant had hung for 2 h 43 min.
-- The model objects call `paged_attention_reference(query, key, value, kv_cache, layer, meta,
-  scale, sliding_window=...)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`.
-  Gemma passes `config.sliding_window` on its sliding layers and `None` on the full ones; Qwen3
-  never passes it.
+- The subagent-driven protocol, as S09 ran it (the ledger is
+  `.superpowers/sdd/<date>-<slug>/progress.md`, with a brief and a report per task, not committed):
+  a plan reviewed by Opus before any code; a pre-flight scan of task pairs that share a file or an
+  interface (two writers never share the index); per task, RED first and mutants (each applied
+  alone, seen failing, reverted), then an Opus task review, then fix rounds (the ledger counts them
+  out of 5) with a clean re-review; deferred minors collected in a cleanup list and fixed by one
+  cleanup pass; every ruling written in the ledger as a `Ruling:` line with what it costs if wrong;
+  PR gates run as a measurement-only report; one whole-branch Opus review posted on the PR as
+  "Automated review (Claude Opus)", one fix wave, and a scoped re-review. Hang-prone code gets a
+  hard timeout on every wait. After mutant runs, and after any interrupted run, check for leftover
+  processes (`pgrep -fl pytest`, `pgrep -fl nanoserve.server`): S08 found a pytest that a mutant had
+  hung for 2 h 43 min, and S09 found a server orphaned by a double signal (risk 31).
+- The model objects call `paged_attention_reference(query, key, value, kv_cache, layer, meta, scale,
+  sliding_window=...)` with `key` and `value` shaped `(tokens, num_kv_heads, head_dim)`. Gemma
+  passes `config.sliding_window` on its sliding layers and `None` on the full ones; Qwen3 never
+  passes it.
