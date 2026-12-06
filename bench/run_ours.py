@@ -51,10 +51,10 @@ SERVER_ARGV = [sys.executable, "-m", "nanoserve.server.api"]
 KILL_GRACE_S = 30.0
 # Seconds between two ``/health`` polls while the server starts (a chosen value).
 STARTUP_POLL_S = 0.5
-# Signals that stop a ``--serve`` run; the exit code is 128 plus the number, as a shell reports it.
-HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
-# SIGINT is not handled here (it already raises KeyboardInterrupt) but is ignored in teardown too.
-STOP_SIGNALS = (*HANDLED_SIGNALS, signal.SIGINT)
+# Signals that stop a ``--serve`` run; the exit code is 128 plus the number, as a shell reports it
+# (130 for SIGINT, whose default handler is replaced so it takes the same path as the others).
+HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+STOP_SIGNALS = HANDLED_SIGNALS
 # Where a result that could not be written is saved (ignored by git).
 FAILED_DIR = Path("artifacts/bench")
 
@@ -84,6 +84,15 @@ def _signal_group(pid: int, sig: signal.Signals) -> None:
         os.killpg(pid, sig)
 
 
+def _ignore_stop_signals() -> dict[int, Any]:
+    """Set every stop signal to ``SIG_IGN``; returns the handlers it replaced."""
+    previous_handlers: dict[int, Any] = {}
+    for sig in STOP_SIGNALS:
+        with contextlib.suppress(ValueError):  # not the main thread: no handlers to swap
+            previous_handlers[sig] = signal.signal(sig, signal.SIG_IGN)
+    return previous_handlers
+
+
 @contextlib.contextmanager
 def _stop_signals_held() -> Iterator[None]:
     """Ignore the stop signals for the block, then restore their handlers.
@@ -95,10 +104,7 @@ def _stop_signals_held() -> Iterator[None]:
     inside the block, so no child inherits the ignore (an ignored signal survives ``exec``).
     The run is already stopping, so a signal that arrives meanwhile is dropped.
     """
-    previous_handlers: dict[int, Any] = {}
-    for sig in STOP_SIGNALS:
-        with contextlib.suppress(ValueError):  # not the main thread: no handlers to swap
-            previous_handlers[sig] = signal.signal(sig, signal.SIG_IGN)
+    previous_handlers = _ignore_stop_signals()
     try:
         yield
     finally:
@@ -404,6 +410,11 @@ async def serve_and_run(args: argparse.Namespace) -> int:
 
 
 def _on_signal(signum: int, frame: Any) -> None:
+    # Ignore every stop signal before unwinding: ``make``, ``uv run`` and python all get the same
+    # SIGTERM or SIGINT within a few milliseconds, and a second one landing while the first one's
+    # ``SystemExit`` is still unwinding toward ``start_server``'s finally would cut the unwind
+    # short and skip the teardown that stops the server. ``main`` restores the handlers last.
+    _ignore_stop_signals()
     raise SystemExit(128 + signum)  # unwinds through ``start_server``'s finally
 
 
@@ -414,8 +425,8 @@ def main(argv: list[str] | None = None) -> int:
         validate_settings(args)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         if args.serve is not None:
-            # A signal to this command must stop the server it started, so each one unwinds
-            # (SIGINT already does, as KeyboardInterrupt). SIGHUP is a closed terminal.
+            # A signal to this command must stop the server it started, so each one unwinds.
+            # SIGHUP is a closed terminal.
             for sig in HANDLED_SIGNALS:
                 with contextlib.suppress(ValueError):  # not the main thread: keep the default
                     previous[sig] = signal.signal(sig, _on_signal)
