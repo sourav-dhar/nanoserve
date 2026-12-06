@@ -27,14 +27,14 @@ blocks (which are not headings of their own):
 - line 2841: Interfaces: S09 /health, engine stats, env stamp, bench package, results JSON
 - line 2972: Interfaces: test helpers
 - line 3096: Interfaces: test-run commands
-- line 3154: Known risks and to-dos
-- line 3219: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
-- line 3301: Risks 27 to 35 (new in S09; 27 is the batch scaling)
-- line 3779: New to-dos from S08, by session
-- line 3862: Earlier to-dos that S08 resolved
-- line 3886: New to-dos from S09, by session
-- line 3950: Earlier to-dos that S09 resolved
-- line 3972: Next session (S10)
+- line 3156: Known risks and to-dos
+- line 3221: Risks 17 to 26 (new in S08; 17 is the flaky CI test)
+- line 3303: Risks 27 to 35 (new in S09; 27 is the batch scaling)
+- line 3789: New to-dos from S08, by session
+- line 3872: Earlier to-dos that S08 resolved
+- line 3896: New to-dos from S09, by session
+- line 3960: Earlier to-dos that S09 resolved
+- line 3982: Next session (S10)
 
 ## State
 
@@ -3101,7 +3101,9 @@ Test-run commands (a command-line `-m` replaces the default `-m 'not parity'`, s
   passed, 1 skipped, 322 deselected in 91.57 s at `b4170ab` (it was 1662 passed, 1 skipped, 317
   deselected in 13.01 s at S07: `tests/test_smoke.py` and `tests/test_examples.py` now start real
   servers and shell scripts, risk 24); at the S09 gates 2343 passed, 1 skipped, 322 deselected
-  (`make check` 150 s, ledger), and 2367 passed after the PR fix wave (risk 30).
+  (`make check` 150 s, ledger), 2367 passed after the PR fix wave (risk 30), and 2376 passed, 1
+  skipped, 322 deselected in 145 s at the PR #57 gate (`make check`, controller run; the reviewer
+  reproduced the counts at `53b3571` in 138 s).
 - MPS gate: `uv run pytest -m "mps and not parity"` (`make test-mps`); add `-rs` to see skips
   (the one skip since S06 is the float64 sampler case); at S07, 280 passed, 1 skipped, 1699
   deselected in 5.37 s; at the S08 PR 2 gates, 282 passed, 1 skipped, 2088 deselected (7 s).
@@ -3341,12 +3343,20 @@ Risks 27 to 35 are new in S09 (27 is the batch scaling seen in the first measure
     is still unwinding, before the teardown block that ignores signals is entered, skips the
     teardown and leaves the server running. Seen once (pid 17662, re-parented to 1) when `pkill
     -TERM -f "bench.run_ours --serve"` matched both `uv run` and its python child; Ctrl-C has the
-    same shape through `make` and `uv` (the ledger's reading). Status: fixed in this PR by `9481a5c`
-    (the S09 evidence has the change and its tests). After any interrupted bench run, check `pgrep
+    same shape through `make` and `uv` (the ledger's reading). The PR #57 reviewer reproduced the
+    orphan with the uv-run test on the old `run_ours.py` in about 1 of 11 runs, so the uv-run test
+    is not only a guard (it fails intermittently on the old code). Status: fixed in PR #57 by
+    `9481a5c` (the S09 evidence has the change and its tests); the reviewer's three Ctrl-C and three
+    `pkill` runs through `make bench` on the tiny model all stopped the server. To-dos (S11, which
+    touches `run_ours.py` again): make the uv-run test deterministic (signal `uv`, wait 50 ms,
+    signal the child), add a `hup-hup` case, restore the "interrupted" line that `--serve` mode no
+    longer prints, and consider a second-signal escape hatch (SIGKILL the server group and exit)
+    for an unwind that hangs while stop signals are ignored. After any interrupted bench run, check `pgrep
     -fl nanoserve.server`.
 32. `sample_sharegpt` reads the whole 672,837,942-byte file with `json.load`. The peak memory is
-    roughly 2 to 4 GB; that figure is an estimate scaled from a reviewer's measurement which is not
-    recorded in the ledger or in the PR text, so it is unverified, and S09 did not measure it. The
+    roughly 2 to 4 GB: an estimate scaled from the Task 5 reviewer's measurement (a peak of about
+    2.6 times the file size on a synthetic 125 MB file in the ShareGPT shape; derived, not measured
+    on the real file). The
     sample is taken once, before the server starts (`prepare` runs before the model loads), so the
     peak does not overlap the model load. A host with little memory (a small Kaggle or Modal
     container) should be checked before the first run there.

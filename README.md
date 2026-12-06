@@ -123,9 +123,9 @@ flowchart LR
 
 ## Results
 
-No benchmark has been run yet, so this table holds no numbers. The headline comparison is
-throughput at equal p95 TTFT against vLLM on the same GPU and model; each cell is filled in only
-from a run of the harness on its stated hardware.
+Each row comes from a committed run of the harness on its stated hardware; the vLLM row waits for
+S11 (A100). The headline comparison is throughput at equal p95 TTFT against vLLM on the same GPU
+and model.
 
 <!-- BEGIN:results -->
 | Engine | Hardware | Model | Workload | Throughput at p95 TTFT ≤ SLO (tok/s) | at rate (req/s) | p95 TTFT (ms) | Peak (tok/s) | KV blocks | Source |
@@ -226,8 +226,11 @@ shown under "Serve it") and `MODEL_LABEL` to `Qwen/Qwen3-0.6B`. `BENCH_ARGS` pas
 downloads the ShareGPT file:
 
 ```bash
-make bench BENCH_ARGS="--num-requests 100 --rates 1,2,4,inf"
+make bench BENCH_ARGS="--num-requests 100 --rates 0.05,0.1,0.2,inf"
 ```
+
+That is the command behind the Apple M6 row. Pick rates around your machine's capacity: on the M6,
+1 req/s already saturated the engine in a pilot run.
 
 The other options, such as `--seed`, `--warmup`, `--slo-ttft-ms`, `--slo-tpot-ms`,
 `--request-timeout` (600 s by default) and `--overwrite`, are listed by
