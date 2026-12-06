@@ -166,8 +166,8 @@ def _cell(value: Any) -> str:
     return _text(value).replace("|", "\\|")
 
 
-def _num(value: Any) -> str:
-    """A measured number: one decimal for a float, ``inf`` for infinity, ``—`` for missing."""
+def _num(value: Any, decimals: int = 1) -> str:
+    """A measured number: ``decimals`` places for a float, ``inf`` for infinity, ``—`` if missing."""
     if value is None:
         return DASH
     if isinstance(value, float):
@@ -175,7 +175,7 @@ def _num(value: Any) -> str:
             return "inf" if value > 0 else "-inf"
         if math.isnan(value):
             return "nan"
-        return f"{value:.1f}"
+        return f"{value:.{decimals}f}"
     return _text(value)
 
 
@@ -433,7 +433,7 @@ def _point_row(point: dict) -> str:
             _cell(_num(point["ttft_ms_p95"])),
             _cell(_num(point["tpot_ms_p50"])),
             _cell(_num(point["tpot_ms_p95"])),
-            _cell(_num(point["goodput"])),
+            _cell(_num(point["goodput"], 3)),  # req/s: mostly below 1 on this hardware
             _cell(_kv_percent(point, "kv_pool_used_max")),
             _cell(_kv_percent(point, "kv_slot_utilization_max")),
             _cell(_num(point.get("preemptions"))),
