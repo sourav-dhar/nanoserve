@@ -85,7 +85,7 @@ flowchart LR
 | S06 | Scheduler and sampler | ✅ done | [#46](https://github.com/sourav-dhar/nanoserve/pull/46), [#47](https://github.com/sourav-dhar/nanoserve/pull/47), [#48](https://github.com/sourav-dhar/nanoserve/pull/48) |
 | S07 | Engine step loop and golden regression | ✅ done | [#49](https://github.com/sourav-dhar/nanoserve/pull/49), [#50](https://github.com/sourav-dhar/nanoserve/pull/50) |
 | S08 | OpenAI-compatible server, examples, smoke test, first demo | ✅ done | [#51](https://github.com/sourav-dhar/nanoserve/pull/51), [#52](https://github.com/sourav-dhar/nanoserve/pull/52), [#53](https://github.com/sourav-dhar/nanoserve/pull/53), [#55](https://github.com/sourav-dhar/nanoserve/pull/55) |
-| S09 | Benchmark harness and Mac MPS benchmark row | ✅ done | [#56](https://github.com/sourav-dhar/nanoserve/pull/56) |
+| S09 | Benchmark harness and Mac MPS benchmark row | ✅ done | [#56](https://github.com/sourav-dhar/nanoserve/pull/56), [#57](https://github.com/sourav-dhar/nanoserve/pull/57) |
 | S10 | CUDA path, Triton decode kernel, Kaggle runner | ⏳ todo | — |
 | S11 | Container, Modal runner, A100 baseline | ⏳ todo | — |
 | S12 | Docs, figures, explainer media, tag v0.1.0 | ⏳ todo | — |

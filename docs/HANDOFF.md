@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 2026-12-06: S01 to S09 are done. S09 is PR #56 (the harness, merged) and this PR
+State as of 2026-12-06: S01 to S09 are done. S09 is PR #56 (the harness, merged) and PR #57
 (the measured Apple M6 row and this close-out; its merge waits for Sourav). Next is S10.
 
 Starting a session? Read `## Next session` first.

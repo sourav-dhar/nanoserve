@@ -41,7 +41,7 @@ milestones:
       - id: S09
         title: Benchmark harness and Mac MPS benchmark row
         status: done
-        prs: [56]
+        prs: [56, 57]
       - id: S10
         title: CUDA path, Triton decode kernel, Kaggle runner
         status: todo
