@@ -6,8 +6,9 @@ statistical tests draw many rows of one logit vector as one batch from one seede
 generator, so they run the whole stochastic pipeline once and compare frequencies with
 the exact probabilities. Each tolerance carries the measurement it comes from.
 
-The CPU cases run in the fast gate and the MPS cases (marker ``mps``) in the MPS gate. The
-``device`` fixture is duplicated per test file on purpose.
+The CPU cases run in the fast gate, the MPS cases (marker ``mps``) in the MPS gate and the CUDA
+cases (marker ``cuda``) on the Kaggle T4. The ``device`` fixture is duplicated per test file on
+purpose.
 """
 
 import dataclasses
@@ -23,7 +24,13 @@ from nanoserve.engine import sampler as sampler_module
 from nanoserve.engine.sampler import _truncate_sorted
 
 
-@pytest.fixture(params=["cpu", pytest.param("mps", marks=pytest.mark.mps)])
+@pytest.fixture(
+    params=[
+        "cpu",
+        pytest.param("mps", marks=pytest.mark.mps),
+        pytest.param("cuda", marks=pytest.mark.cuda),
+    ]
+)
 def device(request):
     return request.param
 
@@ -39,11 +46,34 @@ INT64_MAX = 2**63 - 1
 # draws are deterministic there, so the test sees the measured value again). Each test also
 # asserts that its wrong variant lies at least SEPARATION tolerances from the right answer.
 SEPARATION = 4
+# The "cuda" entries are float("inf") in a measurement commit: the test records the measured
+# deviation (a junit property "measure_sampler_<name>", D9) and the next commit sets the value
+# by the rule above. The separation checks need a finite tolerance, so they run for the cuda
+# case only once it is set.
+CUDA_PENDING = float("inf")
+
+
+def record_deviation(record_property, name, deviations):
+    """Record the largest of ``deviations`` as the junit property ``measure_sampler_<name>``.
+
+    Every value must be finite before the maximum is taken (``max`` ignores NaN)."""
+    assert all(math.isfinite(d) for d in deviations), deviations
+    record_property(f"measure_sampler_{name}", max(deviations))
+
+
+def assert_separated(wrong, expected, tolerance):
+    """The wrong variant lies at least SEPARATION tolerances from the right answer (skipped
+    while a measurement commit holds an infinite tolerance)."""
+    if math.isinf(tolerance):
+        return
+    assert deviation(wrong, expected) > SEPARATION * tolerance
+
 
 # TEMP_TOL. p = 0.506: sigma = sqrt(0.506 * 0.494 / 40000) = 0.00250, five sigma = 0.0125.
 #   measured (seed 6151): cpu 0.00257 (ten times is 0.0257), mps 0.00135 (0.0135).
 #   The temperature-ignored variant is 0.159 away: 5.3 tolerances on cpu, 7.9 on mps.
-TEMP_TOL = {"cpu": 0.03, "mps": 0.02}
+#   cuda: measurement commit, replaced in the next commit.
+TEMP_TOL = {"cpu": 0.03, "mps": 0.02, "cuda": CUDA_PENDING}
 TEMP_ROW = [2.0, 1.0, 0.0, -50.0]
 TEMP_SEED = 6151
 
@@ -51,7 +81,8 @@ TEMP_SEED = 6151
 #   full vector (sigma 0.00247, five sigma 0.0123), over k = 2 and the four keep-everything
 #   cases. measured (seed 7283): cpu 0.00176 (ten times is 0.0176), mps 0.00287 (0.0287).
 #   The cut-ignored variant is 0.246 away: 12.3 tolerances on cpu, 8.2 on mps.
-TOPK_TOL = {"cpu": 0.02, "mps": 0.03}
+#   cuda: measurement commit, replaced in the next commit.
+TOPK_TOL = {"cpu": 0.02, "mps": 0.03, "cuda": CUDA_PENDING}
 TOPK_ROW = [1.5, 0.3, 2.2, -0.4, 0.9, 1.1, -1.0]
 TOPK_SEED = 7283
 
@@ -59,7 +90,8 @@ TOPK_SEED = 7283
 #   full vector (sigma 0.00249, five sigma 0.0124). measured (seed 3917): cpu 0.00248 (ten
 #   times is 0.0248), mps 0.00175 (0.0175). The no-nucleus variant is 0.1375 away from the
 #   two-token answer: 4.6 tolerances on cpu, 6.9 on mps; the one-token variant is 0.3125 away.
-TOPP_TOL = {"cpu": 0.03, "mps": 0.02}
+#   cuda: measurement commit, replaced in the next commit.
+TOPP_TOL = {"cpu": 0.03, "mps": 0.02, "cuda": CUDA_PENDING}
 TOPP_ROW = [math.log(p) for p in (0.12, 0.55, 0.08, 0.25)]
 TOPP_SEED = 3917
 
@@ -69,7 +101,8 @@ TOPP_SEED = 3917
 #   0.133 over the three kept ids (softmax of 2.0, 1.2 and 0.5), whose largest distance from
 #   a third is 0.265: 13.2 tolerances on cpu, 5.3 on mps. Leaving the cut off would draw the
 #   fourth id a quarter of the time, and the test asserts it is never drawn.
-THIRDS_TOL = {"cpu": 0.02, "mps": 0.05}
+#   cuda: measurement commit, replaced in the next commit.
+THIRDS_TOL = {"cpu": 0.02, "mps": 0.05, "cuda": CUDA_PENDING}
 THIRDS_ROW = [0.5, 2.0, -1.0, 1.2]
 THIRDS_SEED = 5501
 
@@ -152,37 +185,42 @@ def test_greedy_is_decided_by_is_greedy_alone(device):
 # Temperature -----------------------------------------------------------------------------
 
 
-def test_temperature_scales_the_distribution(device):
+def test_temperature_scales_the_distribution(device, record_property):
     freq = frequencies(
         draw_many(TEMP_ROW, SamplingParams(temperature=2.0), device, TEMP_SEED), len(TEMP_ROW)
     )
     expected = exact_probs(TEMP_ROW, temperature=2.0)
-    assert deviation(freq, expected) <= TEMP_TOL[device]
+    measured = deviation(freq, expected)
+    record_deviation(record_property, "temp", [measured])
+    assert measured <= TEMP_TOL[device]
     # The temperature-ignored variant draws from softmax(TEMP_ROW), which is further from
     # the right answer than the tolerance by the factor asserted here.
     ignored = exact_probs(TEMP_ROW, temperature=1.0)
-    assert deviation(ignored, expected) > SEPARATION * TEMP_TOL[device]
+    assert_separated(ignored, expected, TEMP_TOL[device])
 
 
 # Top-k and top-p -------------------------------------------------------------------------
 
 
-def test_top_k_keeps_exactly_k_and_renormalizes(device):
+def test_top_k_keeps_exactly_k_and_renormalizes(device, record_property):
     vocab = len(TOPK_ROW)
     freq = frequencies(draw_many(TOPK_ROW, SamplingParams(top_k=2), device, TOPK_SEED), vocab)
     expected = exact_probs(TOPK_ROW, keep=[2, 0])
     assert (freq[[1, 3, 4, 5, 6]] == 0).all()
-    assert deviation(freq, expected) <= TOPK_TOL[device]
+    measured = [deviation(freq, expected)]
+    assert measured[0] <= TOPK_TOL[device]
     # Ignoring the cut would give the full softmax, which is further away than the tolerance.
-    assert deviation(exact_probs(TOPK_ROW), expected) > SEPARATION * TOPK_TOL[device]
+    assert_separated(exact_probs(TOPK_ROW), expected, TOPK_TOL[device])
 
     everything = exact_probs(TOPK_ROW)
     for k in (vocab, vocab + 1, 2**40, INT64_MAX):
         freq = frequencies(draw_many(TOPK_ROW, SamplingParams(top_k=k), device, TOPK_SEED), vocab)
-        assert deviation(freq, everything) <= TOPK_TOL[device], k
+        measured.append(deviation(freq, everything))
+        assert measured[-1] <= TOPK_TOL[device], k
+    record_deviation(record_property, "topk", measured)
 
 
-def test_top_p_keeps_the_smallest_set_reaching_p(device):
+def test_top_p_keeps_the_smallest_set_reaching_p(device, record_property):
     # The probabilities are 0.12, 0.55, 0.08, 0.25 for ids 0 to 3, so the descending
     # order is ids 1, 3, 0, 2.
     vocab = len(TOPP_ROW)
@@ -192,17 +230,20 @@ def test_top_p_keeps_the_smallest_set_reaching_p(device):
         1.0: exact_probs(TOPP_ROW),
         1e-9: exact_probs(TOPP_ROW, keep=[1]),
     }
+    measured = []
     for top_p, expected in cases.items():
         freq = frequencies(
             draw_many(TOPP_ROW, SamplingParams(top_p=top_p), device, TOPP_SEED), vocab
         )
-        assert deviation(freq, expected) <= TOPP_TOL[device], top_p
+        measured.append(deviation(freq, expected))
+        assert measured[-1] <= TOPP_TOL[device], top_p
         if top_p in (0.5, 1e-9):
             assert freq[1] == 1.0
+    record_deviation(record_property, "topp", measured)
     # Keeping the nucleus matters: the full distribution is further from the two-token
     # answer than the tolerance.
-    assert deviation(cases[1.0], cases[0.6]) > SEPARATION * TOPP_TOL[device]
-    assert deviation(cases[0.5], cases[0.6]) > SEPARATION * TOPP_TOL[device]
+    assert_separated(cases[1.0], cases[0.6], TOPP_TOL[device])
+    assert_separated(cases[0.5], cases[0.6], TOPP_TOL[device])
 
 
 def test_top_k_and_top_p_combine(device):
@@ -322,7 +363,7 @@ def test_temperature_below_float32_range_acts_as_the_minimum(device):
     assert tokens.tolist() == [1] * n
 
 
-def test_huge_temperature_is_uniform_not_nan(device):
+def test_huge_temperature_is_uniform_not_nan(device, record_property):
     params = SamplingParams(temperature=1e300, top_k=3)
     meta = build_sampling_metadata([params], device)
     assert meta.temperatures.dtype is torch.float32
@@ -333,10 +374,12 @@ def test_huge_temperature_is_uniform_not_nan(device):
     # The three highest logits are ids 1, 3 and 0, each drawn about a third of the time.
     expected = exact_probs([0.0] * 4, keep=[1, 3, 0])
     assert freq[2] == 0
-    assert deviation(freq, expected) <= THIRDS_TOL[device]
+    measured = deviation(freq, expected)
+    record_deviation(record_property, "thirds", [measured])
+    assert measured <= THIRDS_TOL[device]
     # Dividing by the temperature of 1.0 instead would be further away than the tolerance.
     wrong = exact_probs(THIRDS_ROW, keep=[1, 3, 0])
-    assert deviation(wrong, expected) > SEPARATION * THIRDS_TOL[device]
+    assert_separated(wrong, expected, THIRDS_TOL[device])
 
 
 def test_tiny_temperature_is_nearly_greedy(device):
@@ -410,6 +453,8 @@ def test_output_dtype_and_device(device):
 
 
 def test_bf16_logits_equal_their_float32_upcast(device):
+    if device == "cuda":
+        pytest.skip("BF16 is not tested on the T4 (no native BF16); the A100 run of S11 covers it")
     if device == "mps" and default_dtype("mps") is not torch.bfloat16:
         pytest.skip("BF16 is not available on this MPS build")
     n = 64
@@ -425,6 +470,35 @@ def test_bf16_logits_equal_their_float32_upcast(device):
     low = sample(bf16, meta, [None] * 16 + [make_generator(71, device)] * (n - 16))
     high = sample(bf16.float(), meta, [None] * 16 + [make_generator(71, device)] * (n - 16))
     assert torch.equal(low, high)
+
+
+@pytest.mark.cuda
+def test_sampler_fp16_logits_on_cuda():
+    """FP16 logits on the T4 come back as an int64 vector on the same device; the sampler works
+    on their float32 upcast, so a seeded draw equals the draw on the upcast and repeats."""
+    n, vocab = 32, 257
+    cpu = torch.Generator().manual_seed(17)
+    # Distinct multiples of 0.125 in a range that FP16 holds exactly, so greedy rows have no ties.
+    values = torch.stack([torch.randperm(vocab, generator=cpu) for _ in range(n)]).float()
+    logits = (values * 0.125 - 16.0).half().to("cuda")
+    assert logits.dtype is torch.float16
+    params = [SamplingParams(temperature=0.0)] * 8 + [
+        SamplingParams(temperature=0.7, top_k=20, top_p=0.9)
+    ] * (n - 8)
+    meta = build_sampling_metadata(params, "cuda")
+
+    def draw(rows):
+        return sample(rows, meta, [None] * 8 + [make_generator(77, "cuda")] * (n - 8))
+
+    first = draw(logits)
+    assert first.dtype is torch.int64
+    assert first.shape == (n,)
+    assert first.device.type == "cuda"
+    assert torch.equal(first[:8], logits[:8].argmax(dim=-1))
+    assert torch.equal(draw(logits), first)  # a fresh generator with the same seed repeats
+    assert torch.equal(draw(logits.float()), first)  # the upcast is what the sampler draws from
+    top20 = torch.topk(logits.float(), 20, dim=-1).indices
+    assert (top20[8:] == first[8:].unsqueeze(1)).any(dim=1).all()  # top_k=20 was honoured
 
 
 def test_realistic_vocab_size(device):
@@ -512,7 +586,7 @@ def bad_cases(device):
     logits = torch.tensor([[0.2, 1.1, 0.4, 0.9, 0.0]] * 3, device=device)
     meta = build_sampling_metadata([SamplingParams(temperature=0.8)] * 3, device)
     gens = [g] * 3
-    elsewhere = "cpu" if device == "mps" else "meta"
+    elsewhere = "meta" if device == "cpu" else "cpu"
     wrong_place = SamplingMetadata(
         temperatures=torch.empty(3, dtype=torch.float32, device=elsewhere),
         top_k=torch.empty(3, dtype=torch.int64, device=elsewhere),
@@ -571,7 +645,7 @@ def bad_cases(device):
         wide = torch.tensor([[0.1, 0.5, 0.2], [1e300, 0.0, -1.0]], dtype=torch.float64)
         two = build_sampling_metadata([SamplingParams(), SamplingParams()], device)
         cases["logits-float64"] = (wide, two, [g, g2])
-    if device == "mps":
+    if device in ("mps", "cuda"):  # a CPU generator with logits on the accelerator
         cases["generator-on-the-wrong-device"] = (logits, meta, [g, torch.Generator("cpu"), g])
     return [g, g2], cases
 
