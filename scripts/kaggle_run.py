@@ -172,7 +172,7 @@ def _check_inputs(branch: str, commit: str, marker: str, nonce: str) -> None:
 def _pytest(expr: str) -> str:
     return (
         f"cd {KERNEL_DIR} && NANOSERVE_REQUIRE_CUDA=1 TRITON_DEFAULT_FP_FUSION=1 {VENV_PY} -m pytest "
-        f'-m "{expr}" -rs --junitxml={JUNIT}'
+        f'-m "{expr}" -rs --junitxml={JUNIT} -o junit_family=xunit1'
     )
 
 

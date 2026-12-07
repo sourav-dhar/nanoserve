@@ -6,6 +6,7 @@
 import ast
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -339,6 +340,7 @@ def test_run_script_pins_commit_and_command():
         '-m "cuda and not parity"',
         "-rs",
         "--junitxml=/kaggle/working/junit.xml",
+        "-o junit_family=xunit1",  # record_property warns under the default xunit2
         nonce,
         "NANOSERVE_KAGGLE_EXIT=",
     ):
@@ -651,6 +653,32 @@ def test_measure_properties_printed(env, monkeypatch, capsys):
     fake = FakeKaggle(junit=junit_text("0.125"))
     assert go(monkeypatch, fake) == 0
     assert "measure_kernel_fp16: 0.125" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("marker", ["cuda", "cuda-parity"])
+def test_pytest_commands_use_junit_xunit1(monkeypatch, marker):
+    monkeypatch.setattr(kaggle_run, "GEMMA_MOUNT_DIR", "/kaggle/input/gemma")
+    (command,) = load_script(script_of(marker))["MAIN"]
+    assert "-o junit_family=xunit1" in command
+
+
+def test_measure_properties_found_in_real_xunit1_output(tmp_path):
+    # the layout pytest writes with `-o junit_family=xunit1` and record_property
+    test_file = tmp_path / "test_x.py"
+    test_file.write_text(
+        "def test_a(record_property):\n"
+        "    record_property('measure_kernel_fp16', '0.125')\n"
+        "    record_property('other', 'x')\n"
+    )
+    junit = tmp_path / "junit.xml"
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-o", "addopts=",
+         "-o", "junit_family=xunit1", f"--junitxml={junit}", str(test_file)],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout
+    assert "incompatible with junit_family" not in proc.stdout
+    assert kaggle_run.measure_properties(junit) == [("measure_kernel_fp16", "0.125")]
 
 
 def test_last_forty_log_lines_printed(env, monkeypatch, capsys):
