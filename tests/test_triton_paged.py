@@ -15,14 +15,27 @@ from paged_helpers import (
     build_batch,
     window_specs,
 )
+from scheduler_helpers import make_scheduler
 
 from nanoserve.attention import paged_attention_reference, paged_attention_triton, triton_paged
+from nanoserve.config import SamplingParams
+from nanoserve.engine.model_runner import ModelRunner
+from nanoserve.kv import KVCache
+from nanoserve.model import build_model
+from nanoserve.scheduler import Sequence
+from tests.engine_helpers import write_tiny_engine_checkpoint
+from tests.tiny_model import TINY_GEMMA_DIMS, random_token_ids
 
 # Measured on a Kaggle Tesla T4 (capability (7, 5), driver 580.178.04, torch 2.15.0+cu132,
 # Triton 3.9.0): the largest |kernel - reference| over 98 cases per dtype was 4.8828125e-4 in
 # float16 (75 of the 98 were exactly 0.0) and 1.430511474609375e-6 in float32. Each tolerance is the smallest one-digit number at least 10 times that maximum
 # (S04 R11).
 KERNEL_TOL = {torch.float16: 5e-3, torch.float32: 2e-5}
+
+# The largest |triton - reference| over the logits of every step of the tiny-model runs below.
+# Measurement commit, replaced in the next commit: infinity bounds nothing, so the CUDA run only
+# records ``measure_model_<dtype>``.
+MODEL_TOL = {torch.float16: float("inf"), torch.float32: float("inf")}
 
 DTYPES = [torch.float16, torch.float32]
 DTYPE_IDS = ["float16", "float32"]
@@ -406,3 +419,107 @@ def test_kernel_resources(monkeypatch, record_property, hq, hkv, d, dtype):
     tag = f"hq{hq}_hkv{hkv}_d{d}_{dtype_name(dtype)}"
     record_property(f"measure_n_regs_{tag}", n_regs)
     record_property(f"measure_n_spills_{tag}", n_spills)
+
+
+# --- CUDA: the whole model, through the runner ----------------------------------------------
+
+MODEL_BLOCK = 4
+MODEL_BLOCKS = 40
+MODEL_PROMPTS = [
+    5,
+    9,
+]  # the second is longer than Gemma's window of 7; decoding takes the first past it
+MODEL_DECODE_STEPS = 8
+
+
+def model_world(path, backend, dtype):
+    """A model on the T4 with its own pool, a scrambled allocator, a scheduler and a runner."""
+    model, _, _ = build_model(str(path), device="cuda", dtype=dtype, attention_backend=backend)
+    kv = KVCache(
+        model.num_layers,
+        MODEL_BLOCKS,
+        MODEL_BLOCK,
+        model.num_kv_heads,
+        model.head_dim,
+        model.dtype,
+        model.device,
+    )
+    scheduler = make_scheduler(
+        MODEL_BLOCKS, 64, max_num_batched_tokens=64, block_size=MODEL_BLOCK, max_num_seqs=4
+    )
+    allocator = scheduler.allocator
+    order = torch.randperm(MODEL_BLOCKS, generator=torch.Generator().manual_seed(11))
+    blocks = [allocator.allocate() for _ in range(MODEL_BLOCKS)]
+    for index in order.tolist():
+        allocator.free(blocks[index])
+    seqs = []
+    for number, length in enumerate(MODEL_PROMPTS):
+        seq = Sequence(random_token_ids(length, seed=20 + number), SamplingParams(max_tokens=16))
+        scheduler.add_sequence(seq)
+        seqs.append(seq)
+    return model, scheduler, ModelRunner(model, kv), seqs
+
+
+def model_step(world, tokens):
+    """Schedule and run one step; return its logits, then advance and append ``tokens``."""
+    _, scheduler, runner, _ = world
+    scheduled = scheduler.schedule().scheduled
+    out = runner.execute(scheduled)
+    for item, token in zip(scheduled, tokens):
+        samples = item.seq.will_sample_this_step()
+        item.seq.advance_computed()
+        if samples:
+            item.seq.append_output_token(token)
+    return out.logits
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", DTYPES, ids=DTYPE_IDS)
+@pytest.mark.parametrize("arch", ["qwen3", "gemma3"])
+def test_tiny_models_triton_matches_reference(record_property, monkeypatch, tmp_path, arch, dtype):
+    """Two runners over one checkpoint, one per backend, fed the same ids on the same schedule.
+
+    One prefill step of both prompts (reference on both sides: the kernel is not launched), then
+    eight decode steps. The Gemma checkpoint is untied, because a tied tiny Gemma repeats one
+    token and would hide a wrong logit under it.
+    """
+    tie = {"tie_word_embeddings": False} if arch == "gemma3" else {}
+    path = write_tiny_engine_checkpoint(tmp_path, arch=arch, seed=3, **tie)
+
+    launches = []
+    real_launch = triton_paged._launch
+
+    def counting(*args, **kwargs):
+        launches.append(1)
+        return real_launch(*args, **kwargs)
+
+    monkeypatch.setattr(triton_paged, "_launch", counting)
+
+    worlds = {name: model_world(path, name, dtype) for name in ("reference", "triton")}
+    counts = {"reference": 0, "triton": 0}
+    steps = [[7, 8]] + [[(3 * step + 1) % 90, (5 * step + 2) % 90] for step in range(8)]
+    assert len(steps) == 1 + MODEL_DECODE_STEPS
+    difference = 0.0
+    for number, tokens in enumerate(steps):
+        logits = {}
+        for name, world in worlds.items():
+            before = len(launches)
+            logits[name] = model_step(world, tokens)
+            counts[name] += len(launches) - before
+            if name == "triton" and number == 0:
+                assert len(launches) == before  # a prefill step never reaches the kernel
+        assert logits["triton"].shape == logits["reference"].shape
+        assert logits["triton"].dtype is dtype
+        assert torch.isfinite(logits["triton"]).all()
+        step_difference = (logits["triton"].float() - logits["reference"].float()).abs().max()
+        difference = max(difference, step_difference.item())
+
+    layers = worlds["triton"][0].num_layers
+    assert counts == {"reference": 0, "triton": MODEL_DECODE_STEPS * layers}
+    # the contexts cross Gemma's window: the short prompt is inside it and grows past it, the long
+    # one starts past it
+    window = TINY_GEMMA_DIMS["sliding_window"]
+    assert min(MODEL_PROMPTS) <= window < min(MODEL_PROMPTS) + MODEL_DECODE_STEPS
+    assert max(MODEL_PROMPTS) > window
+    record_property(f"measure_model_{dtype_name(dtype)}", difference)
+    assert difference <= MODEL_TOL[dtype]
