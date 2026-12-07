@@ -18,8 +18,11 @@ from paged_helpers import (
 
 from nanoserve.attention import paged_attention_reference, paged_attention_triton, triton_paged
 
-# Measurement commit, replaced in the next commit.
-KERNEL_TOL = {torch.float16: float("inf"), torch.float32: float("inf")}
+# Measured on a Kaggle Tesla T4 (capability (7, 5), driver 580.178.04, torch 2.15.0+cu132,
+# Triton 3.9.0): the largest |kernel - reference| over 98 cases per dtype was 4.8828125e-4 in
+# float16 (75 of the 98 were exactly 0.0) and 1.430511474609375e-6 in float32. Each tolerance is the smallest one-digit number at least 10 times that maximum
+# (S04 R11).
+KERNEL_TOL = {torch.float16: 5e-3, torch.float32: 2e-5}
 
 DTYPES = [torch.float16, torch.float32]
 DTYPE_IDS = ["float16", "float32"]
