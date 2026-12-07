@@ -109,7 +109,7 @@ def _load_kernel():
         t = tl.arange(0, BS_PAD)
         g_ok = g < GROUP
         d_ok = d < HEAD_DIM
-        qh = kvh * GROUP + g  # the query heads that share this KV head
+        qh = g * tl.num_programs(1) + kvh  # the query heads that share this KV head
 
         # The query tile, [G_PAD, D_PAD]; padded rows and columns load 0.
         q_off = (
