@@ -121,7 +121,7 @@ def _load_kernel():
 
         # First live key of the window. It lies in block first_block, and seq_len - 1 is
         # live, so every block of the loop holds at least one live key.
-        start = tl.maximum(seq_len - window, 0)
+        start = tl.maximum(seq_len - window + 1, 0)
         first_block = start // BLOCK_SIZE
         num_blocks = tl.cdiv(seq_len, BLOCK_SIZE)
 
