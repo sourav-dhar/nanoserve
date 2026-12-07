@@ -1,7 +1,7 @@
 # nanoserve — the key commands, in one place.
 # Later sessions add more targets (serve, bench, figures, ...).
 
-.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny bench bench-tiny demo readme readme-check secrets check
+.PHONY: lint test test-mps test-parity test-golden test-server smoke smoke-tiny bench bench-tiny demo readme readme-check secrets check kaggle-cuda kaggle-cuda-parity kaggle-record-golden kaggle-smoke
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -81,6 +81,26 @@ readme-check:
 secrets:
 	gitleaks git --redact -v
 	gitleaks git --staged --redact -v
+
+# The CUDA tests (and the smoke) on a free Kaggle T4, through scripts/kaggle_run.py: it pushes a
+# private kernel that clones BRANCH at the commit origin has, runs one marker, and downloads the
+# log into artifacts/kaggle/<branch>-<marker>/. Push the branch first. ENV_FILE holds
+# KAGGLE_API_TOKEN and KAGGLE_USERNAME (the account's user name, not a secret). The T4 session
+# counts against the weekly Kaggle GPU quota; see the S10 plan for the budget.
+#   make kaggle-cuda BRANCH=feat/16-triton-decode
+ENV_FILE ?= .env
+BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD)
+kaggle-cuda:
+	uv run --env-file $(ENV_FILE) python scripts/kaggle_run.py --branch $(BRANCH) --marker cuda
+
+kaggle-cuda-parity:
+	uv run --env-file $(ENV_FILE) python scripts/kaggle_run.py --branch $(BRANCH) --marker cuda-parity
+
+kaggle-record-golden:
+	uv run --env-file $(ENV_FILE) python scripts/kaggle_run.py --branch $(BRANCH) --marker record-golden
+
+kaggle-smoke:
+	uv run --env-file $(ENV_FILE) python scripts/kaggle_run.py --branch $(BRANCH) --marker smoke
 
 # The local gate before opening a PR.
 check: lint test readme-check
