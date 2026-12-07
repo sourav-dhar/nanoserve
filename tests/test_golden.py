@@ -67,6 +67,8 @@ SCHEMA_KEYS = {
     "hf_match_len",
     "cases",
 }
+ENV_KEYS = {"torch", "cuda", "triton", "gpu", "driver"}
+"""The ``env`` entry of a CUDA file (D12): optional for the schema, required when the device is cuda."""
 RECORDED_ENGINE = {
     "block_size": BLOCK_SIZE,
     "max_num_batched_tokens": MAX_NUM_BATCHED_TOKENS,
@@ -76,6 +78,17 @@ RECORDED_ENGINE = {
 """The engine fields the recorder writes; a stored file must hold exactly these values."""
 GEMMA_BOS_ID = 2
 CASE_KEYS = {"name", "max_tokens", "prompt_token_ids", "output_token_ids", "finish_reason"}
+
+
+def check_schema(golden: dict) -> None:
+    """The top-level keys of a golden file: ``SCHEMA_KEYS``, plus ``env`` which a CUDA file must
+    carry and any file may."""
+    assert set(golden) - {"env"} == SCHEMA_KEYS
+    if golden["device"] == "cuda":
+        assert "env" in golden, "a CUDA golden file must record the environment it came from"
+    if "env" in golden:
+        assert set(golden["env"]) == ENV_KEYS
+        assert all(isinstance(v, str) and v for v in golden["env"].values())
 
 
 @functools.cache
@@ -170,7 +183,7 @@ def test_golden_files_cover_every_case():
                 model=model, device=device
             )
             golden = json.loads(path.read_text())
-            assert set(golden) == SCHEMA_KEYS, path.name
+            check_schema(golden)
             assert (golden["model"], golden["device"], golden["dtype"]) == (model, device, dtype)
             assert golden["batch"] == "all cases submitted together"
             assert golden["machine_note"] and golden["torch"] and golden["transformers"]
@@ -258,3 +271,79 @@ def test_hf_oracle_stops_on_the_engines_eos_ids(monkeypatch, tmp_path):
     assert hf_greedy_ids(str(path), [[1, 2, 3]], [4]) == [[5, 6]]
     assert seen["eos_token_id"] == load_config(str(path)).eos_token_ids
     assert sorted(seen["eos_token_id"]) == [7, 11, 13]
+
+
+def test_golden_env_key():
+    """The schema accepts ``env`` and requires it for a cuda file."""
+    base = json.loads(golden_path(QWEN, "cpu", DTYPE_OF["cpu"]).read_text())
+    check_schema(base)  # a file without env is a valid cpu file
+    env = {"torch": "2.15.0", "cuda": "13.2", "triton": "3.9.0", "gpu": "Tesla T4", "driver": "580"}
+    check_schema({**base, "env": env})  # env is accepted on any device
+    cuda = {**base, "device": "cuda", "dtype": "float16"}
+    with pytest.raises(AssertionError, match="must record the environment"):
+        check_schema(cuda)
+    check_schema({**cuda, "env": env})
+    for broken in (
+        {**env, "extra": "x"},
+        {k: v for k, v in env.items() if k != "gpu"},
+        {**env, "gpu": ""},
+    ):
+        with pytest.raises(AssertionError):
+            check_schema({**cuda, "env": broken})
+    with pytest.raises(AssertionError):
+        check_schema({**base, "unknown": 1})
+
+
+def test_record_golden_dtype_flag(monkeypatch, tmp_path):
+    """``--device cuda`` and ``--dtype`` are accepted; without ``--dtype`` the dtype is
+    ``default_dtype(device)``; the file name carries the dtype."""
+    seen = []
+    monkeypatch.setattr(
+        record_golden, "record", lambda *args, **kwargs: seen.append(args) or tmp_path / "x.json"
+    )
+    argv = ["--model", QWEN, "--out-dir", str(tmp_path)]
+    assert record_golden.main([*argv, "--device", "cuda", "--dtype", "float16"]) == 0
+    assert record_golden.main([*argv, "--device", "cpu"]) == 0
+    assert [(a[1], a[3]) for a in seen] == [("cuda", "float16"), ("cpu", None)]
+    for bad in (["--device", "tpu"], ["--device", "cuda", "--dtype", "float8"]):
+        with pytest.raises(SystemExit):
+            record_golden.main([*argv, *bad])
+
+    asked = []
+    monkeypatch.setattr(
+        record_golden, "default_dtype", lambda device: asked.append(device) or torch.bfloat16
+    )
+    assert record_golden.resolve_dtype("cuda", None) is torch.bfloat16
+    assert asked == ["cuda"]
+    assert record_golden.resolve_dtype("cuda", "float16") is torch.float16
+    assert asked == ["cuda"]  # an explicit dtype does not ask
+    monkeypatch.undo()
+    assert record_golden.resolve_dtype("cpu", None) is torch.float32
+    name = record_golden.dtype_name(record_golden.resolve_dtype("cuda", "float16"))
+    assert golden_path(QWEN, "cuda", name, tmp_path).name == "Qwen__Qwen3-0.6B.cuda.float16.json"
+
+
+def test_recorder_names_the_gpu_and_empties_the_cuda_cache(monkeypatch):
+    monkeypatch.setattr(record_golden.sys, "platform", "linux")
+    monkeypatch.setattr(record_golden, "gpu_name", lambda: "Tesla T4")
+    assert "Tesla T4" in record_golden.machine_note()
+    monkeypatch.setattr(record_golden, "gpu_name", lambda: None)
+    assert "Tesla T4" not in record_golden.machine_note()
+
+    emptied = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    record_golden.free("cpu")
+    assert emptied == []
+    record_golden.free("cuda")
+    assert emptied == [1]
+
+    class Done:
+        stdout = "580.178.04\n"
+
+    monkeypatch.setattr(record_golden.subprocess, "run", lambda *a, **k: Done())
+    assert record_golden.driver_version() == "580.178.04"
+    monkeypatch.setattr(record_golden, "gpu_name", lambda: "Tesla T4")
+    env = record_golden.cuda_env()
+    assert set(env) == ENV_KEYS
+    assert env["gpu"] == "Tesla T4" and env["driver"] == "580.178.04"
+    assert env["torch"] == torch.__version__

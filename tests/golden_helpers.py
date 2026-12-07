@@ -22,6 +22,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 QWEN = "Qwen/Qwen3-0.6B"
 GEMMA = "google/gemma-3-1b-it"
 DTYPE_OF = {"cpu": "float32", "mps": "bfloat16"}  # default_dtype(device) on the Mac
+# The dtype of each model on the Kaggle T4 (D13): the CUDA tests and, later, the T4 golden pair
+# use it. Gemma 3 has been reported to overflow FP16; if the probe's check says so, that one
+# entry becomes torch.float32 and nothing else in the tests changes (the --dtype of the
+# recording command in scripts/kaggle_run.py changes with it).
+T4_DTYPE = {QWEN: torch.float16, GEMMA: torch.float16}
 RECORD = "uv run python scripts/record_golden.py --model {model} --device {device}"
 
 
