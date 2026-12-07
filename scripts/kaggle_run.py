@@ -56,9 +56,12 @@ TITLE_MAX = 50  # Kaggle's title limit as documented; the probe run confirms it
 # The torch of the lock (uv.lock), installed from a PyTorch CUDA wheel index. A test keeps the
 # version equal to the lock's.
 TORCH_VERSION = "2.15.0"
-# The wheel index for the T4's driver. The Task 1 probe confirms this choice against the driver
-# the kernel reports, and the result goes in the ledger.
-TORCH_CUDA_INDEX_URL = "https://download.pytorch.org/whl/cu126"
+# The PyTorch wheel index that has torch 2.15.0 for cp312. Confirmed by the probe run of
+# 2026-12-07 (T4 driver 580.178.04): the cu126, cu128 and cu130 indexes have no 2.15.0 wheel,
+# only cu132 does. It is passed as an extra index (uv prefers extra indexes to PyPI), so torch
+# and its CUDA libraries come from it and everything else from PyPI.
+TORCH_CUDA_INDEX_URL = "https://download.pytorch.org/whl/cu132"
+TORCH_EXPECTED_VERSION = f"{TORCH_VERSION}+cu132"  # what `torch.__version__` must say
 
 # Gemma 3 1B comes from Kaggle Models (D13), so no Hugging Face token goes to Kaggle. All three
 # are set on the Mac after the probe has listed the attached directory. While the version is None
@@ -90,6 +93,7 @@ CHECK_SNIPPET = (
     '"cuda", torch.version.cuda)\n'
     'assert torch.version.cuda is not None, "torch is not a CUDA build"\n'
     'assert "sm_75" in torch.cuda.get_arch_list(), torch.cuda.get_arch_list()\n'
+    f'assert torch.__version__ == "{TORCH_EXPECTED_VERSION}", torch.__version__\n'
 )
 
 
@@ -167,7 +171,7 @@ def _check_inputs(branch: str, commit: str, marker: str, nonce: str) -> None:
 
 def _pytest(expr: str) -> str:
     return (
-        f"cd {KERNEL_DIR} && NANOSERVE_REQUIRE_CUDA=1 {VENV_PY} -m pytest "
+        f"cd {KERNEL_DIR} && NANOSERVE_REQUIRE_CUDA=1 TRITON_DEFAULT_FP_FUSION=1 {VENV_PY} -m pytest "
         f'-m "{expr}" -rs --junitxml={JUNIT}'
     )
 
@@ -180,7 +184,8 @@ def _install_commands(commit: str) -> list[str]:
         f"cd {KERNEL_DIR} && git checkout --quiet {commit}",
         f'cd {KERNEL_DIR} && test "$(git rev-parse HEAD)" = "{commit}"',
         "python -m pip install --quiet uv",
-        f"{uv} venv --python 3.12 /tmp/venv",
+        # Kaggle sets UV_SYSTEM_PYTHON, which makes `uv venv` print a warning about --system.
+        f"env -u UV_SYSTEM_PYTHON {uv} venv --python 3.12 /tmp/venv",
         # Every dependency at the lock's version except torch (the lock's torch is the +cpu wheel).
         (
             f"cd {KERNEL_DIR} && {uv} export --frozen --extra dev --extra triton --no-hashes "
@@ -189,10 +194,7 @@ def _install_commands(commit: str) -> list[str]:
         f"{pip} -r /tmp/requirements.txt",
         # --no-sources: [tool.uv.sources] would pull the +cpu torch back in.
         f"cd {KERNEL_DIR} && {pip} --no-sources --no-deps -e .",
-        (
-            f"{pip} --index-url {TORCH_CUDA_INDEX_URL} --extra-index-url https://pypi.org/simple "
-            f"torch=={TORCH_VERSION}"
-        ),
+        (f"{pip} --extra-index-url {TORCH_CUDA_INDEX_URL} torch=={TORCH_VERSION}"),
         f"{VENV_PY} -c {shlex.quote(CHECK_SNIPPET)}",
     ]
 
@@ -229,7 +231,7 @@ def _main_commands(marker: str) -> list[str]:
     # the real models are covered by cuda-parity.
     return [
         (
-            f"cd {KERNEL_DIR} && NANOSERVE_DEVICE=cuda NANOSERVE_ATTENTION_BACKEND=triton "
+            f"cd {KERNEL_DIR} && NANOSERVE_DEVICE=cuda NANOSERVE_ATTENTION_BACKEND=triton TRITON_DEFAULT_FP_FUSION=1 "
             f"SMOKE_TINY=1 PYTHON={VENV_PY} bash scripts/smoke.sh"
         )
     ]

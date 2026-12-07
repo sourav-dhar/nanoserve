@@ -280,7 +280,13 @@ def test_run_script_installs_from_lock():
     assert "--extra triton" in text
     assert 'grep -v "^torch=="' in text  # torch is dropped from the exported requirements
     assert "--no-sources --no-deps -e ." in text
-    assert f"--index-url {kaggle_run.TORCH_CUDA_INDEX_URL}" in text
+    # the PyTorch index is the preferred extra index (uv prefers extra indexes to PyPI), and
+    # PyPI stays the default one; the probe of 2026-12-07 found torch 2.15.0 only on cu132
+    assert kaggle_run.TORCH_CUDA_INDEX_URL == "https://download.pytorch.org/whl/cu132"
+    assert f"--extra-index-url {kaggle_run.TORCH_CUDA_INDEX_URL}" in text
+    assert "--index-url" not in text.replace("--extra-index-url", "")
+    assert kaggle_run.TORCH_EXPECTED_VERSION == f"{kaggle_run.TORCH_VERSION}+cu132"
+    assert f'torch.__version__ == "{kaggle_run.TORCH_EXPECTED_VERSION}"' in text
     assert f"torch=={kaggle_run.TORCH_VERSION}" in text
     assert "sm_75" in text
     assert "uv run" not in source
@@ -291,11 +297,34 @@ def test_run_script_installs_from_lock():
             "uv export",
             "-r /tmp/requirements.txt",
             "--no-sources",
-            "--index-url",
+            "--extra-index-url",
             "sm_75",
         )
     ]
     assert positions == sorted(positions)
+
+
+def test_uv_venv_ignores_kaggles_uv_system_python():
+    # Kaggle's environment sets UV_SYSTEM_PYTHON; `uv venv` warns about the resulting --system
+    # flag. Our commands never pass --system themselves.
+    source = script_of()
+    install = load_script(source)["INSTALL"]
+    (venv,) = [c for c in install if " venv " in c]
+    assert venv.startswith("env -u UV_SYSTEM_PYTHON ")
+    assert "--system" not in source
+
+
+@pytest.mark.parametrize("marker", ["cuda", "cuda-parity", "smoke"])
+def test_triton_fp_fusion_is_set_explicitly(monkeypatch, marker):
+    monkeypatch.setattr(kaggle_run, "GEMMA_MOUNT_DIR", "/kaggle/input/gemma")
+    (command,) = load_script(script_of(marker))["MAIN"]
+    assert "TRITON_DEFAULT_FP_FUSION=1" in command
+
+
+def test_cuda_helper_launch_requests_fp_fusion_explicitly():
+    # Triton 3.9 (nvidia backend options): enable_fp_fusion is a launch option; leaving it out
+    # warns that the default changes in 3.10. The helper imports triton, so read it as text.
+    assert "enable_fp_fusion=True" in (ROOT / "tests" / "cuda_helpers.py").read_text()
 
 
 def test_run_script_pins_commit_and_command():
