@@ -502,11 +502,10 @@ def _wait(cli: str, kernel_id: str, timeout_min: int) -> str:
         print(f"kaggle_run: status {status or 'unknown'}", flush=True)
         if status in ("queued", "running"):
             seen_active = True
-        elif status == "complete":
-            # "complete" can be the status of the previous version right after a push.
-            if seen_active or clock() - pushed_at >= TRUST_COMPLETE_SECONDS:
-                return "complete"
-        elif status in ("error", "cancel"):
+        elif status in ("complete", "error", "cancel") and (
+            # Right after a push the CLI can still show the previous version's final status.
+            seen_active or clock() - pushed_at >= TRUST_COMPLETE_SECONDS
+        ):
             return status
         if clock() >= deadline:
             return "deadline"

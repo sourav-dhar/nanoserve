@@ -529,6 +529,20 @@ def test_complete_before_running_is_not_trusted(env, monkeypatch):
     assert fake.status_calls == 5
 
 
+def test_stale_error_status_is_not_trusted(env, monkeypatch):
+    # right after a push the CLI can still show the previous version's "error"
+    fake = FakeKaggle(statuses=("error", "running", "complete"))
+    assert go(monkeypatch, fake) == 0
+    assert fake.status_calls == 3
+
+
+@pytest.mark.parametrize("word", ["error", "cancelAcknowledged"])
+def test_error_or_cancel_is_believed_after_the_trust_window(env, monkeypatch, word):
+    fake = FakeKaggle(statuses=(word,))
+    assert go(monkeypatch, fake) == 13
+    assert env.now >= 120
+
+
 def test_stale_log_rejected(env, monkeypatch, capsys):
     assert go(monkeypatch, FakeKaggle(log_nonce="0" * 32)) == 14
     assert go(monkeypatch, FakeKaggle(log_commit=OTHER_SHA)) == 14

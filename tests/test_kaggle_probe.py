@@ -90,6 +90,39 @@ def test_mount_dir_unknown_lists_candidates(no_cuda, monkeypatch, tmp_path, caps
     assert str(tmp_path / "gemma" / "1") in out
 
 
+def test_one_candidate_mount_is_used_for_the_manifest_check(no_cuda, monkeypatch, tmp_path, capsys):
+    mount = tmp_path / "gemma" / "1"
+    mount.mkdir(parents=True)
+    (mount / "config.json").write_bytes(b"{}")
+    (mount / "model.safetensors").write_bytes(b"w")
+    monkeypatch.setattr(kaggle_probe, "INPUT_ROOT", str(tmp_path))
+    monkeypatch.setattr(kaggle_run, "GEMMA_MODEL_VERSION", 1)
+    monkeypatch.setattr(
+        kaggle_run, "GEMMA_MANIFEST", {"config.json": sha(b"{}"), "tokenizer.json": sha(b"")}
+    )
+    assert kaggle_probe.main([]) == 0
+    out = capsys.readouterr().out
+    assert f"using discovered mount {mount}" in out
+    assert "OK config.json" in out
+    assert "MISSING tokenizer.json" in out
+    assert "exactly one model.safetensors: yes" in out
+    assert "FP16 prefill skipped: CUDA is not available" in out  # the prefill ran on the mount
+
+
+def test_two_candidate_mounts_are_only_listed(no_cuda, monkeypatch, tmp_path, capsys):
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model.safetensors").write_bytes(b"w")
+    monkeypatch.setattr(kaggle_probe, "INPUT_ROOT", str(tmp_path))
+    monkeypatch.setattr(kaggle_run, "GEMMA_MODEL_VERSION", 1)
+    monkeypatch.setattr(kaggle_run, "GEMMA_MANIFEST", {"config.json": sha(b"{}")})
+    assert kaggle_probe.main([]) == 0
+    out = capsys.readouterr().out
+    assert str(tmp_path / "a") in out and str(tmp_path / "b") in out
+    assert "using discovered mount" not in out
+    assert "MISSING config.json" not in out
+
+
 def test_manifest_check_is_printed_and_never_fails_the_run(no_cuda, monkeypatch, tmp_path, capsys):
     mount = tmp_path / "gemma"
     mount.mkdir()

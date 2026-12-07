@@ -138,9 +138,14 @@ def check_gemma() -> Path | None:
         print(
             "GEMMA_MOUNT_DIR is not set; directories under the input root with a model.safetensors:"
         )
-        for candidate in _candidate_mounts():
+        candidates = _candidate_mounts()
+        for candidate in candidates:
             print(f"  {candidate}")
-        return None
+        if len(candidates) != 1:
+            return None
+        # The mount path is unknowable before the first run: check the one that is there.
+        print(f"using discovered mount {candidates[0]}")
+        mount_dir = str(candidates[0])
     mount = Path(mount_dir)
     if not mount.is_dir():
         print(f"Gemma mount {mount} not found; directories with a model.safetensors:")
