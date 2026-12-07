@@ -268,6 +268,31 @@ def test_metadata(monkeypatch):
         assert meta["id"] == f"u/nanoserve-feat-16-triton-decode-{marker}"
 
 
+def test_shipped_defaults_attach_gemma_version_1():
+    # the module's own constants, not patched: model 1 of the Kaggle instance, listed with
+    # `kaggle models get google/gemma-3` on 2026-12-07
+    assert kaggle_run.GEMMA_MODEL_VERSION == 1
+    files = kaggle_run.build_kernel_files(BRANCH, SHA, "cuda", "u", 60, "n1")
+    meta = json.loads(files["kernel-metadata.json"])
+    assert meta["model_sources"] == ["google/gemma-3/transformers/gemma-3-1b-it/1"]
+
+
+def test_shipped_gemma_manifest_covers_the_snapshot_files():
+    manifest = kaggle_run.GEMMA_MANIFEST
+    assert {
+        "config.json",
+        "generation_config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer.model",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "added_tokens.json",
+    } == set(manifest)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in manifest.values())
+    assert not any(name.startswith(".") or "/." in name for name in manifest)
+
+
 def test_torch_version_matches_lock():
     lock = (ROOT / "uv.lock").read_text()
     assert f'{{ name = "torch", version = "{kaggle_run.TORCH_VERSION}"' in lock

@@ -63,12 +63,26 @@ TORCH_VERSION = "2.15.0"
 TORCH_CUDA_INDEX_URL = "https://download.pytorch.org/whl/cu132"
 TORCH_EXPECTED_VERSION = f"{TORCH_VERSION}+cu132"  # what `torch.__version__` must say
 
-# Gemma 3 1B comes from Kaggle Models (D13), so no Hugging Face token goes to Kaggle. All three
-# are set on the Mac after the probe has listed the attached directory. While the version is None
-# no model source is attached and the probe skips the Gemma checks.
-GEMMA_MODEL_VERSION: int | None = None
+# Gemma 3 1B comes from Kaggle Models (D13), so no Hugging Face token goes to Kaggle. Version 1
+# is the instance google/gemma-3/transformers/gemma-3-1b-it (versionNumber 1,
+# totalUncompressedBytes 2039043400), listed with `kaggle models get google/gemma-3` on
+# 2026-12-07. GEMMA_MOUNT_DIR stays None until a run has shown where the files are mounted; the
+# probe checks the one discovered mount meanwhile.
+GEMMA_MODEL_VERSION: int | None = 1
 GEMMA_MOUNT_DIR: str | None = None  # the directory under /kaggle/input that holds the files
-GEMMA_MANIFEST: dict[str, str] = {}  # relative file name -> sha256 of the Hugging Face snapshot
+# sha256 of every file of ./models/google__gemma-3-1b-it on the Mac (hidden files and the
+# Hugging Face `.cache/` bookkeeping skipped), computed on 2026-12-07: the snapshot behind the
+# Mac goldens. Keys are file names relative to that directory.
+GEMMA_MANIFEST: dict[str, str] = {
+    "added_tokens.json": "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946",
+    "config.json": "19cb5d28c97778271ba2b3c3df47bf76bdd6706724777a2318b3522230afe91e",
+    "generation_config.json": "fd9324becc53c4be610db39e13a613006f09fd6ef71a95fb6320dc33157490a3",
+    "model.safetensors": "3d4ef8d71c14db7e448a09ebe891cfb6bf32c57a9b44499ae0d1c098e48516b6",
+    "special_tokens_map.json": "2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397",
+    "tokenizer.json": "4667f2089529e8e7657cfb6d1c19910ae71ff5f28aa7ab2ff2763330affad795",
+    "tokenizer.model": "1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c",
+    "tokenizer_config.json": "bfe25c2735e395407beb78456ea9a6984a1f00d8c16fa04a8b75f2a614cf53e1",
+}
 GEMMA_MODEL_SOURCE = "google/gemma-3/transformers/gemma-3-1b-it"
 GEMMA_LOCAL_NAME = "google__gemma-3-1b-it"
 
