@@ -32,10 +32,12 @@ from tests.tiny_model import TINY_GEMMA_DIMS, random_token_ids
 # (S04 R11).
 KERNEL_TOL = {torch.float16: 5e-3, torch.float32: 2e-5}
 
-# The largest |triton - reference| over the logits of every step of the tiny-model runs below.
-# Measurement commit, replaced in the next commit: infinity bounds nothing, so the CUDA run only
-# records ``measure_model_<dtype>``.
-MODEL_TOL = {torch.float16: float("inf"), torch.float32: float("inf")}
+# Measured on the same Kaggle Tesla T4 (capability (7, 5), driver 580.178.04, torch 2.15.0+cu132,
+# Triton 3.9.0): the largest |triton - reference| over the logits of all 9 steps (one prefill, 8
+# teacher-forced decode steps) was 3.90625e-3 in float16 and 4.291534423828125e-6 in float32, over
+# 2 cases per dtype (the tiny Qwen3 and the tiny Gemma 3). Each tolerance is the smallest one-digit
+# number at least 10 times that maximum (S04 R11).
+MODEL_TOL = {torch.float16: 4e-2, torch.float32: 5e-5}
 
 DTYPES = [torch.float16, torch.float32]
 DTYPE_IDS = ["float16", "float32"]
@@ -425,10 +427,8 @@ def test_kernel_resources(monkeypatch, record_property, hq, hkv, d, dtype):
 
 MODEL_BLOCK = 4
 MODEL_BLOCKS = 40
-MODEL_PROMPTS = [
-    5,
-    9,
-]  # the second is longer than Gemma's window of 7; decoding takes the first past it
+# The second prompt is longer than Gemma's window of 7; decoding takes the first past it.
+MODEL_PROMPTS = [5, 9]
 MODEL_DECODE_STEPS = 8
 
 
@@ -510,6 +510,8 @@ def test_tiny_models_triton_matches_reference(record_property, monkeypatch, tmp_
                 assert len(launches) == before  # a prefill step never reaches the kernel
         assert logits["triton"].shape == logits["reference"].shape
         assert logits["triton"].dtype is dtype
+        # Python's max() drops a NaN, so both sides must be finite before the difference is taken.
+        assert torch.isfinite(logits["reference"]).all()
         assert torch.isfinite(logits["triton"]).all()
         step_difference = (logits["triton"].float() - logits["reference"].float()).abs().max()
         difference = max(difference, step_difference.item())
